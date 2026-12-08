@@ -1,0 +1,272 @@
+{
+  "name": "copy",
+  "description": "内容线——文案/文档/SEO 类单据的轻管线：无设计闸、无拆解闸，PM 直审直进。PM 按 issue 内容判定路由（文档/文案/改稿类选此线；代码类选 dev）。",
+  "nodes": [
+    {
+      "name": "进件",
+      "parameters": {
+        "note": "与 dev 线共用 Hardesk 进件表单"
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "hardesk.station.intake",
+      "typeVersion": 1
+    },
+    {
+      "name": "侦察",
+      "parameters": {
+        "card": "scout"
+      },
+      "position": [
+        120,
+        0
+      ],
+      "type": "hardesk.station.scout",
+      "typeVersion": 1
+    },
+    {
+      "name": "PM 初审",
+      "parameters": {
+        "card": "pm"
+      },
+      "position": [
+        240,
+        0
+      ],
+      "type": "hardesk.station.pm",
+      "typeVersion": 1
+    },
+    {
+      "name": "规划",
+      "parameters": {
+        "card": "planner"
+      },
+      "position": [
+        480,
+        0
+      ],
+      "type": "hardesk.station.planner",
+      "typeVersion": 1
+    },
+    {
+      "name": "撰稿",
+      "parameters": {
+        "card": "implementer",
+        "note": "文案施工（写/改文档）",
+        "skills": [
+          "copywriting"
+        ]
+      },
+      "position": [
+        720,
+        0
+      ],
+      "type": "hardesk.station.implementer",
+      "typeVersion": 1
+    },
+    {
+      "name": "自检",
+      "parameters": {
+        "gate": "self_check"
+      },
+      "position": [
+        960,
+        0
+      ],
+      "type": "hardesk.gate.selfcheck",
+      "typeVersion": 1
+    },
+    {
+      "name": "编审",
+      "parameters": {
+        "card": "reviewer",
+        "outputs": [
+          "flow:通过",
+          "reject:打回"
+        ]
+      },
+      "position": [
+        1200,
+        0
+      ],
+      "type": "hardesk.station.reviewer",
+      "typeVersion": 1
+    },
+    {
+      "name": "复验",
+      "parameters": {
+        "gate": "rerun"
+      },
+      "position": [
+        1440,
+        0
+      ],
+      "type": "hardesk.gate.rerun",
+      "typeVersion": 1
+    },
+    {
+      "name": "合并闸",
+      "parameters": {
+        "policy": "与 dev 同规：T0 三闸绿+低风险自动合；否则 T1 人签"
+      },
+      "position": [
+        1680,
+        0
+      ],
+      "type": "hardesk.gate.merge",
+      "typeVersion": 1
+    },
+    {
+      "name": "完成",
+      "parameters": {
+        "note": "在 Hardesk 任务台查看完成结果与合并记录"
+      },
+      "position": [
+        1920,
+        0
+      ],
+      "type": "hardesk.station.done",
+      "typeVersion": 1
+    },
+    {
+      "name": "毙单退回",
+      "parameters": {
+        "note": "P1 升级·bot 解除指派退回人手"
+      },
+      "position": [
+        480,
+        180
+      ],
+      "type": "hardesk.station.escalated",
+      "typeVersion": 1
+    },
+    {
+      "name": "便签-内容线",
+      "parameters": {
+        "color": 4,
+        "content": "## 内容线（copy）\n进件 → 侦察 → PM → 规划 → 撰稿 → 自检 → 编审 → 复验 → 合并 → 完成\n\n编审 reject 回撰稿；无设计闸（非前端改动）",
+        "width": 300,
+        "height": 120
+      },
+      "position": [
+        700,
+        230
+      ],
+      "type": "hardesk.note.sticky",
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "进件": {
+      "main": [
+        [
+          {
+            "node": "侦察",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "侦察": {
+      "main": [
+        [
+          {
+            "node": "PM 初审",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PM 初审": {
+      "main": [
+        [
+          {
+            "node": "规划",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "规划": {
+      "main": [
+        [
+          {
+            "node": "撰稿",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "撰稿": {
+      "main": [
+        [
+          {
+            "node": "自检",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "自检": {
+      "main": [
+        [
+          {
+            "node": "编审",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编审": {
+      "main": [
+        [
+          {
+            "node": "复验",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "撰稿",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "复验": {
+      "main": [
+        [
+          {
+            "node": "合并闸",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并闸": {
+      "main": [
+        [
+          {
+            "node": "完成",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "exit": "内容单不设设计闸；engineTick 每拍推进"
+  }
+}

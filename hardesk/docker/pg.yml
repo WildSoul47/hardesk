@@ -1,0 +1,25 @@
+# hardesk 引擎专用 PostgreSQL（Slice 8 换轨批 0）——独立容器独立端口，与 Plane 栈（5440）完全解耦。
+# 端口 5433 已登台账（旧 hardesk 平台弃用时释放回池，本仓承继）。
+# 起停：docker compose -f docker/pg.yml up -d / down
+# 连接串默认：postgres://hardesk:hardesk@127.0.0.1:5433/hardesk（引擎侧 HARDESK_DATABASE_URL 可覆盖）
+services:
+  engine-pg:
+    image: postgres:17-alpine
+    container_name: hardesk-engine-pg
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_USER: hardesk
+      POSTGRES_PASSWORD: hardesk
+      POSTGRES_DB: hardesk
+    volumes:
+      - hardesk-engine-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hardesk -d hardesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hardesk-engine-pg-data:

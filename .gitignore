@@ -1,0 +1,15 @@
+# hardesk 根级忽略（plane/ 为上游全量 clone，见 plane/.gitignore；hardesk/ 引擎见 hardesk/.gitignore）
+plane/
+mcp/
+.zcode/
+node_modules/
+.turbo/
+*.log
+.hardesk/
+
+# plane/mcp 外置全量 clone（唯一例外历史遗留 junction 已摘跟踪；i18n 修复方子见 HARDESK.md「Windows 检出须知」）
+plane/
+mcp/
+
+# 一次性可交互原型（设计裁决用，裁决结论回灌 docs/designs/ 后即失效，不进主干）
+原型/

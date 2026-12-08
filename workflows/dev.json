@@ -1,0 +1,374 @@
+{
+  "name": "dev",
+  "description": "开发线——n8n 同构格式（Slice 2.7）：nodes[]+connections 三层嵌套；坐标长节点上；便签即节点。合同见 SCHEMA.md。此文件是画布的单一真相，也是 AI 编排官的写入目标（PUT /api/workflow）。",
+  "nodes": [
+    {
+      "name": "进件",
+      "type": "hardesk.station.intake",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "note": "从 Hardesk 的进件表单提交任务"
+      }
+    },
+    {
+      "name": "侦察",
+      "type": "hardesk.station.scout",
+      "typeVersion": 1,
+      "position": [
+        120,
+        0
+      ],
+      "parameters": {
+        "card": "scout"
+      }
+    },
+    {
+      "name": "PM 初审",
+      "type": "hardesk.station.pm",
+      "typeVersion": 1,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "card": "pm",
+        "outputs": [
+          "approve:提交拆解"
+        ]
+      }
+    },
+    {
+      "name": "拆解闸",
+      "type": "hardesk.gate.decompose",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "note": "split 草案待人审（观察窗抽屉）；毙=退回"
+      }
+    },
+    {
+      "name": "规划",
+      "type": "hardesk.station.planner",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "card": "planner"
+      }
+    },
+    {
+      "name": "施工 TDD",
+      "type": "hardesk.station.implementer",
+      "typeVersion": 1,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "card": "implementer"
+      }
+    },
+    {
+      "name": "自检",
+      "type": "hardesk.gate.selfcheck",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "gate": "self_check"
+      }
+    },
+    {
+      "name": "工程评审",
+      "type": "hardesk.station.reviewer",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "card": "reviewer",
+        "outputs": [
+          "flow:通过",
+          "reject:打回"
+        ]
+      }
+    },
+    {
+      "name": "设计评审",
+      "type": "hardesk.station.designer",
+      "typeVersion": 1,
+      "position": [
+        1680,
+        -130
+      ],
+      "parameters": {
+        "card": "designer",
+        "outputs": [
+          "flow:通过",
+          "reject:打回"
+        ],
+        "when": "designPaths 命中（web/*）"
+      }
+    },
+    {
+      "name": "复验",
+      "type": "hardesk.gate.rerun",
+      "typeVersion": 1,
+      "position": [
+        1920,
+        -130
+      ],
+      "parameters": {
+        "gate": "rerun"
+      }
+    },
+    {
+      "name": "合并闸",
+      "type": "hardesk.gate.merge",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        0
+      ],
+      "parameters": {
+        "policy": "T0 三闸绿+diff小+非敏感=自动合；否则由项目审批人在 Hardesk 签字",
+        "outputs": [
+          "flow:合并成功",
+          "flow:冲突恢复"
+        ]
+      }
+    },
+    {
+      "name": "完成",
+      "type": "hardesk.station.done",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "note": "在 Hardesk 任务台查看完成结果与合并记录"
+      }
+    },
+    {
+      "name": "毙单退回",
+      "type": "hardesk.station.escalated",
+      "typeVersion": 1,
+      "position": [
+        480,
+        180
+      ],
+      "parameters": {
+        "note": "P1 升级·bot 解除指派退回人手"
+      }
+    },
+    {
+      "name": "你",
+      "type": "hardesk.human",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -170
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "便签-主线",
+      "type": "hardesk.note.sticky",
+      "typeVersion": 1,
+      "position": [
+        700,
+        230
+      ],
+      "parameters": {
+        "color": 1,
+        "content": "## 开发线主线\n进件 → 侦察 → PM → 拆解闸 → 规划 → 施工 → 自检 → 评审 → 设计 → 复验 → 合并 → 完成\n\n双出口：工程评审 main[0]=pass 走设计，main[1]=reject 回施工\n合并闸 main[1]=冲突→整合工位→回合并闸重合（判定书落事件流；意图打架=升人审）",
+        "height": 150,
+        "width": 320
+      }
+    },
+    {
+      "name": "整合工位",
+      "type": "hardesk.station.integrator",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        180
+      ],
+      "parameters": {
+        "card": "integrator",
+        "note": "合并冲突恢复：消化两边产出产判定书（union|pick|escalate）；意图打架=升人审，禁静默并集"
+      }
+    }
+  ],
+  "connections": {
+    "PM 初审": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "拆解闸",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "合并闸": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "完成",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "整合工位",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "复验": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "合并闸",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "工程评审": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "设计评审",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "施工 TDD",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "拆解闸": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "规划",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "施工 TDD": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "自检",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "自检": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "工程评审",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "规划": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "施工 TDD",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "设计评审": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "复验",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "施工 TDD",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "进件": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "侦察",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "侦察": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "PM 初审",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "整合工位": {
+      "main": [
+        [
+          {
+            "node": "合并闸",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "exit": "合并闸关闭时父单聚合收官；engineTick 每拍推进"
+  }
+}

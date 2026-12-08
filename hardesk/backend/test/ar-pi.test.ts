@@ -1,0 +1,120 @@
+import { afterAll, expect, it, vi } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { ArSession } from '../ar.js';
+import { openDb, getTask, listArtifacts, listTasks } from '../db.js';
+import { shutdownPool } from '../db/pg.js';
+import { engineTick, realAdapter } from '../engine.js';
+import { createTestServer } from './serve-fixture.js';
+
+const listen = async (server: Server) => {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+};
+const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
+const node = (name: string, type: string, x: number, parameters = {}) => ({ op: 'node', value: { name, type, typeVersion: 1, position: [x, 0], parameters } });
+const wire = (from: string, to: string) => ({ op: 'wire', from, index: 0, to });
+afterAll(async () => { await shutdownPool(); });
+
+it('uses real Pi for three roles, publishes the reviewed answer-shaped graph, and runs a normal document task', async () => {
+  const calls: { role: string; tools: number }[] = [];
+  const model = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const data = JSON.parse(body);
+    const prompt = JSON.stringify(data.messages);
+    const role = /Hardesk AR (arbp|coe|services)\./.exec(prompt)?.[1] ?? 'workflow';
+    calls.push({ role, tools: data.tools?.length ?? 0 });
+    const diagnose = prompt.includes('模式 diagnose');
+    const answer = prompt.includes('只交证据稿');
+    const result = diagnose ? { message: `只读复诊：${role}` } : role === 'arbp' ? (answer ? { message: '已按答案把入口接到撰稿。', changes: [wire('进件', '证据撰稿')] } : {
+      message: '先定交付范围。', changes: [node('进件', 'hardesk.station.intake', 0)],
+      questions: [{ id: 'delivery', text: '只交稿，不发布吗？', recommendation: '只交稿', impact: '加入文档交付', dependsOn: [] }],
+    }) : role === 'coe' ? (answer ? { message: '根据决定加入证据稿件。', changes: [
+      node('证据撰稿', 'hardesk.station.agent', 160, { instruction: '交付 SEO 证据稿，不发布。', modelRef: 'm', access: 'none', delivers: [{ name: '证据稿', kind: 'doc' }] }),
+      wire('证据撰稿', '完成'),
+    ] } : { message: '等待交付边界决定。' }) : role === 'services' ? {
+      message: '不需要 CMS 权限。', changes: [node('完成', 'hardesk.station.done', 320)],
+    } : null;
+    const content = result ? JSON.stringify(result) : '```hardesk-deliver\n{"summary":"稿件完成","artifacts":[{"name":"证据稿","content":"按人工确认的流程交付"}]}\n```';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify({ id: 'ar-test', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+  });
+  const root = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-pi-'));
+  let app: Server | undefined;
+  try {
+    const baseURL = await listen(model);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+    git('init', '-b', 'master');
+    git('config', 'user.email', 'ar@example.test');
+    git('config', 'user.name', 'AR Test');
+    writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'AR_TEST_KEY', models: ['m'] } } } } }));
+    git('add', 'hardesk.json');
+    git('commit', '-m', 'fixture');
+    vi.stubEnv('AR_TEST_KEY', 'not-a-real-key');
+    const db = await openDb(':memory:');
+    const cfg = { repoRoot: root, baseBranch: 'master', checks: [] };
+    const policy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 };
+    app = await createTestServer({ db, cfg, policy });
+    const base = await listen(app);
+    const post = (route: string, data: unknown) => fetch(`${base}/api${route}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(data) });
+    const view = async (res: Response): Promise<ArSession> => {
+      const body = await res.json();
+      expect(res.ok, JSON.stringify(body)).toBe(true);
+      return body.session;
+    };
+    let s = await view(await post('/ar', { goal: '为站点建立 SEO 内容管线', name: 'seo-ar', modelRef: 'm' }));
+    const advance = async (action: string, extra = {}) => { s = await view(await post(`/ar/${s.id}`, { action, revision: s.revision, ...extra })); return s; };
+    expect((await post('/tasks', { title: '稿件', acceptanceCriteria: '证据稿', workflow: 'seo-ar' })).status).toBe(400);
+    expect((await advance('round')).status).toBe('waiting');
+    expect(s.questions).toMatchObject([{ role: 'arbp', text: '只交稿，不发布吗？' }]);
+    expect(s.doc.nodes.map(n => n.name)).toEqual(['进件', '完成']);
+    await advance('answer', { answers: { [s.questions[0]!.id]: '只交证据稿' } });
+    expect((await advance('round')).status).toBe('ready');
+    expect(s.doc.nodes.map(n => n.name)).toContain('证据撰稿');
+    expect(s.issues).toEqual([]);
+    const before = s.doc;
+    await advance('diagnose');
+    expect(s.doc).toEqual(before);
+    expect(s.diagnosis).toHaveLength(3);
+    await advance('confirm');
+    const confirmed = s.version;
+    await advance('save', { doc: { ...s.doc, nodes: s.doc.nodes.map(n => ({ ...n, position: [n.position[0], 100] })) } });
+    expect(s.confirmedVersion).toBe(confirmed);
+    await advance('save', { doc: { ...s.doc, description: '人工确认前补充的说明' } });
+    expect(s.confirmedVersion).toBeNull();
+    expect((await post(`/ar/${s.id}`, { action: 'open', revision: s.revision })).status).toBe(409);
+    expect(await listTasks(db)).toEqual([]);
+    await advance('confirm');
+    const workflowDir = path.join(root, 'workflows');
+    const dest = path.join(workflowDir, 'seo-ar.json');
+    mkdirSync(workflowDir);
+    writeFileSync(dest, 'existing workflow');
+    expect((await post(`/ar/${s.id}`, { action: 'open', revision: s.revision })).status).toBe(409);
+    expect(readFileSync(dest, 'utf8')).toBe('existing workflow');
+    rmSync(dest);
+    const recovered = await (await fetch(`${base}/api/ar`)).json();
+    s = recovered.sessions.find((entry: ArSession) => entry.id === s.id);
+    await advance('open');
+    expect(s.opened).toBe('seo-ar');
+    expect(await listTasks(db)).toEqual([]);
+    const listed = await (await fetch(`${base}/api/workflows`)).json();
+    expect(listed.workflows).toEqual(expect.arrayContaining([expect.objectContaining({ file: 'seo-ar' })]));
+    const taskRes = await post('/tasks', { title: '写试验稿', acceptanceCriteria: '交付证据稿', workflow: 'seo-ar' });
+    expect(taskRes.status).toBe(200);
+    const { filed } = await taskRes.json();
+    await engineTick(db, realAdapter({ db, cfg }), policy, { repoRoot: root });
+    expect(await getTask(db, filed)).toMatchObject({ status: 'completed', station: '完成' });
+    expect(await listArtifacts(db, filed)).toEqual(expect.arrayContaining([expect.objectContaining({ name: '证据稿' })]));
+    expect(calls.map(c => c.role)).toEqual(['arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'workflow']);
+    expect(calls.every(c => c.tools === 0)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    if (app) await close(app);
+    await close(model);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);

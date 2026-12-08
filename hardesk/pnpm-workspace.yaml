@@ -1,0 +1,4 @@
+# 边界标记（勿删）：阻断 pnpm 向上查找 workspace root——
+# 上层是 Plane 的 workspace（catalog/overrides 会劫持依赖解析，vite 被强升 8 会砸坏本引擎前端构建）。
+# 本文件使 engines/drydock 成为独立解析域；drydock 源仓同步时保留此文件。
+packages: []

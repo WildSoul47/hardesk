@@ -1,0 +1,40 @@
+# hardesk 服务器部署形态（团队共享/开源用户同一条路）。
+# 首次部署见仓库根 README：构建镜像、启动数据库，在一次性容器中准备目标仓并建管理员，
+# 最后启动 engine（工作台 + 执行循环）。默认只发布到本机；对外共享走 TLS 反代并设置 HARDESK_AUTH_URL。
+# API key 走引擎设置页（存卷内 ~/.hardesk/credentials.json）。
+services:
+  engine:
+    build: ..
+    image: ${HARDESK_IMAGE:-hardesk-engine}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HARDESK_HOST_PORT:-4319}:4319"
+    environment:
+      HARDESK_DATABASE_URL: "postgres://hardesk:${HARDESK_DB_PASSWORD:?Set HARDESK_DB_PASSWORD before running Compose}@engine-pg:5432/hardesk"
+      # HARDESK_AUTH_URL: https://hardesk.example.com # 反向代理公开地址
+    volumes:
+      - hardesk-workspace:/workspace
+      - hardesk-home:/root # ~/.hardesk（credentials vault+workspaces 注册表）持久化
+    depends_on:
+      engine-pg:
+        condition: service_healthy
+  engine-pg:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hardesk
+      POSTGRES_PASSWORD: "${HARDESK_DB_PASSWORD:?Set HARDESK_DB_PASSWORD before running Compose}"
+      POSTGRES_DB: hardesk
+    volumes:
+      - engine-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hardesk", "-d", "hardesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hardesk-workspace: # 目标仓住这里（一项目一目录：main/alpha/beta…配合 workspaces 注册）
+  hardesk-home:
+  engine-pg-data:

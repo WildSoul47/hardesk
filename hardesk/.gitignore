@@ -1,0 +1,10 @@
+node_modules/
+.hardesk/
+*-wt/
+/.env
+.zcode/
+frontend/dist/
+
+# 测试垃圾目录（残留即清）
+.hardesk-test-tmp*/
+.drydock-test-tmp*/

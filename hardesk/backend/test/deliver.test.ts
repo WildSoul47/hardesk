@@ -1,0 +1,60 @@
+// 交付解析：Agent 节点的最后一条消息怎么才算「交付」。
+import { describe, expect, it } from 'vitest';
+import { parseDeliver, lastJsonObjectWithKeys } from '../harness/deliver.js';
+import { agentNodePrompt } from '../harness/prompts.js';
+
+describe('Agent 节点交付块解析', () => {
+  it('认围栏块：出口、摘要、产物齐全', () => {
+    const text = '我做完了。\n```hardesk-deliver\n{"outlet":"通过","summary":"写好了","artifacts":[{"name":"规格","content":"# 标题\\n正文"}]}\n```\n';
+    expect(parseDeliver(text)).toEqual({ kind: 'deliver', outlet: '通过', summary: '写好了', artifacts: [{ name: '规格', content: '# 标题\n正文' }] });
+  });
+
+  it('没有围栏时取最后一个带 artifacts 的 JSON 对象（前面有别的 JSON 也不扰）', () => {
+    const text = '先想 {"a":1}\n再写 {"note":"x"}\n最终 {"outlet":"打回","artifacts":[{"name":"意见","content":"第 3 项缺验证"}]}';
+    expect(parseDeliver(text)).toMatchObject({ kind: 'deliver', outlet: '打回', artifacts: [{ name: '意见', content: '第 3 项缺验证' }] });
+    // 只认顶层键：嵌在别的对象里的 ask 不算，后面的顶层 ask 才算
+    expect(lastJsonObjectWithKeys('{"a":{"artifacts":[]}} {"b":{"ask":"?"}} {"ask":"真正的问题"}', ['ask'])).toEqual({ ask: '真正的问题' });
+  });
+
+  it('ask 优先于交付：Agent 提问就停下等人', () => {
+    expect(parseDeliver('```hardesk-deliver\n{"ask":"日志目录要先建吗？"}\n```')).toEqual({ kind: 'ask', question: '日志目录要先建吗？' });
+  });
+
+  it('文件类产物保留路径清单；坏产物被丢弃', () => {
+    const out = parseDeliver('{"artifacts":[{"name":"改动","files":["a.c","b.c",7]},{"nope":1},null]}');
+    expect(out).toMatchObject({ kind: 'deliver', outlet: null, summary: '', artifacts: [{ name: '改动', files: ['a.c', 'b.c'] }] });
+  });
+
+  it('纯文字回复不算交付', () => {
+    expect(parseDeliver('我觉得这样可以了。')).toEqual({ kind: 'missing' });
+    expect(parseDeliver('')).toEqual({ kind: 'missing' });
+  });
+});
+
+describe('Agent 节点提示词', () => {
+  const base = {
+    task: { id: 't1', title: '为 PS5 适配 Ubuntu', acceptanceCriteria: '能启动' },
+    nodeName: '内核', instruction: '完成驱动适配', access: 'none' as const, outlets: ['通过', '打回'],
+    delivers: [{ name: '内核接口说明', kind: 'doc' }], inputs: [{ name: '启动验收规格', kind: 'doc', producer: '产品规格', version: 2, content: '三项都要能验证' }],
+  };
+
+  it('带上任务、工作方式、产物、必须交付和出口清单', () => {
+    const p = agentNodePrompt(base);
+    for (const s of ['为 PS5 适配 Ubuntu', '完成驱动适配', '你没有任何工具', '《启动验收规格》', '来自「产品规格」', '第 2 版', '内核接口说明', '「通过」、「打回」', 'hardesk-deliver']) expect(p).toContain(s);
+    expect(p).not.toContain('【返工材料】');
+    expect(p).not.toContain('代码块之外不要再写别的内容【');
+  });
+
+  it('返工材料和上次没交齐的提醒会写进去', () => {
+    const p = agentNodePrompt({ ...base, rework: { from: '内核构建', materials: [{ name: '内核构建日志', kind: 'log', producer: '内核构建', version: 1, content: 'storage.c:88 error' }] }, reminder: '缺《内核接口说明》' });
+    expect(p).toContain('你被「内核构建」退回来了');
+    expect(p).toContain('storage.c:88 error');
+    expect(p).toContain('缺《内核接口说明》');
+  });
+
+  it('超长产物内联时截断并注明', () => {
+    const p = agentNodePrompt({ ...base, inputs: [{ name: '大日志', kind: 'log', content: 'x'.repeat(40_000) }] });
+    expect(p).toContain('已截断，全文在 Hardesk 任务台');
+    expect(p.length).toBeLessThan(36_000);
+  });
+});

@@ -1,0 +1,4 @@
+# 边界标记（勿删）：frontend 是独立解析域——
+# 阻断 pnpm 向上找引擎根/Plane workspace 的 catalog/overrides 劫持，
+# 并使 frontend 拥有自己的 pnpm-lock.yaml（Docker 构建层缓存依赖它）。
+packages: []

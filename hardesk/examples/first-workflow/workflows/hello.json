@@ -1,0 +1,37 @@
+{
+  "name": "hello",
+  "description": "A tool-free Pi agent delivers a greeting as a document. Configure a provider in Settings → Models, then select its model on the Write Greeting node. glm-5.3-flash is a lightweight example, not a required model.",
+  "nodes": [
+    {
+      "name": "Intake",
+      "type": "hardesk.station.intake",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "name": "Write Greeting",
+      "type": "hardesk.station.agent",
+      "typeVersion": 1,
+      "position": [240, 0],
+      "parameters": {
+        "instruction": "Write a short, friendly greeting for the audience in the task. If no audience is given, greet the reader. Deliver it as the Greeting document.",
+        "modelRef": "glm-5.3-flash",
+        "harness": "pi",
+        "access": "none",
+        "delivers": [{ "name": "Greeting", "kind": "doc" }]
+      }
+    },
+    {
+      "name": "Done",
+      "type": "hardesk.station.done",
+      "typeVersion": 1,
+      "position": [480, 0],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Intake": { "main": [[{ "node": "Write Greeting", "type": "main", "index": 0 }]] },
+    "Write Greeting": { "main": [[{ "node": "Done", "type": "main", "index": 0 }]] }
+  }
+}

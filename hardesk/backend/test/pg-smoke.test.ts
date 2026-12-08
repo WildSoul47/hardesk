@@ -1,0 +1,167 @@
+// PG 地基冒烟：在提供的 disposable PostgreSQL 上验证项目 ACL 与旧角色迁移。
+import { randomBytes } from 'node:crypto';
+import { describe, it, expect, afterAll } from 'vitest';
+import postgres from 'postgres';
+import { openPg, dropPg, shutdownPool, DATABASE_URL, getIdentitySql, schemaNameOf } from '../db/pg.js';
+import { projectDdl } from '../db/project-schema.js';
+
+const unique = () => randomBytes(6).toString('hex');
+const denied = { code: '42501' };
+const projectRole = (schema: string) => `usr_${schema}`;
+const asRole = (user: string, pass: string) => postgres(DATABASE_URL, { user, pass, max: 1 });
+const wrongPassword = { code: '28P01' };
+
+afterAll(async () => { await shutdownPool(); });
+
+describe('PG 地基（批 0 冒烟）', () => {
+  it('openPg 幂等建 schema 和项目表；insert/select/清场全链通', async () => {
+    const project = `t_smoke_${Math.random().toString(36).slice(2, 10)}`;
+    const db = await openPg(project);
+    await db.d.insert(db.t.tasks).values({
+      id: 'smoke0001', title: '冒烟', acceptanceCriteria: '过',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const row = await db.d.select().from(db.t.tasks);
+    expect(row).toHaveLength(1);
+    expect(row[0]!.title).toBe('冒烟');
+
+    // identity 主键 + 返回 id（对应旧 lastInsertRowid 语义；schema 表对象不知 DDL 的 identity 默认，走 sql 直插）
+    const evRows = (await db.sql`INSERT INTO events (task_id, kind, payload, created_at)
+      VALUES (${'smoke0001'}, ${'transition'}, ${'{}'}, ${new Date().toISOString()}) RETURNING id`) as unknown as { id: number }[];
+    expect(evRows[0]!.id).toBeGreaterThan(0);
+
+    // 认证表由 admin 使用，业务连接既不能发现授权，也不能直接读。
+    const authTables = (await getIdentitySql()`
+      SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name IN ('user','session','account','verification')
+      ORDER BY table_name`) as unknown as { table_name: string }[];
+    expect(authTables.map(r => r.table_name)).toEqual(['account', 'session', 'user', 'verification']);
+
+    // 项目表建齐，包括手搭产物和 AR 建线会话。
+    const projTables = (await db.sql`
+      SELECT table_name FROM information_schema.tables
+      WHERE table_schema = ${db.schema} ORDER BY table_name`) as unknown as { table_name: string }[];
+    expect(projTables.map(r => r.table_name)).toEqual(
+      ['agents', 'ar_sessions', 'artifacts', 'briefs', 'escalations', 'events', 'operations', 'profiles', 'proposals', 'settings', 'tasks']);
+
+    // 幂等：重开不炸
+    const again = await openPg(project);
+    expect(again.schema).toBe(db.schema);
+
+    await dropPg(project);
+    // dropPg 连该 schema 的池一并终结（db.sql 此后 CONNECTION_ENDED）——清场断言走独立裸连接
+    const check = postgres(DATABASE_URL, { max: 1 });
+    try {
+      const after = (await check`SELECT count(*)::int AS n FROM information_schema.schemata WHERE schema_name = ${db.schema}`) as unknown as { n: number }[];
+      expect(after[0]!.n).toBe(0);
+    } finally {
+      await check.end();
+    }
+  }, 30_000);
+
+  it('keeps tenant DML working across a pool restart without granting owner privileges', async () => {
+    // Non-temporary names survive shutdownPool, which simulates a fresh process.
+    const project = `acl_smoke_${unique()}`;
+    const other = `acl_smoke_${unique()}`;
+    const db = await openPg(project);
+    const neighbor = await openPg(other);
+    const beforeRestart = postgres(DATABASE_URL, { user: projectRole(db.schema), pass: db.sql.options.pass, max: 1 });
+    try {
+      const [who] = await db.sql`SELECT current_user AS role, current_schema() AS schema`;
+      expect(who).toEqual({ role: projectRole(db.schema), schema: db.schema });
+      await db.sql`INSERT INTO settings VALUES ('probe', 'before')`;
+      await db.sql`UPDATE settings SET value = 'after' WHERE key = 'probe'`;
+      await expect(db.sql`DELETE FROM settings WHERE key = 'probe' RETURNING value`).resolves.toEqual([{ value: 'after' }]);
+      await expect(db.sql`SELECT * FROM ${db.sql(neighbor.schema)}.settings`).rejects.toMatchObject(denied);
+      await expect(db.sql`SELECT 1 FROM hardesk_private.project_credentials`).rejects.toMatchObject(denied);
+      await expect(db.sql`UPDATE events SET payload = '{}'`).rejects.toMatchObject(denied);
+      await expect(db.sql`DELETE FROM tasks`).rejects.toMatchObject(denied);
+      for (const table of ['user', 'session', 'account', 'verification', 'hardesk_auth_secret', 'hardesk_identity',
+        'hardesk_membership', 'hardesk_invite', 'hardesk_mcp_server']) {
+        await expect(db.sql`SELECT * FROM public.${db.sql(table)}`).rejects.toMatchObject(denied);
+      }
+      await expect(db.sql`CREATE TABLE cannot_create (i integer)`).rejects.toMatchObject(denied);
+      await expect(db.sql`CREATE TABLE public.cannot_create (i integer)`).rejects.toMatchObject(denied);
+      await expect(db.sql`TRUNCATE settings`).rejects.toMatchObject(denied);
+      await expect(db.sql`DROP TABLE settings`).rejects.toMatchObject(denied);
+      const [owner] = await getIdentitySql()`SELECT current_user AS role`;
+      await expect(db.sql`SET ROLE ${db.sql(owner.role)}`).rejects.toMatchObject(denied);
+      const old = asRole(projectRole(db.schema), projectRole(db.schema));
+      try {
+        await expect(old`SELECT 1`).rejects.toMatchObject(wrongPassword);
+      } finally {
+        await old.end();
+      }
+      // A fresh login using the previously issued credential still works after restart.
+      await shutdownPool();
+      const restarted = await openPg(project);
+      await expect(restarted.sql`SELECT current_schema() AS schema`).resolves.toEqual([{ schema: db.schema }]);
+      await expect(beforeRestart`SELECT current_schema() AS schema`).resolves.toEqual([{ schema: db.schema }]);
+    } finally {
+      await beforeRestart.end();
+      await dropPg(project);
+      await dropPg(other);
+    }
+  }, 30_000);
+
+  it('hardens verified legacy roles before their projects open and leaves an unrelated lookalike alone', async () => {
+    const admin = getIdentitySql();
+    const [context] = await admin`SELECT current_database() AS database, current_user AS owner`;
+    // The historical implementation granted the hardesk role irrespective of the admin login.
+    const [legacyOwner] = await admin`SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hardesk') AS present`;
+    if (!legacyOwner.present) await admin`CREATE ROLE hardesk NOLOGIN`;
+    const legacyProject = `legacy_smoke_${unique()}`;
+    const legacy = schemaNameOf(legacyProject);
+    const legacyLogin = projectRole(legacy);
+    const unrelatedProject = `legacy_unrelated_${unique()}`;
+    const unrelated = schemaNameOf(unrelatedProject);
+    const unrelatedLogin = projectRole(unrelated);
+    const crossScopeProject = `legacy_shared_${unique()}`;
+    const crossScope = schemaNameOf(crossScopeProject);
+    const crossScopeLogin = projectRole(crossScope);
+    const otherDatabase = `hardesk_smoke_${unique()}`;
+    const trigger = `t_migration_${unique()}`;
+    const legacyClient = asRole(legacyLogin, legacyLogin);
+    const unrelatedClient = asRole(unrelatedLogin, unrelatedLogin);
+    const crossScopeClient = asRole(crossScopeLogin, crossScopeLogin);
+    const fixtures = [[legacy, legacyLogin], [unrelated, unrelatedLogin], [crossScope, crossScopeLogin]] as const;
+    try {
+      await admin`CREATE DATABASE ${admin(otherDatabase)}`;
+      for (const [schema, role] of fixtures) {
+        await admin.unsafe(projectDdl(schema));
+        await admin.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
+        await admin`GRANT hardesk TO ${admin(role)}`;
+      }
+      await admin`ALTER ROLE ${admin(legacyLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(legacy)}`;
+      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(crossScope)}`;
+      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
+      await admin`INSERT INTO ${admin(legacy)}.settings VALUES ('legacy', 'preserved')`;
+      await admin`GRANT TRUNCATE ON ${admin(legacy)}.settings TO ${admin(legacyLogin)}`;
+      await admin`GRANT SELECT ON public.hardesk_auth_secret TO ${admin(legacyLogin)}`;
+
+      await openPg(trigger); // no call to openPg(legacyProject) yet
+      await expect(legacyClient`SELECT 1`).rejects.toMatchObject(wrongPassword);
+      await expect(unrelatedClient`SELECT pg_has_role(current_user, 'hardesk', 'MEMBER') AS member`)
+        .resolves.toEqual([{ member: true }]);
+      await expect(crossScopeClient`SELECT pg_has_role(current_user, 'hardesk', 'MEMBER') AS member`)
+        .resolves.toEqual([{ member: true }]);
+      await expect(openPg(unrelatedProject)).rejects.toThrow(/unrelated/);
+      await expect(openPg(crossScopeProject)).rejects.toThrow(/unrelated/);
+      const migrated = await openPg(legacyProject);
+      await expect(migrated.sql`SELECT value FROM settings WHERE key = 'legacy'`).resolves.toEqual([{ value: 'preserved' }]);
+      await expect(migrated.sql`SELECT pg_has_role(current_user, 'hardesk', 'MEMBER') AS member`).resolves.toEqual([{ member: false }]);
+      await expect(migrated.sql`TRUNCATE settings`).rejects.toMatchObject(denied);
+      await expect(migrated.sql`SELECT 1 FROM public.hardesk_auth_secret`).rejects.toMatchObject(denied);
+    } finally {
+      await Promise.all([legacyClient.end(), unrelatedClient.end(), crossScopeClient.end()]);
+      await dropPg(trigger);
+      await dropPg(legacyProject);
+      await admin`DROP DATABASE IF EXISTS ${admin(otherDatabase)}`;
+      for (const [schema, role] of fixtures) {
+        await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`;
+        await admin`DROP ROLE IF EXISTS ${admin(role)}`;
+      }
+      if (!legacyOwner.present) await admin`DROP ROLE hardesk`;
+    }
+  }, 30_000);
+});

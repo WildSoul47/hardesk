@@ -1,0 +1,18 @@
+# 构建上下文瘦身（引擎仓内；plane/mcp 在外仓不进上下文）
+.git
+node_modules
+**/node_modules
+**/dist
+frontend-vue
+.hardesk
+**/.hardesk
+**/.env
+**/.env.*
+**/.npmrc
+**/.zcode
+**/.video_agent
+**/*.log
+**/credentials.json
+*.md
+!README.md
+docker

@@ -1,0 +1,355 @@
+// 手搭管线（2026-12-04）：Agent／脚本／人工三类节点的执行语义。
+// engine.ts 的 processTaskDag 只管「走到哪个节点」；节点里的事在这里：
+//   - Agent 节点：收产物 → 跑执行器 → 对照声明核对交付 → 没交齐自动提醒一次 → 交齐后落产物、沿出口走
+//   - 脚本节点：跑一条登记的命令 → 交日志 → 通过／失败出口
+//   - 人工节点：停下等人签收
+// 「停下等人」和「回退上限」是三类节点共用的规则（用户 2026-12-04 拍板）：
+//   Agent 跑完不等于交付；同一个出口连续退回同一个节点达到上限就停；任何人工决定之后重新计数。
+import {
+  getTask, updateTask, insertEvent, listEvents, latestArtifact, getArtifact, insertArtifact, insertBrief, openBriefExists,
+  ARTIFACT_MAX_CHARS, type DB, type TaskRow, type ArtifactRow, type ArtifactKind,
+} from './db.js';
+import {
+  AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, scriptSpecOf, loopCapOf, edgeKindsOf,
+  type WorkflowDoc, type WorkflowNode, type EdgeKind,
+} from './workflow.js';
+import type { ProjectCommand } from './worktree.js';
+import { transitionTask } from './engine.js';
+import type { DeliverOutcome } from './harness/deliver.js';
+
+/** 停下等人的原因（任务台据此显示该给人哪些操作） */
+export type HoldKind =
+  | 'signoff' // 人工节点：等人签字
+  | 'deliver' // Agent 跑完了但交付不齐（提醒过一次）
+  | 'ask' // Agent 提问
+  | 'loop_cap' // 同一个出口连续退回达到上限
+  | 'flow_broken' // 流程文件坏了，或出口没有连到任何节点
+  | 'unmerged' // 有未合并的改动却走到了终点
+  | 'run_failed' // 执行器没跑完
+  | 'input_missing' // 要接收的产物还没人交
+  | 'command_missing'; // 脚本节点选的命令没有登记
+
+/** 通用节点类型：停在它们上面的任务，「继续」时留在原节点（老开发线的节点照旧回施工） */
+export const GENERIC_NODES = new Set<string>([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
+/** 「继续」时人写的说明，作为一份产物交给停着的节点 */
+export const HUMAN_NOTE_ARTIFACT = '人工说明';
+/** 脚本节点交付的日志只留末尾这么多 */
+export const SCRIPT_LOG_TAIL = 20 * 1024;
+/** 可改工作区的 Agent 留给下游的「本步改动」上限 */
+export const STEP_DIFF_MAX = 60 * 1024;
+
+const KIND_LABEL: Record<string, string> = { doc: '文档', file: '文件', log: '命令输出', diff: '代码改动' };
+
+export interface NodeInput {
+  name: string;
+  kind: string;
+  producer: string | null;
+  version: number;
+  content: string | null;
+  files: string[] | null;
+}
+
+export interface AgentNodeArgs {
+  taskId: string;
+  title: string;
+  acceptanceCriteria: string;
+  workflow: string; // 流程文件名（Agent 经验记忆按「流程×节点」存）
+  outlets: string[]; // 出口名清单（提示词里告诉 Agent 可选哪些）
+  node: WorkflowNode; // 节点配置：Agent 自己的模型/提示词/技能/MCP、本步任务、工作方式、出口
+  inputs: NodeInput[]; // 接收的产物（最新版）
+  rework: { from: string; materials: NodeInput[] } | null; // 被谁退回、带了什么
+  humanNotes: NodeInput[]; // 人点「继续」时写的说明
+  previous: NodeInput[]; // 自己上一版交付的产物
+  reminder: string | null; // 上一次没交齐时提醒的话
+}
+
+export interface AgentNodeRun {
+  outcome: DeliverOutcome;
+  usage: { input: number; output: number };
+}
+
+// —— 图上的小工具（engine.ts 里的同名函数不导出，这里各留一份最小的）——
+
+export function nodeOf(doc: WorkflowDoc, name: string | null | undefined): WorkflowNode | null {
+  return name ? doc.nodes.find(n => n.name === name) ?? null : null;
+}
+
+export function outletTarget(doc: WorkflowDoc, node: WorkflowNode, idx: number): string | null {
+  const branch = doc.connections[node.name]?.main?.[idx];
+  return branch && branch.length > 0 ? branch[0].node : null;
+}
+
+export interface Outlet { kind: EdgeKind; label: string }
+
+/** 节点的出口表（声明的；没声明的节点=一个传递出口）。要求文档已过校验 */
+export function outletsOf(doc: WorkflowDoc, node: WorkflowNode): Outlet[] {
+  const table = edgeKindsOf(doc)[node.name] ?? {};
+  return Object.keys(table).map(Number).sort((a, b) => a - b).map(i => {
+    const o = table[String(i)]!;
+    return { kind: o.kind, label: o.label ?? (o.kind === 'reject' ? '打回' : o.kind === 'trigger' ? '触发' : '完成') };
+  });
+}
+
+function toInput(a: ArtifactRow): NodeInput {
+  return { name: a.name, kind: a.kind, producer: a.producer, version: a.version, content: a.content, files: a.files };
+}
+
+// —— 停下等人 ——
+
+export async function latestHold(db: DB, taskId: string): Promise<{ kind: HoldKind; reason: string } | null> {
+  const rows = await listEvents(db, taskId, 'hold');
+  const last = rows[rows.length - 1];
+  return last ? { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? '') } : null;
+}
+
+/** 任务转入「等人」并记下原因；已经在等人就只追加原因 */
+export async function holdForHuman(db: DB, taskId: string, kind: HoldKind, reason: string, extra: Record<string, unknown> = {}): Promise<void> {
+  const task = await getTask(db, taskId);
+  if (!task) return;
+  if (task.status !== 'awaiting_human') await transitionTask(db, taskId, 'awaiting_human', reason.slice(0, 500));
+  await insertEvent(db, taskId, 'hold', { kind, reason: reason.slice(0, 1000), ...extra });
+}
+
+// —— 出口与回退上限 ——
+
+const RESET_KINDS = new Set(['human_decision', 'loop_reset']);
+
+/** 自最近一次人工决定以来，节点同一个出口连续驳回的次数（节点自己出了非驳回结果就清零） */
+export async function consecutiveReturns(db: DB, taskId: string, nodeName: string, idx: number): Promise<number> {
+  const events = await listEvents(db, taskId);
+  let n = 0;
+  for (const e of events) {
+    if (RESET_KINDS.has(e.kind)) { n = 0; continue; }
+    if (e.kind !== 'node_result' || e.payload.node !== nodeName) continue;
+    n = e.payload.kind === 'reject' && e.payload.outlet === idx ? n + 1 : 0;
+  }
+  return n;
+}
+
+/**
+ * 节点产出结果后沿出口走：记 node_result；驳回且同一出口连续退回达到上限 → 停在目标节点等人；
+ * 否则把任务的 station 移到目标。返回 held（true=已停下等人，调用方不要再往下走）。
+ * evidence=随驳回带给对方的产物 id（失败日志、人工意见）。
+ */
+export async function followOutlet(db: DB, taskId: string, doc: WorkflowDoc, node: WorkflowNode, idx: number, kind: 'flow' | 'reject', evidence: number[] = []): Promise<boolean> {
+  const target = outletTarget(doc, node, idx);
+  const outlet = outletsOf(doc, node)[idx];
+  await insertEvent(db, taskId, 'node_result', { node: node.name, outlet: idx, kind, to: target, ...(evidence.length ? { evidence } : {}) });
+  if (!target) {
+    await holdForHuman(db, taskId, 'flow_broken', `「${node.name}」的出口「${outlet?.label ?? String(idx)}」没有连到任何节点——流程走不下去了，请在画布上补线`, { station: node.name });
+    return true;
+  }
+  const rounds = kind === 'reject' ? await consecutiveReturns(db, taskId, node.name, idx) : 0;
+  await updateTask(db, taskId, { station: target });
+  if (kind === 'reject' && rounds >= loopCapOf(doc)) {
+    await holdForHuman(db, taskId, 'loop_cap', `「${node.name}」的「${outlet?.label ?? '驳回'}」出口连续 ${rounds} 次退回「${target}」，已停下不再自动重跑——看完材料后继续、改流程，或废弃`, { station: target, from: node.name, rounds });
+    return true;
+  }
+  return false;
+}
+
+// —— Agent 节点的输入 ——
+
+export async function gatherInputs(db: DB, taskId: string, names: string[]): Promise<{ inputs: NodeInput[]; missing: string[] }> {
+  const inputs: NodeInput[] = [];
+  const missing: string[] = [];
+  for (const name of names) {
+    const a = await latestArtifact(db, taskId, name);
+    if (a) inputs.push(toInput(a)); else missing.push(name);
+  }
+  return { inputs, missing };
+}
+
+async function artifactsOf(db: DB, ids: unknown): Promise<NodeInput[]> {
+  const out: NodeInput[] = [];
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const a = typeof id === 'number' ? await getArtifact(db, id) : null;
+    if (a) out.push(toInput(a));
+  }
+  return out;
+}
+
+/** 节点是不是「刚被退回来」：最近一次指向它的结果是驳回，且它自己之后没有再产出过结果 */
+export async function pendingRework(db: DB, taskId: string, nodeName: string): Promise<{ from: string; materials: NodeInput[] } | null> {
+  let lastIn: { id: number; kind: unknown; node: unknown; evidence: unknown } | null = null;
+  let lastOwnId = 0;
+  for (const e of await listEvents(db, taskId)) {
+    if (e.kind !== 'node_result') continue;
+    if (e.payload.to === nodeName) lastIn = { id: e.id, kind: e.payload.kind, node: e.payload.node, evidence: e.payload.evidence };
+    if (e.payload.node === nodeName) lastOwnId = e.id;
+  }
+  if (!lastIn || lastIn.kind !== 'reject' || lastOwnId > lastIn.id) return null;
+  return { from: String(lastIn.node), materials: await artifactsOf(db, lastIn.evidence) };
+}
+
+/** 人点「继续」时写给这个节点的说明（节点出过结果之前的那份） */
+export async function pendingHumanNotes(db: DB, taskId: string, nodeName: string): Promise<NodeInput[]> {
+  let lastOwnId = 0;
+  const ids: unknown[] = [];
+  for (const e of await listEvents(db, taskId)) {
+    if (e.kind === 'node_result' && e.payload.node === nodeName) lastOwnId = e.id;
+    if (e.kind === 'node_input' && e.payload.node === nodeName && e.id > lastOwnId) ids.push(e.payload.artifactId);
+  }
+  return artifactsOf(db, ids);
+}
+
+// —— 交付核对 ——
+
+export type DeliverCheck =
+  | { ok: true; outletIndex: number; summary: string; artifacts: { name: string; kind: ArtifactKind; content?: string | null; files?: string[] | null }[] }
+  | { ok: false; problems: string[] };
+
+const safeRel = (p: string): boolean => Boolean(p) && !pathIsAbsolute(p) && !p.split(/[\\/]/).includes('..');
+
+function pathIsAbsolute(p: string): boolean {
+  return /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(p);
+}
+
+/** 对照节点声明核对 Agent 的交付：出口选对、必交的产物齐、文件真实存在。只认声明过的产物 */
+export function checkDeliver(doc: WorkflowDoc, node: WorkflowNode, outcome: Extract<DeliverOutcome, { kind: 'deliver' }>, exists: (rel: string) => boolean = () => true): DeliverCheck {
+  const outlets = outletsOf(doc, node);
+  const problems: string[] = [];
+  let outletIndex = -1;
+  const labels = outlets.map(o => `「${o.label}」`).join('、');
+  if (outlets.length === 1) outletIndex = 0;
+  else if (outcome.outlet) {
+    outletIndex = outlets.findIndex(o => o.label === outcome.outlet);
+    if (outletIndex < 0) problems.push(`没有叫「${outcome.outlet}」的出口（可选：${labels}）`);
+  } else {
+    problems.push(`有多个出口，但没有选（可选：${labels}）`);
+  }
+  const given = new Map(outcome.artifacts.map(a => [a.name, a]));
+  const artifacts: Extract<DeliverCheck, { ok: true }>['artifacts'] = [];
+  for (const d of agentSpecOf(node).delivers) {
+    const a = given.get(d.name);
+    if (!a) { problems.push(`缺《${d.name}》（${KIND_LABEL[d.kind]}）`); continue; }
+    if (d.kind === 'file') {
+      const files = (a.files ?? []).map(s => s.trim()).filter(Boolean);
+      if (files.length === 0) problems.push(`《${d.name}》要交文件，但没有给 files 路径清单`);
+      else {
+        const bad = files.filter(f => !safeRel(f) || !exists(f));
+        if (bad.length) problems.push(`《${d.name}》里这些路径在工作区里不存在（或不是工作区内的相对路径）：${bad.join('、')}`);
+      }
+      artifacts.push({ name: d.name, kind: 'file', files });
+    } else {
+      if (typeof a.content !== 'string' || !a.content.trim()) problems.push(`《${d.name}》缺正文（content）`);
+      else if (Buffer.byteLength(a.content) > ARTIFACT_MAX_CHARS) problems.push(`《${d.name}》超过 ${ARTIFACT_MAX_CHARS / 1024}KB，请拆小`);
+      artifacts.push({ name: d.name, kind: d.kind, content: a.content ?? '' });
+    }
+  }
+  return problems.length ? { ok: false, problems } : { ok: true, outletIndex, summary: outcome.summary, artifacts };
+}
+
+// —— 三类节点 ——
+
+/** Agent 节点跑一步。没交齐自动提醒一次；提问、两次没交齐、执行器没跑完、输入缺失都停下等人。
+ *  交齐后：afterDeliver 落产物（返回要作为返工证据带下去的产物 id）→ 沿 Agent 选的出口走（驳回同样受回退上限约束） */
+export async function runAgentStep(args: {
+  db: DB;
+  task: TaskRow;
+  doc: WorkflowDoc;
+  workflow: string;
+  node: WorkflowNode;
+  run: (a: AgentNodeArgs) => Promise<AgentNodeRun>;
+  /** 文件类产物里哪些路径在工作区里不存在（缺省=不核对） */
+  missingFiles?: (files: string[]) => Promise<string[]>;
+  /** 可改工作区的节点：开跑前记下当前提交（用来截取「本步改动」） */
+  before?: () => Promise<string | null>;
+  /** 交齐后由调用方落产物、提交改动；返回要作为返工证据带下去的产物 id */
+  afterDeliver: (check: Extract<DeliverCheck, { ok: true }>, startedFrom: string | null) => Promise<number[]>;
+}): Promise<{ held: boolean }> {
+  const { db, task, doc, workflow, node, run, missingFiles, before, afterDeliver } = args;
+  const taskId = task.id;
+  const spec = agentSpecOf(node);
+  const outlets = outletsOf(doc, node);
+  const { inputs, missing } = await gatherInputs(db, taskId, spec.receives);
+  if (missing.length) {
+    await holdForHuman(db, taskId, 'input_missing', `「${node.name}」要接收的产物还没有人交：${missing.map(m => `《${m}》`).join('、')}。流程可能没有经过交付它们的节点，请在画布上检查连线`, { station: node.name, missing });
+    return { held: true };
+  }
+  const rework = await pendingRework(db, taskId, node.name);
+  const humanNotes = await pendingHumanNotes(db, taskId, node.name);
+  const previous: NodeInput[] = [];
+  if (rework) for (const d of spec.delivers) { const a = await latestArtifact(db, taskId, d.name); if (a) previous.push(toInput(a)); }
+  const startedFrom = spec.access === 'write' && before ? await before() : null;
+  let reminder: string | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder });
+    const o = r.outcome;
+    if (o.kind === 'failed') {
+      await holdForHuman(db, taskId, 'run_failed', `「${node.name}」没有跑完：${o.reason}`, { station: node.name });
+      return { held: true };
+    }
+    if (o.kind === 'ask') {
+      await holdForHuman(db, taskId, 'ask', `「${node.name}」要问你：${o.question}`, { station: node.name, question: o.question });
+      return { held: true };
+    }
+    if (o.kind === 'missing') {
+      if (attempt === 1) { reminder = '上一条消息里没有交付块。请按「怎么结束这一步」的格式重新交付。'; continue; }
+      await holdForHuman(db, taskId, 'deliver', `「${node.name}」跑完了，但没有交付（最后一条消息里没有交付块）；提醒过一次仍然没有`, { station: node.name });
+      return { held: true };
+    }
+    const files = o.artifacts.flatMap(a => a.files ?? []);
+    const absent = new Set(missingFiles && files.length ? await missingFiles(files) : []);
+    const check = checkDeliver(doc, node, o, rel => !absent.has(rel));
+    if (!check.ok) {
+      if (attempt === 1) { reminder = `上一次交付不合格：\n${check.problems.map(p => `- ${p}`).join('\n')}\n请补齐后重新交付。`; continue; }
+      await holdForHuman(db, taskId, 'deliver', `「${node.name}」交付不齐（提醒过一次）：${check.problems.join('；')}`, { station: node.name, problems: check.problems });
+      return { held: true };
+    }
+    const evidence = await afterDeliver(check, startedFrom);
+    const outlet = outlets[check.outletIndex];
+    const held = await followOutlet(db, taskId, doc, node, check.outletIndex, outlet?.kind === 'reject' ? 'reject' : 'flow', evidence);
+    return { held };
+  }
+  return { held: true };
+}
+
+/** 脚本节点：跑一条登记的命令，交付日志，走通过／失败出口（失败时日志随驳回带给对方） */
+export async function runScriptStep(args: {
+  db: DB;
+  task: TaskRow;
+  doc: WorkflowDoc;
+  node: WorkflowNode;
+  commands: ProjectCommand[];
+  worktreeFor: (taskId: string) => Promise<string>;
+  run: (command: ProjectCommand, worktreePath: string) => Promise<{ passed: boolean; log: string }>;
+}): Promise<{ held: boolean; passed: boolean }> {
+  const { db, task, doc, node, commands, worktreeFor, run } = args;
+  const taskId = task.id;
+  const { command: name, logName } = scriptSpecOf(node);
+  const command = commands.find(c => c.name === name);
+  if (!command) {
+    await holdForHuman(db, taskId, 'command_missing', `「${node.name}」要跑的命令「${name}」没有在项目里登记——到平台设置的「命令」里补上，或在节点里换一条`, { station: node.name });
+    return { held: true, passed: false };
+  }
+  let passed: boolean;
+  let log: string;
+  try {
+    const worktreePath = await worktreeFor(taskId);
+    const r = await run(command, worktreePath);
+    passed = r.passed;
+    log = r.log;
+  } catch (err) {
+    passed = false;
+    log = `命令没能启动：${err instanceof Error ? err.message : String(err)}`;
+  }
+  log = log.slice(-SCRIPT_LOG_TAIL);
+  const art = await insertArtifact(db, { taskId, name: logName, kind: 'log', producer: node.name, content: log });
+  await insertEvent(db, taskId, 'gate_result', { gate: `script:${node.name}`, passed, detail: log.slice(-1500) });
+  const held = await followOutlet(db, taskId, doc, node, passed ? 0 : 1, passed ? 'flow' : 'reject', passed ? [] : [art.id]);
+  return { held, passed };
+}
+
+/** 人工节点：真正停住，等人签字 */
+export async function enterHumanStep(db: DB, task: TaskRow, node: WorkflowNode): Promise<void> {
+  await holdForHuman(db, task.id, 'signoff', `等你在「${node.name}」签字`, { station: node.name });
+  const title = `待验收：${task.title.slice(0, 60)}`;
+  if (!(await openBriefExists(db, task.id, title))) {
+    await insertBrief(db, {
+      task_id: task.id, type: 'decision', priority: 'normal', title,
+      summary: `流程停在「${node.name}」。在任务台查看产物后点通过，或打回并写明意见。`, source: 'engine',
+      actions: ['任务台 → 通过 / 打回'],
+    });
+  }
+}

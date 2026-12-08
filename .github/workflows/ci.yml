@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hardesk
+          POSTGRES_PASSWORD: hardesk
+          POSTGRES_DB: hardesk_identity_test
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hardesk -d hardesk_identity_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      HARDESK_DATABASE_URL: postgres://hardesk:hardesk@127.0.0.1:5433/hardesk_identity_test
+      HARDESK_IDENTITY_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Engine install + typecheck + tests (223)
+        working-directory: hardesk
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+      - name: Frontend typecheck + build
+        working-directory: hardesk/frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec tsc -b
+          pnpm build
+        env:
+          # 类型桥（backend/trpc 声明工程）在 frontend 构建前须先编
+          HARDESK_TYPES_PREBUILD: "1"
+      - name: Docker image builds
+        working-directory: hardesk
+        run: docker build -t hardesk-engine:ci .
+      - name: Smoke test Compose first deployment
+        timeout-minutes: 8
+        env:
+          HARDESK_SMOKE_IMAGE: hardesk-engine:ci
+        run: node hardesk/scripts/compose-smoke.mjs

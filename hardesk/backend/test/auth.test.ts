@@ -1,0 +1,121 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import { makeIdentity } from '../auth.js';
+import { insertEvent, openDb } from '../db.js';
+import { createTask, transitionTask } from '../engine.js';
+import { DATABASE_URL, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { createHardeskServer } from '../serve.js';
+
+const baseURL = 'http://localhost:4319';
+const password = 'only-for-isolated-tests';
+
+afterAll(shutdownPool);
+
+// 此测试必须独占一次性数据库；首位管理员及公共认证表不能用项目 schema 隔离。
+describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () => {
+  it('只允许初始化一次，受邀人只能审批获授项目', async () => {
+    if (new URL(DATABASE_URL).pathname !== '/hardesk_identity_test') throw new Error('仅在一次性 hardesk_identity_test 数据库运行');
+    const dirs: string[] = [];
+    const servers: Server[] = [];
+    function makeRepo() {
+      const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-auth-'));
+      dirs.push(repo);
+      mkdirSync(path.join(repo, '.git'));
+      return repo;
+    }
+    const repoA = makeRepo(), repoB = makeRepo();
+    const a = await openDb(path.join(repoA, '.hardesk', 'state.db'));
+    const b = await openDb(path.join(repoB, '.hardesk', 'state.db'));
+    try {
+      const identity = makeIdentity({ baseURL });
+      const sql = getIdentitySql();
+      const oldEmail = 'former-plane@example.test';
+      await sql`INSERT INTO public."user"(id, name, email, plane_user_id, plane_role, created_at, updated_at)
+        VALUES ('old-user', '旧账号', ${oldEmail}, 'plane-user', 20, NOW(), NOW())`;
+      await sql`INSERT INTO public."account"(id, account_id, user_id, provider_id, password, created_at, updated_at)
+        VALUES ('old-account', 'old-user', 'old-user', 'credential', 'plane-token-login', NOW(), NOW())`;
+      const candidates = ['owner@example.test', 'other@example.test'];
+      const results = await Promise.allSettled(candidates.map(email => identity.bootstrap(a.schema, { email, name: '部署者', password })));
+      expect(results.filter(r => r.status === 'fulfilled'), results.map(r => r.status === 'rejected' ? r.reason?.stack ?? String(r.reason) : '').join('\n')).toHaveLength(1);
+      const login = async (email: string) => {
+        const response = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-in/email`, {
+          method: 'POST', headers: { origin: baseURL, 'content-type': 'application/json' }, body: JSON.stringify({ email, password }),
+        }));
+        expect(response.status).toBe(200);
+        const cookie = response.headers.getSetCookie()[0]?.split(';')[0];
+        expect(cookie).toBeTruthy();
+        const viewer = await identity.viewer(new Headers({ cookie: cookie! }));
+        expect(viewer).not.toBeNull();
+        return viewer!;
+      };
+      const owner = await login(candidates[results.findIndex(r => r.status === 'fulfilled')]);
+      expect(owner.isAdmin).toBe(true);
+      await expect(identity.require(owner, 'approve', a.schema)).resolves.toEqual(owner);
+      const oldAttempt = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-in/email`, {
+        method: 'POST', headers: { origin: baseURL, 'content-type': 'application/json' }, body: JSON.stringify({ email: oldEmail, password: 'plane-token-login' }),
+      }));
+      expect(oldAttempt.status).toBe(401);
+      const legacyInvite = await identity.issueInvite(owner, a.schema, oldEmail, 'member');
+      await identity.acceptInvite(legacyInvite, '旧账号', password);
+      expect(await login(oldEmail)).toMatchObject({ id: 'old-user', isAdmin: false });
+      const signUp = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-up/email`, { method: 'POST' }));
+      expect(signUp.status).toBe(404);
+      const expired = await identity.issueInvite(owner, a.schema, 'expired@example.test', 'member');
+      await sql`UPDATE public.hardesk_invite SET expires_at = NOW() - INTERVAL '1 second' WHERE email = 'expired@example.test'`;
+      await expect(identity.acceptInvite(expired, '过期邀请', password)).rejects.toMatchObject({ status: 400 });
+      const token = await identity.issueInvite(owner, a.schema, 'reviewer@example.test', 'approver');
+      await identity.acceptInvite(token, '负责人', password);
+      await expect(identity.acceptInvite(token, '其他身份', password)).rejects.toMatchObject({ status: 400 });
+      const reviewer = await login('reviewer@example.test');
+      await expect(identity.require(reviewer, 'approve', a.schema)).resolves.toEqual(reviewer);
+      await expect(identity.require(reviewer, 'read', b.schema)).rejects.toMatchObject({ status: 403 });
+      await expect(identity.require(reviewer, 'manage')).rejects.toMatchObject({ status: 403 });
+      const app = await createHardeskServer({ db: a, cfg: { repoRoot: repoA, baseBranch: 'master', checks: [] }, registry: [{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }] });
+      servers.push(app);
+      await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+      const local = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
+      const signIn = await fetch(`${local}/api/auth/sign-in/email`, { method: 'POST', headers: { origin: local, 'content-type': 'application/json' }, body: JSON.stringify({ email: reviewer.email, password }) });
+      expect(signIn.status, await signIn.clone().text()).toBe(200);
+      const cookie = signIn.headers.getSetCookie()[0].split(';')[0];
+      const get = (p: string, cookies = cookie) => fetch(local + p, { headers: cookies ? { cookie: cookies } : {} });
+      const post = (p: string, data: object) => fetch(local + p, { method: 'POST', headers: { cookie, origin: local, 'content-type': 'application/json' }, body: JSON.stringify(data) });
+      const trpc = (procedure: string, project: string) => `/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify({ project }))}`;
+      expect((await get('/api/p/alpha/board', '')).status).toBe(401);
+      expect((await get(trpc('board', 'alpha'), '')).status).toBe(401);
+      expect((await get('/api/p/alpha/board')).status).toBe(200);
+      expect((await get(trpc('board', 'alpha'))).status).toBe(200);
+      expect((await get('/api/p/beta/board')).status).toBe(403);
+      expect((await get(trpc('board', 'beta'))).status).toBe(403);
+      expect((await get('/api/identity/members?project=alpha')).status).toBe(403);
+      expect((await post('/trpc/harnessKeyPut', { project: 'alpha', env: 'TEST_ONLY', value: 'disposable-test' })).status).toBe(403);
+      const me = await (await get('/api/identity/me')).json();
+      expect(me.projects).toEqual({ alpha: { read: true, approve: true } });
+      async function readyTask() {
+        const task = await createTask(a, '需人工裁决', '子单经签字后才出现');
+        await transitionTask(a, task.id, 'planning');
+        await insertEvent(a, task.id, 'decompose_draft', { reason: '拆出一张', subtasks: [{ title: '下一步', acceptanceCriteria: '有结果' }] });
+        await transitionTask(a, task.id, 'awaiting_decompose');
+        return task.id;
+      }
+      const taskRest = await readyTask(), taskTrpc = await readyTask();
+      expect((await post(`/api/p/beta/decompose/${taskRest}`, { action: 'approve' })).status).toBe(403);
+      expect((await post(`/api/p/alpha/decompose/${taskRest}`, { action: 'approve' })).status).toBe(200);
+      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: taskTrpc, action: 'approve' })).status).toBe(200);
+      for (const id of [taskRest, taskTrpc]) {
+        const eventStream = JSON.stringify(await (await get(`/api/p/alpha/events/${id}`)).json());
+        expect(eventStream).toContain('human_decision');
+        expect(eventStream).toContain(reviewer.id);
+      }
+      await identity.setRole(owner, a.schema, reviewer.id, 'member');
+      await expect(identity.require(reviewer, 'approve', a.schema)).rejects.toMatchObject({ status: 403 });
+      expect((await post('/api/p/alpha/decompose/unknown', { action: 'approve' })).status).toBe(403);
+      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: 'unknown', action: 'approve' })).status).toBe(403);
+    } finally {
+      for (const server of servers) await new Promise<void>(resolve => server.close(() => resolve()));
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+});

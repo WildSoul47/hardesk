@@ -1,0 +1,251 @@
+{
+  "autoMerge": true,
+  "checkDir": "hardesk",
+  "agents": [
+    {
+      "slug": "planner",
+      "name": "通用规划者",
+      "role": "planner",
+      "modelRef": "glm-5.3-flash",
+      "description": "轻档规划：拆验收标准出实现路线",
+      "props": null,
+      "harness": "pi"
+    },
+    {
+      "slug": "implementer",
+      "name": "通用实现者",
+      "role": "implementer",
+      "modelRef": "glm-5.3",
+      "description": "旗舰实现：坞位内 TDD 施工",
+      "skills": [
+        "tdd-red-green"
+      ],
+      "props": null,
+      "harness": "pi"
+    },
+    {
+      "slug": "reviewer",
+      "name": "通用评审者",
+      "role": "reviewer",
+      "modelRef": "glm-5.3-flash",
+      "description": "轻档评审：独立上下文逐条核验收标准",
+      "props": null,
+      "skills": [],
+      "harness": "pi"
+    },
+    {
+      "slug": "pm",
+      "name": "项目大脑",
+      "role": "pm",
+      "modelRef": "glm-5.3",
+      "description": "旗舰 PM：初审+拆单+父单聚合+汇报线署名",
+      "skills": [],
+      "mode": "plan",
+      "props": null,
+      "harness": "pi"
+    },
+    {
+      "slug": "proposer",
+      "name": "需求提出者",
+      "role": "proposer",
+      "modelRef": "glm-5.3",
+      "description": "旗舰提出者：读愿景产需求，YAGNI 铁律",
+      "props": null,
+      "harness": "deepseek-harness"
+    },
+    {
+      "slug": "gatekeeper",
+      "name": "YAGNI 评审",
+      "role": "gatekeeper",
+      "modelRef": "glm-5.3",
+      "description": "旗舰评审：四审把关，宁毙勿放",
+      "props": null,
+      "harness": "deepseek-harness"
+    },
+    {
+      "slug": "designer",
+      "name": "设计师",
+      "role": "designer",
+      "modelRef": "glm-5.3-flash",
+      "description": "多模态设计师：前端 diff 的 UI/UX 评审闸（M13）+截图送审（M13b，GLM-5.3-Flash 看图）",
+      "props": null,
+      "harness": "pi"
+    },
+    {
+      "slug": "scout",
+      "name": "侦察者",
+      "role": "scout",
+      "modelRef": "glm-5.3-flash",
+      "description": "轻档侦察：实地看仓产简报喂规划者",
+      "props": null,
+      "harness": "pi"
+    },
+    {
+      "slug": "hr",
+      "name": "军团架构师",
+      "role": "hr",
+      "modelRef": "glm-5.3",
+      "description": "分析军团绩效、提议改卡/建卡/装技能（提案人审后生效）",
+      "skills": [],
+      "mode": "plan",
+      "props": null,
+      "harness": "deepseek-harness"
+    },
+    {
+      "slug": "integrator",
+      "name": "整合者",
+      "role": "integrator",
+      "modelRef": "glm-5.3",
+      "description": "整合工位：合并冲突消化产判定书（union|pick|escalate）——铁律=只准碰冲突文件；验证框架=双分支测试基线→解→并集双测试全绿；意图打架=升级人审，禁静默并集",
+      "mode": "auto",
+      "props": null,
+      "harness": "pi"
+    }
+  ],
+  "pm": "pm",
+  "relations": [
+    {
+      "type": "reports_to",
+      "from": "implementer",
+      "to": "pm"
+    },
+    {
+      "type": "reports_to",
+      "from": "reviewer",
+      "to": "pm"
+    },
+    {
+      "type": "reports_to",
+      "from": "planner",
+      "to": "pm"
+    },
+    {
+      "type": "reports_to",
+      "from": "pm",
+      "to": "human"
+    },
+    {
+      "type": "delegates",
+      "from": "pm",
+      "to": "implementer"
+    },
+    {
+      "type": "hands_off",
+      "from": "planner",
+      "to": "implementer"
+    },
+    {
+      "type": "hands_off",
+      "from": "implementer",
+      "to": "reviewer"
+    },
+    {
+      "type": "hands_off",
+      "from": "reviewer",
+      "to": "merge",
+      "on": "pass"
+    },
+    {
+      "type": "hands_off",
+      "from": "reviewer",
+      "to": "implementer",
+      "on": "reject"
+    },
+    {
+      "type": "adversarial",
+      "from": "reviewer",
+      "to": "implementer"
+    },
+    {
+      "type": "vetoes",
+      "from": "human",
+      "to": "merge"
+    },
+    {
+      "type": "escalates_to",
+      "from": "reviewer",
+      "to": "human"
+    },
+    {
+      "type": "escalates_to",
+      "from": "merge",
+      "to": "human"
+    },
+    {
+      "type": "watches",
+      "from": "watchdog",
+      "to": "loop"
+    },
+    {
+      "type": "consults",
+      "from": "human",
+      "to": "pm"
+    },
+    {
+      "type": "adversarial",
+      "from": "gatekeeper",
+      "to": "proposer",
+      "note": "YAGNI 对抗审查"
+    },
+    {
+      "type": "hands_off",
+      "from": "proposer",
+      "to": "pm",
+      "note": "提案过闸入队交军团"
+    },
+    {
+      "type": "hands_off",
+      "from": "reviewer",
+      "to": "designer",
+      "on": "pass",
+      "note": "工程师评审过后送设计评审（M13 前端 diff）"
+    },
+    {
+      "type": "hands_off",
+      "from": "designer",
+      "to": "merge",
+      "on": "pass"
+    },
+    {
+      "type": "hands_off",
+      "from": "designer",
+      "to": "implementer",
+      "on": "design_reject",
+      "note": "设计打回退实现（意见进反馈线）"
+    }
+  ],
+  "proposer": "proposer",
+  "gatekeeper": "gatekeeper",
+  "workflow": {
+    "designer": "designer"
+  },
+  "designPaths": [
+    "web/*"
+  ],
+  "harnesses": {
+    "pi": {
+      "providers": {
+        "zhipu": {
+          "apiKeyEnv": "HARDESK_GLM_KEY",
+          "baseURL": "https://open.bigmodel.cn/api/anthropic",
+          "models": [
+            "glm-5.3",
+            "glm-5.3-flash"
+          ]
+        }
+      }
+    },
+    "deepseek-harness": {
+      "providers": {
+        "deepseek": {
+          "apiKeyEnv": "DEEPSEEK_API_KEY",
+          "baseURL": "https://api.deepseek.com",
+          "models": [
+            "deepseek-flash",
+            "deepseek-v4-pro"
+          ]
+        }
+      }
+    }
+  }
+}
