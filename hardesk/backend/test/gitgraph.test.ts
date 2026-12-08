@@ -1,6 +1,6 @@
 // 合线图数据源（M6a）测试：parseGitLogRaw 解析 / buildGitGraph 夹具仓任务映射 / 路由形状。
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -20,12 +20,13 @@ async function fixtureRepo(db: DB): Promise<string> {
   git(repo, ['init', '-b', 'master']);
   git(repo, ['config', 'user.email', 't@t']);
   git(repo, ['config', 'user.name', 't']);
-  const commit = (msg: string) => { execFileSync('cmd', ['/c', 'echo.', '>>', 'f.txt'], { cwd: repo }); execFileSync('git', ['add', '-A'], { cwd: repo }); git(repo, ['commit', '-m', msg]); };
-  execFileSync('cmd', ['/c', 'echo', 'base', '>', 'f.txt'], { cwd: repo });
+  const commit = (msg: string) => { git(repo, ['add', '--', 'f.txt']); git(repo, ['commit', '-m', msg]); };
+  const target = path.join(repo, 'f.txt');
+  writeFileSync(target, 'base\n');
   commit('base');
   for (const [id8, taskId] of [['aaaaaaaa', 'aaaaaaaa-0000-0000-0000-000000000001'], ['bbbbbbbb', 'bbbbbbbb-0000-0000-0000-000000000002']] as const) {
     git(repo, ['checkout', '-b', `hardesk/${id8}`]);
-    execFileSync('cmd', ['/c', 'echo', id8, '>>', 'f.txt'], { cwd: repo });
+    appendFileSync(target, `${id8}\n`);
     commit(`hardesk(${id8}): 任务 ${id8} 实现`);
     git(repo, ['checkout', 'master']);
     git(repo, ['merge', '--no-ff', `hardesk/${id8}`, '-m', `hardesk(${id8}): merge 任务 ${id8} [task:${taskId}]`]);
