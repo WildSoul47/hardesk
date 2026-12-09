@@ -46,6 +46,7 @@ import { assembleHrMaterial, hrAnalysisPrompt, recordHrProposal, latestHrProposa
 import { loadLedger, snapshotListeners, classifyPort } from '../ports.js';
 import type { WorkspaceEntry } from '../workspace.js';
 import { boardJson, statsJson, digestJson, fullId, creditsOf, buildGitGraph, workflowSaveGuard, type ProjectCtx } from '../serve.js';
+import type { ArConfigStore } from '../ar-config.js';
 import type { AccessAction, AccessError, Identity, Viewer } from '../auth.js';
 
 /** 人审动作身份（引擎判官留痕）：userId=会话稳定用户 ID；project=授权所用的规范 schema（ctx.db.schema，
@@ -62,6 +63,8 @@ export interface TrpcDeps {
   registry: WorkspaceEntry[];
   /** 权限判定唯一源（必填不给缺省——默认拒绝不兜底；REST 轨同款注入） */
   identity: Identity;
+  /** AR 三支柱的实例级配置：新建工作流前的就绪闸（与 REST PUT /api/workflow 同源） */
+  arConfig: ArConfigStore;
 }
 
 /** project 选择输入（所有 procedure 共带）：可选字符串；单仓缺省=default，多仓缺省=人话报错 */
@@ -634,6 +637,13 @@ export function buildAppRouter(deps: TrpcDeps) {
       .mutation(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'manage', input.project);
         const body = input.doc;
+        const dir = path.join(proj.cfg.repoRoot, 'workflows');
+        const wfName = (String(body?.name ?? 'dev')).replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, ''); // 文件名=doc.name（Slice 3a 起多管线）
+        // 新建工作流的就绪闸（与 REST PUT /api/workflow 同源）：目标文件还不存在=新建，AR 三支柱没就绪就拒绝；覆盖已有文件不拦。
+        if (!existsSync(path.join(dir, `${wfName}.json`))) {
+          const readiness = await deps.arConfig.readiness();
+          if (!readiness.ready) throw new TRPCError({ code: 'CONFLICT', message: `AR 三支柱未就绪：${readiness.problems.map(p => p.text).join('；')}` });
+        }
         let doc: WorkflowDoc;
         try {
           doc = parseWorkflowDoc(body); // 合同校验（结构+引用完整）——不过=人话 400，文件零接触
@@ -642,8 +652,6 @@ export function buildAppRouter(deps: TrpcDeps) {
         }
         const projectIssues = await collectProjectIssues(proj.cfg.repoRoot, doc); // 项目级检查：模型/技能/MCP/命令要真的有（与 REST PUT 同源）
         if (projectIssues.length) bad(projectIssues.join('；'));
-        const dir = path.join(proj.cfg.repoRoot, 'workflows');
-        const wfName = (String(body?.name ?? 'dev')).replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, ''); // 文件名=doc.name（Slice 3a 起多管线）
         // 批 D 保存守卫（与 REST 同源 serve.ts）：在途单停着的工位不许被这次保存删掉/改名
         const breaks = await workflowSaveGuard(proj.db, proj.cfg.repoRoot, wfName, doc);
         if (breaks.length) bad(breaks.join('；'));

@@ -71,6 +71,9 @@ export interface RunOpts {
   mcp?: McpRun;
   tools?: 'none' | 'read' | 'write'; // 手搭管线 Agent 节点的工作方式（见 runPi 注释）；缺省=内建工具全开
   planningOnly?: boolean; // Pi only: prompt on stdin, no tools, project context, or persistent session.
+  /** 显式供应商（仅 planningOnly）：实例级配置（AR 三支柱）不走项目模型设置——给谁用就是谁，
+   *  不按模型名到项目里找，也不借项目的 Key。 */
+  provider?: { name: string; baseURL: string; models: string[]; apiKeyEnv: string };
 }
 
 export interface RunResult {
@@ -86,6 +89,7 @@ export async function runHarness(opts: RunOpts, prompt: string): Promise<RunResu
     opts.mcp !== undefined || opts.attachFiles !== undefined)) {
     throw new Error('planningOnly 仅支持 Pi，tools 须为 none 或省略，不接受 mcp 或 attachFiles');
   }
+  if (opts.provider && !opts.planningOnly) throw new Error('显式供应商仅支持 planningOnly');
   if (harness === 'pi') return runPi(opts, prompt);
   if (harness === 'deepseek-harness') return runDeepSeek(opts, prompt);
   throw new Error(`未知 harness「${harness}」——可用：pi, deepseek-harness`);
@@ -104,7 +108,8 @@ function planningPiEnv(piDir: string, key: string): NodeJS.ProcessEnv {
 
 async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // 裸角色在临时目录运行，provider 始终取目标仓，不从子进程 cwd 猜。
-  const { providers } = readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'pi');
+  // 显式供应商（实例级三支柱）只认给出的这一家；其余照旧在项目模型设置里按模型名选路。
+  const { providers } = opts.provider ? { providers: { [opts.provider.name]: opts.provider } } : readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'pi');
   const model = opts.profile.modelRef;
   const matches = Object.entries(providers).filter(([, pc]) => pc.models.includes(model));
   if (matches.length === 0) throw new Error(opts.planningOnly ? 'Pi 规划模型未在模型设置中绑定供应商' : `Pi 模型「${model}」未在模型设置中绑定供应商`);

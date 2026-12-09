@@ -5,10 +5,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ArSession } from '../ar.js';
+import { createArConfigStore, type ArConfigStore } from '../ar-config.js';
+import { providerKeyRef } from '../harness/provider-config.js';
 import { openDb, getTask, listArtifacts, listTasks } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { engineTick, realAdapter } from '../engine.js';
 import { createTestServer } from './serve-fixture.js';
+import { memoryArConfigPort, providerRow, testPillars } from './ar-config-fixture.js';
 
 const listen = async (server: Server) => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -19,15 +22,15 @@ const node = (name: string, type: string, x: number, parameters = {}) => ({ op: 
 const wire = (from: string, to: string) => ({ op: 'wire', from, index: 0, to });
 afterAll(async () => { await shutdownPool(); });
 
-it('uses real Pi for three roles, publishes the reviewed answer-shaped graph, and runs a normal document task', async () => {
-  const calls: { role: string; tools: number }[] = [];
+it('uses real Pi with each pillar on its own instance model, publishes the reviewed answer-shaped graph, and runs a normal document task', async () => {
+  const calls: { role: string; model: string; tools: number }[] = [];
   const model = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
     const prompt = JSON.stringify(data.messages);
     const role = /Hardesk AR (arbp|coe|services)\./.exec(prompt)?.[1] ?? 'workflow';
-    calls.push({ role, tools: data.tools?.length ?? 0 });
+    calls.push({ role, model: data.model, tools: data.tools?.length ?? 0 });
     const diagnose = prompt.includes('模式 diagnose');
     const answer = prompt.includes('只交证据稿');
     const result = diagnose ? { message: `只读复诊：${role}` } : role === 'arbp' ? (answer ? { message: '已按答案把入口接到撰稿。', changes: [wire('进件', '证据撰稿')] } : {
@@ -51,14 +54,22 @@ it('uses real Pi for three roles, publishes the reviewed answer-shaped graph, an
     git('init', '-b', 'master');
     git('config', 'user.email', 'ar@example.test');
     git('config', 'user.name', 'AR Test');
+    // 项目供应商只给产出流程里的 Agent 节点用；三支柱走实例级供应商，三根各用自己的模型。
     writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'AR_TEST_KEY', models: ['m'] } } } } }));
     git('add', 'hardesk.json');
     git('commit', '-m', 'fixture');
     vi.stubEnv('AR_TEST_KEY', 'not-a-real-key');
+    const apiKeyEnv = providerKeyRef('instance', 'local');
+    vi.stubEnv(apiKeyEnv, 'not-a-real-key');
+    const pillars = testPillars(['m-arbp', 'm-coe', 'm-services']);
+    const arConfig: ArConfigStore = createArConfigStore(memoryArConfigPort({
+      draft: pillars, providers: [{ ...providerRow('local', ['m-arbp', 'm-coe', 'm-services'], baseURL), apiKeyEnv }],
+      enabled: { version: 1, pillars, verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'test' },
+    }));
     const db = await openDb(':memory:');
     const cfg = { repoRoot: root, baseBranch: 'master', checks: [] };
     const policy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 };
-    app = await createTestServer({ db, cfg, policy });
+    app = await createTestServer({ db, cfg, policy, arConfig });
     const base = await listen(app);
     const post = (route: string, data: unknown) => fetch(`${base}/api${route}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(data) });
     const view = async (res: Response): Promise<ArSession> => {
@@ -66,7 +77,8 @@ it('uses real Pi for three roles, publishes the reviewed answer-shaped graph, an
       expect(res.ok, JSON.stringify(body)).toBe(true);
       return body.session;
     };
-    let s = await view(await post('/ar', { goal: '为站点建立 SEO 内容管线', name: 'seo-ar', modelRef: 'm' }));
+    let s = await view(await post('/ar', { goal: '为站点建立 SEO 内容管线', name: 'seo-ar' }));
+    expect(s).toMatchObject({ configVersion: 1 });
     const advance = async (action: string, extra = {}) => { s = await view(await post(`/ar/${s.id}`, { action, revision: s.revision, ...extra })); return s; };
     expect((await post('/tasks', { title: '稿件', acceptanceCriteria: '证据稿', workflow: 'seo-ar' })).status).toBe(400);
     expect((await advance('round')).status).toBe('waiting');
@@ -110,6 +122,12 @@ it('uses real Pi for three roles, publishes the reviewed answer-shaped graph, an
     expect(await getTask(db, filed)).toMatchObject({ status: 'completed', station: '完成' });
     expect(await listArtifacts(db, filed)).toEqual(expect.arrayContaining([expect.objectContaining({ name: '证据稿' })]));
     expect(calls.map(c => c.role)).toEqual(['arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'workflow']);
+    // 每根支柱打到端点的都是自己在实例级配置里选的模型；产出流程里的节点照旧用项目模型
+    expect(calls.map(c => [c.role, c.model])).toEqual([
+      ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
+      ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
+      ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'], ['workflow', 'm'],
+    ]);
     expect(calls.every(c => c.tools === 0)).toBe(true);
   } finally {
     vi.unstubAllEnvs();

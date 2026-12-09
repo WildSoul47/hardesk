@@ -34,7 +34,8 @@ import { listMcpServers, createMcpServer, updateMcpServer, discoverMcpServer, ap
 import { loadSkills, normalizeBindings, invalidateSkillsCache } from './skills.js';
 import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, type WorkflowDoc } from './workflow.js';
 import { collectProjectIssues } from './workflow-project.js';
-import { ArError, createArSession, listArSessions, updateArSession } from './ar.js';
+import { ArError, checkArPillar, createArSession, listArSessions, updateArSession, type ArRun } from './ar.js';
+import { ArConfigError, ArNotReadyError, createArConfigStore, pgArConfigPort, requireArReady, type ArConfigStore } from './ar-config.js';
 import { readHarnessMode } from './doctor.js';
 import { listProposals, proposerStatus, proposerPause, proposerResume } from './db.js';
 import { parseKnowledge, searchKnowledge } from './knowledge.js';
@@ -142,6 +143,10 @@ export interface ServeOpts {
    *  生产身份恒由 makeIdentity() 构造（读 HARDESK_AUTH_URL/HARDESK_AUTH_SECRET）——不存在任何
    *  env 关认证的口子；同一实例流经 REST 闸 / mountIdentity / tRPC createContext。 */
   identity?: Identity;
+  /** AR 三支柱的实例级配置存储：缺省=PG（public 表）。测试注入内存实现，不碰真实实例的那一行。 */
+  arConfig?: ArConfigStore;
+  /** 测试专用：「验证并启用」的模型调用替身——与 identity 同一条纪律，非 test 环境传入即抛错。 */
+  arCheckRun?: ArRun;
 }
 
 /** JSON 应答（与旧 json() 逐字对齐：2 空格缩进 + application/json; charset=utf-8） */
@@ -379,6 +384,16 @@ export function resolveProbeKey(
   return { target, apiKey: storedKey };
 }
 
+/** 三支柱就绪闸（新建工作流的写入口共用）：未就绪=409 { code: 'ar_not_ready', problems }，就绪=undefined。
+ *  覆盖已有工作流文件的保存不走这里——门槛只管新建，已有管线的查看、编辑、运行不受影响。 */
+async function arNotReadyDenial(c: Context, store: ArConfigStore): Promise<Response | undefined> {
+  try { await requireArReady(store); } catch (err) {
+    if (err instanceof ArNotReadyError) return jres(c, 409, { error: err.message, code: err.code, problems: err.problems });
+    throw err;
+  }
+  return undefined;
+}
+
 /** 项目路由 handler 的 Context：按 '/:id' 形状类型化（本项目全部带参路由只有 :id）——泛型裸 Context
  *  会让 c.req.param('id') 退化成 string|undefined，这里保住 string。 */
 type RouteContext = Context<import('hono').Env, '/:id'>;
@@ -427,7 +442,7 @@ async function globalGate(c: Context, identity: Identity, action: AccessAction):
  *  批 7：全部路由经 permissionGate 显式挂 action（read=成员可读；file=成员可写（进件/问卡/
  *  战报已知悉/归档）；approve=审批员（合并/重试/打回/拆解裁决）；manage=实例管理员（ports/config/
  *  workflow 写/废弃/novel/revert/HR 裁决/harness 密钥与探测/清单/proposer 熔断/loop 停）。 */
-function projectApp(ctx: ProjectCtx, identity: Identity): Hono {
+function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore): Hono {
   const h = new Hono();
   const authed = permissionGate(ctx, identity);
   /** 人工决策审计身份（批 7）：userId=稳定会话身份，project=ctx.db.schema（授权与审计同源，
@@ -740,13 +755,16 @@ function projectApp(ctx: ProjectCtx, identity: Identity): Hono {
   }));
 
   // AR uses the same project manage gate throughout; ownership comes only from the authenticated viewer.
-  const arContext = (viewer: Viewer) => ({ db: ctx.db, repoRoot: ctx.cfg.repoRoot, actor: viewer.id });
+  // 三支柱配置是实例级的（arConfig）：会话里每根支柱用它自己启用的模型，不再由会话选模型。
+  const arContext = (viewer: Viewer) => ({ db: ctx.db, repoRoot: ctx.cfg.repoRoot, actor: viewer.id, config: arConfig });
   const arRoute = (run: AuthedHandler) => {
     const guarded = authed('manage', run);
     return async (c: Context) => {
       try {
         return await guarded(c);
       } catch (err) {
+        // 新建会话、发起轮次前先判三支柱就绪：未就绪指出哪根缺什么（界面据此引导去配置）。
+        if (err instanceof ArNotReadyError) return jres(c, 409, { error: err.message, code: err.code, problems: err.problems });
         if (err instanceof ArError) return jres(c, err.status, { error: err.message });
         return jres(c, 500, { error: 'AR 服务内部错误' });
       }
@@ -788,6 +806,13 @@ function projectApp(ctx: ProjectCtx, identity: Identity): Hono {
   h.get('/workflows', authed('read', c => jres(c, 200, { workflows: listWorkflowFiles(ctx.cfg.repoRoot, { includeBroken: true }), default: 'dev' })));
   h.put('/workflow', authed('manage', async c => {
     const body = await readBody(c);
+    const dir = path.join(ctx.cfg.repoRoot, 'workflows');
+    const wfName = (String(body?.name ?? 'dev')).replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, ''); // 文件名=doc.name（Slice 3a 起多管线）
+    // 新建工作流的就绪闸（2026-12-09）：目标文件还不存在=新建，AR 三支柱没就绪就拒绝；覆盖已有文件不拦。
+    if (!existsSync(path.join(dir, `${wfName}.json`))) {
+      const denial = await arNotReadyDenial(c, arConfig);
+      if (denial) return denial;
+    }
     // 合同校验（结构+引用完整+类型化出口），一次报全部问题——不过=人话 400，文件零接触
     const issues = collectWorkflowIssues(body);
     if (issues.length) return badDoc(c, issues);
@@ -795,8 +820,6 @@ function projectApp(ctx: ProjectCtx, identity: Identity): Hono {
     // 项目级检查（2026-12-04）：Agent/脚本节点引用的模型、技能、MCP、命令要在这个项目里真的有——落盘前最后一道
     const projectIssues = await collectProjectIssues(ctx.cfg.repoRoot, doc);
     if (projectIssues.length) return badDoc(c, projectIssues);
-    const dir = path.join(ctx.cfg.repoRoot, 'workflows');
-    const wfName = (String(body?.name ?? 'dev')).replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, ''); // 文件名=doc.name（Slice 3a 起多管线）
     // 批 D 保存守卫：在途单停着的工位不许被这次保存删掉/改名（校验已先行通过，守卫独立回包，同样 errors 逐条）
     const breaks = await workflowSaveGuard(ctx.db, ctx.cfg.repoRoot, wfName, doc);
     if (breaks.length) return badDoc(c, breaks);
@@ -1049,6 +1072,12 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     throw new Error('ServeOpts.identity 仅测试可注入（生产身份恒由 makeIdentity() 构造——无 env 免认证口子）');
   }
   const identity = opts.identity ?? makeIdentity();
+  if (opts.arCheckRun && process.env.NODE_ENV !== 'test') {
+    throw new Error('ServeOpts.arCheckRun 仅测试可注入（生产的「验证并启用」恒走真实执行器）');
+  }
+  const arCheckRun = opts.arCheckRun;
+  // AR 三支柱：整个实例一套（public 表）；所有项目的建线路由、新建工作流的写入口与 tRPC 共用同一个存储。
+  const arConfig = opts.arConfig ?? createArConfigStore(pgArConfigPort());
 
   // 登录/登出（identity.authHandler 只认 sign-in/sign-out 两端点，其余 /api/auth/* 一律 404）。
   // 注册铁律：先于一切 catch-all。非 GET 同过 same-site 校验（跨站伪造的 sign-out 拒收）。
@@ -1087,6 +1116,49 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     return jres(c, 200, { ok: true });
   }));
 
+  // AR 三支柱配置同样是实例级的（两种模式一致）：整个实例一套，仅实例管理员可改。
+  // 草稿→逐根验证→启用是三步：改草稿不动已启用的那套；三根对同一份草稿通过才替换（ar-config.ts）。
+  const manageAr = (fn: (c: Context, viewer: Viewer) => Promise<Response>) => async (c: Context): Promise<Response> => {
+    if (c.req.method !== 'GET' && !isSameSiteMutation(c.req.raw)) {
+      return jres(c, 403, { error: '跨站写入已拒绝（Origin 与站点不符）' });
+    }
+    try {
+      const access = await globalGate(c, identity, 'manage');
+      if ('denial' in access) return access.denial;
+      const res = await fn(c, access.viewer);
+      res.headers.set('cache-control', 'no-store');
+      return res;
+    } catch (err) {
+      if (err instanceof ArConfigError) return jres(c, err.status, { error: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+      if (err instanceof ArError) return jres(c, err.status, { error: err.message });
+      console.error('[ar-config] 未处理异常：', (err as Error)?.name);
+      return jres(c, 500, { error: 'AR 三支柱配置内部错误' });
+    }
+  };
+  app.get('/api/ar-config', manageAr(async c => {
+    const [state, providers, readiness] = await Promise.all([arConfig.state(), arConfig.listProviders(), arConfig.readiness()]);
+    return jres(c, 200, { state, providers, readiness: readiness.ready ? { ready: true, version: readiness.config.version } : readiness });
+  }));
+  app.put('/api/ar-config/draft', manageAr(async c => {
+    const body = await readBody(c);
+    return jres(c, 200, { state: await arConfig.saveDraft(body?.config, Number(body?.revision)) });
+  }));
+  app.post('/api/ar-config/check', manageAr(async (c, viewer) => {
+    const body = await readBody(c);
+    return jres(c, 200, await checkArPillar(arConfig, { repoRoot: opts.cfg.repoRoot, role: body?.role, actor: viewer.id, run: arCheckRun }));
+  }));
+  app.post('/api/ar-config/enable', manageAr(async (c, viewer) => {
+    const state = await arConfig.enable(viewer.id, Number((await readBody(c))?.revision));
+    const readiness = await arConfig.readiness();
+    return jres(c, 200, { state, readiness: readiness.ready ? { ready: true, version: readiness.config.version } : readiness });
+  }));
+  app.post('/api/ar-providers', manageAr(async (c, viewer) => jres(c, 200, { provider: await arConfig.upsertProvider(await readBody(c), viewer.id) })));
+  app.delete('/api/ar-providers/:name', manageAr(async c => {
+    await arConfig.deleteProvider(c.req.param('name')!);
+    return jres(c, 200, { ok: true });
+  }));
+  app.post('/api/ar-providers/probe', manageAr(async c => jres(c, 200, await arConfig.probe(await readBody(c)))));
+
   if (multi) {
     // 项目清单（批 7 起按成员过滤——与 tRPC projects 查询同一语义）：管理员=全量；成员/审批员=只看
     // 有角色的仓；未登录 401（未认证不给任何项目数据）。
@@ -1114,9 +1186,9 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
       return jres(c, 200, portsCache.body);
     });
     // 命名空间隔离：每项目一个子应用挂在 /api/p/<项目名>（等价旧的「剥前缀归一成 /api/<route>」）
-    for (const [name, pcx] of projects) app.route(`/api/p/${name}`, projectApp(pcx, identity));
+    for (const [name, pcx] of projects) app.route(`/api/p/${name}`, projectApp(pcx, identity, arConfig));
   } else {
-    app.route('/api', projectApp(projects.get('default')!, identity));
+    app.route('/api', projectApp(projects.get('default')!, identity, arConfig));
   }
 
   // —— tRPC 数据面（批 4 起，批 7 接身份）：React 换轨的类型化通道，顶层 /trpc。router 闭包内建拿
@@ -1124,7 +1196,7 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   //    批 7：createContext 验同一 identity 的会话（REST/tRPC 同源权限）；GET 查询不卡 same-site，
   //    非 GET（httpBatchLink 查询+变更混装轨）按 same-site 校验拒跨站——无 Origin 的 curl/CLI 不受影响。
   //    注册铁律：先于下方 catch-all（否则会被静态托管吞掉）、后于 auth 路由。
-  const appRouter = buildAppRouter({ projects, multi, registry, identity });
+  const appRouter = buildAppRouter({ projects, multi, registry, identity, arConfig });
   app.use('/trpc/*', trpcServer({
     router: appRouter,
     endpoint: '/trpc',

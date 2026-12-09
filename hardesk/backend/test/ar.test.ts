@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
+import { AR_ROLES, createArConfigStore, pillarSetHash } from '../ar-config.js';
 import { createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
+import { memoryArConfigPort, providerRow, readyArConfig, testEnv, testPillars } from './ar-config-fixture.js';
 
 afterAll(async () => { await shutdownPool(); });
 const node = (name: string) => ({ name, type: 'hardesk.station.done', typeVersion: 1, position: [300, 0], parameters: {} });
@@ -15,14 +17,14 @@ describe('AR 建线会话', () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-'));
     const seen: string[] = [];
-    const ctx: ArContext = { db, repoRoot, actor: 'owner', run: async (role, input) => {
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, input) => {
       seen.push(role);
       if (role === 'arbp' && !input.decisions.length) return text({ message: '需要确定交付边界。', questions: [{ id: 'scope', text: '只交稿吗？', recommendation: '只交稿', impact: '不加发布节点', dependsOn: [] }] });
       if (role === 'coe') return text({ message: '补上完成节点。', changes: [{ op: 'node', value: node('完成') }] });
       return text({ message: '无其他补充。' });
     } };
     try {
-      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo', modelRef: 'm' });
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
       const first = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
       expect(seen).toEqual(['arbp', 'coe', 'services']);
       expect(first.status).toBe('waiting');
@@ -45,12 +47,12 @@ describe('AR 建线会话', () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-reopen-'));
     const q = (id: string, dependsOn: string[] = []) => ({ id, text: id, recommendation: '建议', impact: '影响', dependsOn });
-    const ctx: ArContext = { db, repoRoot, actor: 'owner', run: async (role, input) => text({ message: '一轮意见', questions:
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, input) => text({ message: '一轮意见', questions:
       input.round === 1 && role === 'arbp' ? [q('parent')] : input.round === 2 && role === 'coe' ? [q('child', ['arbp:parent'])]
         : input.round >= 3 && role === 'services' ? [q('independent')] : [],
     }) };
     try {
-      let s = await createArSession(ctx, { goal: '新线', name: 'reopen', modelRef: 'm' });
+      let s = await createArSession(ctx, { goal: '新线', name: 'reopen' });
       const act = async (action: string, extra: object = {}) => { s = await updateArSession(ctx, s.id, { action, revision: s.revision, ...extra }); };
       await act('round');
       await act('answer', { answers: { 'arbp:parent': '旧决定' } });
@@ -70,10 +72,10 @@ describe('AR 建线会话', () => {
   it('合并冲突不投票，模型失败不覆盖草稿，迟到结果不能覆盖画布', async () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-race-'));
-    const ctx: ArContext = { db, repoRoot, actor: 'owner' };
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig() };
     const act = (s: { id: string; revision: number }, action: string, extra: object = {}) => updateArSession(ctx, s.id, { action, revision: s.revision, ...extra });
     try {
-      const s = await createArSession(ctx, { goal: '新线', name: 'draft', modelRef: 'm' });
+      const s = await createArSession(ctx, { goal: '新线', name: 'draft' });
       ctx.run = async role => text({ message: '建议', changes: role === 'services' ? [] : [{ op: 'node', value: { ...node('结束'), parameters: { role } } }] });
       const conflict = await act(s, 'round');
       expect(conflict.doc.nodes).toEqual([]);
@@ -99,6 +101,52 @@ describe('AR 建线会话', () => {
       await rejected;
       expect((await listArSessions(db, 'owner'))[0]?.doc.nodes.map(n => n.name)).toEqual(['人工版']);
       expect(existsSync(path.join(repoRoot, 'workflows'))).toBe(false);
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('未就绪不开新会话、不起轮次，草稿照旧可存；换配置下一轮才生效并留提示', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-config-'));
+    const port = memoryArConfigPort({
+      providers: [providerRow('a', ['m-arbp']), providerRow('b', ['m-coe']), providerRow('c', ['m-services'])],
+      enabled: { version: 1, pillars: testPillars(), verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'admin' },
+    });
+    const config = createArConfigStore(port, testEnv);
+    const used: { role: string; model: string; provider: string; responsibility: string | undefined }[] = [];
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config, run: async (role, _input, pillar) => {
+      used.push({ role, model: pillar.modelRef, provider: pillar.provider.name, responsibility: pillar.responsibility });
+      return text({ message: '按角色给的结论', changes: [{ op: 'node', value: node('完成') }] });
+    } };
+    try {
+      await port.deleteProviderRow('b');
+      await expect(createArSession(ctx, { goal: '新线', name: 'gated' })).rejects.toMatchObject({
+        name: 'ArNotReadyError', problems: [{ role: 'coe', text: expect.stringContaining('没有对应的供应商') }],
+      });
+      expect(await listArSessions(db, 'owner')).toEqual([]);
+      await port.upsertProviderRow(providerRow('b', ['m-coe']));
+      const s = await createArSession(ctx, { goal: '新线', name: 'gated' });
+      expect(s.configVersion).toBe(1);
+      // 启用第 2 版：换执行条件之外还改了 CoE 的职责说明，下一轮就该按新的来
+      const next = { ...testPillars(), coe: { harness: 'pi' as const, modelRef: 'm-coe', responsibility: '只负责证据' } };
+      await config.saveDraft(next, (await config.state()).revision);
+      for (const role of AR_ROLES) await config.recordCheck(role, pillarSetHash(next), { ok: true, message: '通过' }, 'admin');
+      await config.enable('admin', (await config.state()).revision);
+      await port.deleteProviderRow('c');
+      await expect(updateArSession(ctx, s.id, { action: 'round', revision: s.revision })).rejects.toMatchObject({
+        name: 'ArNotReadyError', problems: [{ role: 'services', text: expect.stringContaining('没有对应的供应商') }],
+      });
+      expect((await listArSessions(db, 'owner'))[0]).toMatchObject({ revision: s.revision, round: 0, status: 'idle' });
+      const saved = await updateArSession(ctx, s.id, { action: 'save', revision: s.revision, doc: { name: 'gated', nodes: [node('人工版')], connections: {} } });
+      expect(saved.doc.nodes.map(n => n.name)).toEqual(['人工版']);
+      await port.upsertProviderRow(providerRow('c', ['m-services']));
+      const round = await updateArSession(ctx, saved.id, { action: 'round', revision: saved.revision });
+      expect(round.configVersion).toBe(2);
+      expect(round.messages.filter(m => m.role === 'system')).toEqual([{ role: 'system', text: '本轮起使用第 2 版三支柱配置。' }]);
+      expect(used.map(u => [u.role, u.model, u.provider, u.responsibility])).toEqual([
+        ['arbp', 'm-arbp', 'a', undefined], ['coe', 'm-coe', 'b', '只负责证据'], ['services', 'm-services', 'c', undefined],
+      ]);
+      const again = await updateArSession(ctx, round.id, { action: 'round', revision: round.revision });
+      expect(again.messages.filter(m => m.role === 'system')).toHaveLength(1); // 版本没变就不再重复提示
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
 });

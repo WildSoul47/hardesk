@@ -193,7 +193,8 @@ export const authSchema = {
 const PROJECT_TABLES = ['tasks', 'events', 'profiles', 'escalations', 'ar_sessions', 'settings',
   'proposals', 'agents', 'briefs', 'operations', 'artifacts'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
-  'hardesk_identity', 'hardesk_membership', 'hardesk_invite', 'hardesk_mcp_server'];
+  'hardesk_identity', 'hardesk_membership', 'hardesk_invite', 'hardesk_mcp_server',
+  'hardesk_ar_provider', 'hardesk_ar_config'];
 const authTables = AUTH_TABLES.map(name => `public."${name}"`).join(', ');
 export const LEGACY_ACL_SCOPE = `
   (d.classid = 'pg_catalog.pg_namespace'::regclass AND d.objid IN (n.oid, 'public'::regnamespace, 'hardesk_private'::regnamespace))
@@ -371,4 +372,13 @@ export const AUTH_DDL = `
   );
   ALTER TABLE public.hardesk_mcp_server ADD COLUMN IF NOT EXISTS emergency_disabled_at TIMESTAMPTZ;
   ALTER TABLE public.hardesk_mcp_server ADD COLUMN IF NOT EXISTS emergency_disabled_by TEXT;
+  CREATE TABLE IF NOT EXISTS public.hardesk_ar_provider (
+    name TEXT PRIMARY KEY, base_url TEXT NOT NULL, models JSONB NOT NULL,
+    api_key_env TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE TABLE IF NOT EXISTS public.hardesk_ar_config (
+    id SMALLINT PRIMARY KEY CHECK (id = 1), revision INT NOT NULL DEFAULT 1,
+    draft JSONB, enabled JSONB, checks JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
 `;

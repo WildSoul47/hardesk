@@ -49,10 +49,10 @@ export const PROVIDER_EVENT_KIND = 'harness_provider_updated';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // 与前端名称规则同款；Pi 只把 provider id 当 Map 键（点号无碍）
 const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor']);
-/** Bearer token 形状：可见 ASCII、无空白/控制字符（换行会砸 authorization 头） */
-const API_KEY_RE = /^[\x21-\x7e]+$/;
+/** Bearer token 形状：可见 ASCII、无空白/控制字符（换行会砸 authorization 头）——实例级供应商（ar-config.ts）同口径 */
+export const API_KEY_RE = /^[\x21-\x7e]+$/;
 const MAX_MODELS = 200;
-const MAX_KEY_LEN = 4096;
+export const MAX_KEY_LEN = 4096;
 
 function plain(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
@@ -70,14 +70,19 @@ export function providerKeyRef(project: string, provider: string): string {
   return `HARDESK_PI_KEY_${slug}_${h}`;
 }
 
-/** provider id + baseURL 校验（POST /api/harness/providers 与未保存 provider 的探针共用——测什么=存什么） */
-export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }): { ok: true; name: string; baseURL: string } | { ok: false; error: string } {
-  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+/** provider id 校验（POST /api/harness/providers 与实例级供应商共用） */
+export function validateProviderName(raw: unknown): { ok: true; name: string } | { ok: false; error: string } {
+  const name = typeof raw === 'string' ? raw.trim() : '';
   if (!name) return { ok: false, error: 'body 缺 name（provider id）' };
   if (!NAME_RE.test(name) || RESERVED_NAMES.has(name)) {
     return { ok: false, error: `provider name 只认字母/数字开头的字母、数字、.、-、_（≤64 字符，收到 ${JSON.stringify(name)}）` };
   }
-  const baseURL = typeof raw.baseURL === 'string' ? raw.baseURL.trim() : '';
+  return { ok: true, name };
+}
+
+/** provider baseURL 校验（与上拆开：未保存地址的先测后存只验地址）；本入口只收 OpenAI 兼容轨 */
+export function validateProviderBaseURL(raw: unknown): { ok: true; baseURL: string } | { ok: false; error: string } {
+  const baseURL = typeof raw === 'string' ? raw.trim() : '';
   if (!baseURL) return { ok: false, error: 'body 缺 baseURL' };
   if (baseURL.length > 2048) return { ok: false, error: 'baseURL 过长（≤2048 字符）' };
   let u: URL;
@@ -87,7 +92,15 @@ export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }
   if (u.search || u.hash) return { ok: false, error: 'baseURL 不得带查询串或 #（只填 API 根地址）' };
   // 本入口只收 OpenAI 兼容轨：runner 以 baseURL 含 /anthropic 判走 anthropic-messages——这种地址请走模型设置页原有流程
   if (baseURL.includes('/anthropic')) return { ok: false, error: 'baseURL 含 /anthropic（Anthropic 兼容轨）——本入口只收 OpenAI 兼容地址' };
-  return { ok: true, name, baseURL };
+  return { ok: true, baseURL };
+}
+
+/** provider id + baseURL 校验（POST /api/harness/providers 与未保存 provider 的探针共用——测什么=存什么） */
+export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }): { ok: true; name: string; baseURL: string } | { ok: false; error: string } {
+  const id = validateProviderName(raw.name);
+  if (!id.ok) return id;
+  const url = validateProviderBaseURL(raw.baseURL);
+  return url.ok ? { ok: true, name: id.name, baseURL: url.baseURL } : url;
 }
 
 /** models 校验：非空字符串数组，trim + 去重（保序） */

@@ -9,6 +9,7 @@ import { dropPg, schemaKeyOfPath, shutdownPool } from '../db/pg.js';
 import { createHardeskServer, type ServeOpts } from '../serve.js';
 import type { WorkflowDoc } from '../workflow.js';
 import { publishNewWorkflow, workflowRuntimeIssues } from '../workflow-project.js';
+import { readyArConfig } from './ar-config-fixture.js';
 
 const servers: Server[] = [];
 const projectRoots: string[] = [];
@@ -29,6 +30,7 @@ beforeAll(async () => {
   opts = {
     db: await openDb(':memory:'),
     cfg: { repoRoot, baseBranch: 'main', checks: [] },
+    arConfig: readyArConfig(),
     identity: {
       ...identity,
       viewer: async headers => {
@@ -76,11 +78,11 @@ const starter: WorkflowDoc = {
 };
 
 it('lists and updates a draft only for its stable creator ID, even with matching administrator display names', async () => {
-  const create = await request('/ar', 'POST', 'admin-a', JSON.stringify({ goal: 'Draft a workflow', name: starter.name, modelRef: 'test-model' }));
+  const create = await request('/ar', 'POST', 'admin-a', JSON.stringify({ goal: 'Draft a workflow', name: starter.name }));
   expect(create.status).toBe(201);
   expect(create.headers.get('cache-control')).toBe('no-store');
   const { session } = await create.json();
-  expect(session).toMatchObject({ name: starter.name, goal: 'Draft a workflow', modelRef: 'test-model' });
+  expect(session).toMatchObject({ name: starter.name, goal: 'Draft a workflow', configVersion: 1 });
   const route = `/ar/${session.id}`;
   const save = JSON.stringify({ action: 'save', revision: session.revision, doc: starter });
 
@@ -103,7 +105,7 @@ it('keeps the same administrator’s sessions in their project namespace', async
   const multi = await boot({ ...opts, registry });
   const send = (route: string, method: 'GET' | 'POST', body?: unknown) => request(route, method, 'admin-a', JSON.stringify(body), undefined, multi);
   expect((await send('/ar', 'GET')).status).toBe(404);
-  const create = await send('/p/alpha/ar', 'POST', { goal: 'Alpha only', name: starter.name, modelRef: 'test-model' });
+  const create = await send('/p/alpha/ar', 'POST', { goal: 'Alpha only', name: starter.name });
   expect(create.status).toBe(201);
   const { session } = await create.json();
   expect(await (await send('/p/alpha/ar', 'GET')).json()).toEqual({ sessions: [session] });
