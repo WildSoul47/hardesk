@@ -184,19 +184,24 @@ function protectedByHuman(before: WorkflowDoc, after: WorkflowDoc): string[] {
 
 function merge(s: Pick<State, 'doc' | 'humanKeys'>, results: [Role, Output][]): { doc: WorkflowDoc; conflicts: string[] } {
   const doc = structuredClone(s.doc);
-  const proposals = new Map<string, Change[]>();
+  const proposals = new Map<string, { role: Role; c: Change }[]>();
   const conflicts: string[] = [];
-  for (const [, r] of results) for (const c of r.changes) {
+  for (const [role, r] of results) for (const c of r.changes) {
     const k = changeKey(c);
-    proposals.set(k, [...proposals.get(k) ?? [], c]);
+    proposals.set(k, [...proposals.get(k) ?? [], { role, c }]);
   }
   // 节点先联表，出口后接线。人工编辑的同名组件永远不能由迟到的 Agent 改回。
   const accepted: Change[] = [];
   for (const [k, cs] of proposals) {
-    const [first] = cs;
+    // 同一根支柱对同一处的多次改动以最后一次为准（先拆线再接新节点是常见写法）；
+    // 只有不同支柱之间不一致才算冲突。
+    const latest = new Map<Role, Change>();
+    for (const { role, c } of cs) latest.set(role, c);
+    const distinct = [...latest.values()];
+    const [first] = distinct;
     if (!first) continue;
     const compare = (c: Change) => c.op === 'node' ? { ...c, value: { ...c.value, position: [0, 0] } } : c;
-    if (cs.some(c => !same(compare(c), compare(first)))) { conflicts.push(`三支柱对「${k}」的改动有冲突，未覆盖草图。`); continue; }
+    if (distinct.some(c => !same(compare(c), compare(first)))) { conflicts.push(`三支柱对「${k}」的改动有冲突，未覆盖草图。`); continue; }
     const existing = first.op === 'node' ? doc.nodes.find(n => n.name === first.value.name) : undefined;
     if (first.op === 'node' && existing && same({ ...existing, position: first.value.position }, first.value)) continue;
     if (first.op === 'wire' && (doc.connections[first.from]?.main?.[first.index]?.[0]?.node ?? null) === first.to) continue;
@@ -322,9 +327,17 @@ const CHECK_DOC: WorkflowDoc = { name: 'ar-check', nodes: [
   { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 160], parameters: {} },
 ], connections: { 进件: { main: [[{ node: '完成', type: 'main', index: 0 }]] } } };
 
+/** 演练里的悬空连线：两端有一端既不在骨架图里，也不是这份输出自己加入的节点。
+ *  每根支柱单独对着骨架图演练，连向本轮由别的支柱加入的节点是正常的；正式讨论里照旧提示给人。 */
+function dangling(c: Change, result: Output): boolean {
+  if (c.op !== 'wire') return false;
+  const known = (name: string) => CHECK_DOC.nodes.some(n => n.name === name) || result.changes.some(x => x.op === 'node' && x.value.name === name);
+  return !known(c.from) || (!!c.to && !known(c.to));
+}
+
 /** 验证输出的合同：能并入草稿，且不带首批没有的能力（写入、外部工具、未验证的节点类型） */
 function verifyOutput(role: Role, raw: string): Output {
-  if (Buffer.byteLength(raw) > MAX_DOC) throw new Error('超出输出上限');
+  if (Buffer.byteLength(raw) > MAX_DOC) throw new Error('输出超出上限');
   const result = output.parse(JSON.parse(raw));
   const supported = ['hardesk.station.intake', AGENT_NODE, HUMAN_NODE, 'hardesk.station.done', 'hardesk.note.sticky'];
   for (const c of result.changes) {
@@ -333,7 +346,8 @@ function verifyOutput(role: Role, raw: string): Output {
     if (c.value.type === AGENT_NODE && (c.value.parameters.access === 'write'
       || (Array.isArray(c.value.parameters.mcps) && c.value.parameters.mcps.length > 0))) throw new Error('提议了写入或外部工具');
   }
-  const merged = merge({ doc: CHECK_DOC, humanKeys: [] }, [[role, result]]);
+  const grounded: Output = { ...result, changes: result.changes.filter(c => !dangling(c, result)) };
+  const merged = merge({ doc: CHECK_DOC, humanKeys: [] }, [[role, grounded]]);
   if (merged.conflicts.length) throw new Error(merged.conflicts[0]);
   return result;
 }
@@ -363,7 +377,12 @@ export async function checkArPillar(store: ArConfigStore, opts: { repoRoot: stri
       : await planned(opts.repoRoot, role, resolved, prompt(role, input, pillar.responsibility), CHECK_TIMEOUT);
   } catch (error) { return record(false, failureDetail(error)); }
   try { return record(true, verifyOutput(role, raw).message.slice(0, 300)); }
-  catch { return record(false, '模型输出不符合建线要求：没有返回可并入草稿的建线结论'); }
+  catch (error) {
+    // 带上具体原因：管理员看得出是模型没按约定输出，还是提议了首批没有的能力。
+    const reason = error instanceof z.ZodError || error instanceof SyntaxError ? '输出不是约定的 JSON 形状'
+      : error instanceof Error ? error.message : String(error);
+    return record(false, `模型输出不符合建线要求：${reason}`);
+  }
 }
 
 function requireCurrent(s: State, rev: number) { if (s.revision !== rev) throw stale(); }

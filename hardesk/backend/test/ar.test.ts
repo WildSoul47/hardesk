@@ -5,7 +5,7 @@ import path from 'node:path';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { AR_ROLES, createArConfigStore, pillarSetHash } from '../ar-config.js';
-import { createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
+import { checkArPillar, createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
 import { memoryArConfigPort, providerRow, readyArConfig, testEnv, testPillars } from './ar-config-fixture.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -147,6 +147,58 @@ describe('AR 建线会话', () => {
       ]);
       const again = await updateArSession(ctx, round.id, { action: 'round', revision: round.revision });
       expect(again.messages.filter(m => m.role === 'system')).toHaveLength(1); // 版本没变就不再重复提示
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('同一根支柱对同一出口先拆后接：采纳最后一次，不算支柱冲突', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-rewire-'));
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, input) => text({ message: '补上起草节点。',
+      // 骨架也由支柱自己搭（人工保存过的连线受保护，本来就不会被改走）
+      changes: role !== 'arbp' ? [] : input.round === 1 ? [
+        { op: 'node', value: { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} } },
+        { op: 'node', value: { ...node('完成'), position: [480, 0] } },
+        { op: 'wire', from: '进件', index: 0, to: '完成' },
+      ] : [
+        // 真实模型（DeepSeek）实测的常见写法：先把「进件→完成」拆掉，再把进件接到新节点
+        { op: 'wire', from: '进件', index: 0, to: null },
+        { op: 'node', value: { ...node('起草'), type: 'hardesk.station.agent', parameters: { instruction: '起草周报', modelRef: 'm', access: 'none', delivers: [{ name: '周报', kind: 'doc' }] } } },
+        { op: 'wire', from: '进件', index: 0, to: '起草' },
+        { op: 'wire', from: '起草', index: 0, to: '完成' },
+      ] }) };
+    const wiresOf = (doc: { connections: Record<string, Record<string, ({ node: string }[] | null)[]>> }) =>
+      Object.entries(doc.connections).flatMap(([from, types]) => (types.main ?? []).flatMap((targets, index) => [`${from}[${index}] → ${targets?.[0]?.node ?? '∅'}`]));
+    try {
+      const s = await createArSession(ctx, { goal: '新线', name: 'rewire' });
+      expect(wiresOf(s.doc)).toEqual([]);
+      const first = await updateArSession(ctx, s.id, { action: 'round', revision: s.revision });
+      expect(wiresOf(first.doc)).toEqual(['进件[0] → 完成']);
+      const round = await updateArSession(ctx, s.id, { action: 'round', revision: first.revision });
+      expect(wiresOf(round.doc)).toEqual(['进件[0] → 起草', '起草[0] → 完成']);
+      expect(round.designIssues).not.toContainEqual(expect.stringContaining('有冲突'));
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('验证演练：先拆后接与悬空连线放行，越界提议与坏输出给出具体原因', async () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-verify-'));
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    const agent = (name: string, extra: Record<string, unknown> = {}) => ({ op: 'node', value: { ...node(name), type: 'hardesk.station.agent',
+      parameters: { instruction: '起草', modelRef: 'm-arbp', access: 'none', delivers: [{ name: '周报', kind: 'doc' }], ...extra } } });
+    const cases: { name: string; output: unknown; ok: boolean; message: string | RegExp }[] = [
+      { name: '先拆后接同一出口', ok: true, message: '补上起草节点。', output: { message: '补上起草节点。', changes: [
+        { op: 'wire', from: '进件', index: 0, to: null }, agent('起草'),
+        { op: 'wire', from: '进件', index: 0, to: '起草' }, { op: 'wire', from: '起草', index: 0, to: '完成' } ] } },
+      { name: '连向别的支柱才会加入的节点', ok: true, message: '入口交给撰稿。', output: { message: '入口交给撰稿。', changes: [{ op: 'wire', from: '进件', index: 0, to: '撰稿' }] } },
+      { name: '未验证的节点类型', ok: false, message: /提议了首批未验证的节点类型/, output: { message: '加一个脚本。', changes: [{ op: 'node', value: { ...node('检查'), type: 'hardesk.gate.script' } }] } },
+      { name: '写入能力', ok: false, message: /提议了写入或外部工具/, output: { message: '直接写文件。', changes: [agent('撰稿', { access: 'write' })] } },
+      { name: '不是约定的 JSON', ok: false, message: /输出不是约定的 JSON 形状/, output: '```json\n{}\n```' },
+    ];
+    try {
+      for (const c of cases) {
+        const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => (typeof c.output === 'string' ? c.output : JSON.stringify(c.output)) });
+        expect(result, c.name).toMatchObject({ ok: c.ok });
+        expect(result.message, c.name).toMatch(c.message);
+      }
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
 });
