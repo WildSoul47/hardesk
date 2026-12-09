@@ -2660,7 +2660,17 @@ function FlowPage() {
       toast.success(born ? vt('page.flow.workflowCreated', { name: born }) : t('page.flow.savedToast'))
       setDirty(false)
       setOpenedBroken(false)
-      if (born) setNewWf(null)
+      if (born) {
+        // 新流程的第一下保存：先把这一条补进清单缓存，再摘「未保存」页签。清单要等下面的重拉才带上新文件，
+        // 中间那一帧里当前流程「不在清单、也不脏」，「缺省页签」会把人切到清单第一条去。
+        queryClient.setQueryData<{ workflows: { file: string; name: string; description: string; broken?: boolean }[] }>(
+          ['workflows'],
+          (old) => (old && !old.workflows.some((w) => w.file === born)
+            ? { ...old, workflows: [...old.workflows, { file: born, name: doc.name, description: doc.description ?? '' }] }
+            : old),
+        )
+        setNewWf(null)
+      }
       // 清单重拉：新流程进页签；修好的坏流程摘掉「有问题」、提单恢复
       void queryClient.invalidateQueries({ queryKey: ['workflows'] })
     } catch (e) {
