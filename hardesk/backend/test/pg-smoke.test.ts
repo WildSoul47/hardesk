@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, it, expect, afterAll } from 'vitest';
 import postgres from 'postgres';
-import { openPg, dropPg, shutdownPool, DATABASE_URL, getIdentitySql, schemaNameOf } from '../db/pg.js';
+import { openPg, dropPg, shutdownPool, DATABASE_URL, getIdentitySql, schemaNameOf, bootstrapLock } from '../db/pg.js';
 import { projectDdl } from '../db/project-schema.js';
 
 const unique = () => randomBytes(6).toString('hex');
@@ -137,7 +137,12 @@ describe('PG 地基（批 0 冒烟）', () => {
       await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
       await admin`INSERT INTO ${admin(legacy)}.settings VALUES ('legacy', 'preserved')`;
       await admin`GRANT TRUNCATE ON ${admin(legacy)}.settings TO ${admin(legacyLogin)}`;
-      await admin`GRANT SELECT ON public.hardesk_auth_secret TO ${admin(legacyLogin)}`;
+      // public 认证表是全库共享的：并行的别的测试文件一开库，就在引导锁保护的事务里对它做 REVOKE（grantDdl）。
+      // 这里不拿同一把锁会撞出 tuple concurrently updated（2026-12-09 CI 偶发红），所以授权也排到引导锁后面。
+      await admin.begin(async (tx) => {
+        await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
+        await tx`GRANT SELECT ON public.hardesk_auth_secret TO ${tx(legacyLogin)}`;
+      });
 
       await openPg(trigger); // no call to openPg(legacyProject) yet
       await expect(legacyClient`SELECT 1`).rejects.toMatchObject(wrongPassword);

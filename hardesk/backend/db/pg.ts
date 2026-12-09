@@ -250,7 +250,8 @@ interface PoolBounds { queryTimeoutS: number; queueTimeoutS: number }
 const poolBounds = new Map<string, PoolBounds>();
 
 const roleOf = (schema: string) => `usr_${schema}`;
-const bootstrapLock = 94217250;
+/** 引导锁：建库、迁移、删项目都排在它后面；测试要改共享的 public 认证表权限时也得拿它（pg-smoke.test.ts） */
+export const bootstrapLock = 94217250;
 
 // Historical roles are cluster-wide. Match the exact old database-local search path and
 // hardesk grant, paired with an app-owned project schema and its core tables. Do not
