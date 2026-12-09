@@ -41,6 +41,8 @@ The example initialization and interactive administrator setup are for the first
 
 Open `http://localhost:4319`, sign in, and configure a Pi-compatible provider with your own API key under **Settings → Models**. In **Workflow Canvas**, open `hello`, select your configured model in its Agent node (`glm-5.3-flash` is just the example), and save. In **Chat**, file a task on `hello` with the acceptance criterion “Deliver a short greeting as a Markdown document”. On **Board**, open the completed task to see the `Greeting` artifact. This example does not write to the repository or publish externally. AR-assisted workflow design is experimental in this Alpha.
 
+Before you create a new workflow, Hardesk asks you to set up the three AR pillars once for the whole instance: add an OpenAI-compatible provider for them, pick a model for each pillar, then choose **Verify and enable**. New workflows (AR-built or manual) unlock only after all three pass; existing workflows keep working in the meantime.
+
 To use your own trusted Git repository instead, replace the sample initialization command with `git clone <your-project-url> /workspace/main` in the one-off container. The repository needs a commit; set `baseBranch` in its `hardesk.json` before cloning if it uses a branch other than `master`.
 
 The workbench and worker start together. If the worker exits while the workbench stays up, check `docker compose -p hardesk -f docker/deploy.yml logs engine` and restart `engine` after addressing the error. Git and the agent runtimes come with the image; commands for the target project may need additional tooling. The workbench host port is loopback-only, and this Compose profile does not publish PostgreSQL. Do not expose this Alpha to the public internet or untrusted workload authors.
@@ -116,6 +118,8 @@ docker compose -p hardesk -f docker/deploy.yml up -d engine
 ```
 
 样例初始化和交互创建管理员只做一次。打开 `http://localhost:4319` 登录，在「设置 → 模型」配置 Pi 兼容供应商和你自己的 API Key。到「管线画布」打开 `hello`，把 Agent 节点的模型换成你已配置的模型并保存（`glm-5.3-flash` 只是示例）。在「聊天」选择 `hello` 提单，验收标准填「交付一份简短的 Markdown 问候文档」，然后在「看板」打开已完成任务查看 `Greeting` 产物。它不会写项目仓或对外发布。AR 辅助建线在本版是实验功能。
+
+首次新建流程前，Hardesk 会让你为整个实例配置一次 AR 三支柱：给它们添加一个 OpenAI 兼容供应商、为每根支柱选模型，然后点「验证并启用」。三根都通过后才解锁新建流程（AR 建线或手动搭建）；已有流程在此期间照常可用。
 
 也可改用自己的可信 Git 仓：把初始化样例的命令替换成在一次性容器内执行 `git clone <你的项目仓地址> /workspace/main`。目标仓须已有提交；使用非 `master` 分支时，请先在目标仓 `hardesk.json` 中设置 `baseBranch`。镜像自带 Git 和 Agent 执行器，目标项目的检查命令可能需要额外工具。
 

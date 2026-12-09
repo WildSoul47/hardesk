@@ -34,7 +34,7 @@ import { listMcpServers, createMcpServer, updateMcpServer, discoverMcpServer, ap
 import { loadSkills, normalizeBindings, invalidateSkillsCache } from './skills.js';
 import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, type WorkflowDoc } from './workflow.js';
 import { collectProjectIssues } from './workflow-project.js';
-import { ArError, checkArPillar, createArSession, listArSessions, updateArSession, type ArRun } from './ar.js';
+import { AR_RESPONSIBILITIES, ArError, checkArPillar, createArSession, listArSessions, updateArSession, type ArRun } from './ar.js';
 import { ArConfigError, ArNotReadyError, createArConfigStore, pgArConfigPort, requireArReady, type ArConfigStore } from './ar-config.js';
 import { readHarnessMode } from './doctor.js';
 import { listProposals, proposerStatus, proposerPause, proposerResume } from './db.js';
@@ -1137,7 +1137,9 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   };
   app.get('/api/ar-config', manageAr(async c => {
     const [state, providers, readiness] = await Promise.all([arConfig.state(), arConfig.listProviders(), arConfig.readiness()]);
-    return jres(c, 200, { state, providers, readiness: readiness.ready ? { ready: true, version: readiness.config.version } : readiness });
+    // 内置职责文案随配置下发：界面据此预填「高级」里的职责说明，并提供恢复默认。
+    return jres(c, 200, { state, providers, responsibilities: AR_RESPONSIBILITIES,
+      readiness: readiness.ready ? { ready: true, version: readiness.config.version } : readiness });
   }));
   app.put('/api/ar-config/draft', manageAr(async c => {
     const body = await readBody(c);

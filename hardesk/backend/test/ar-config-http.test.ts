@@ -77,7 +77,10 @@ afterAll(async () => {
 it('instance-wide routes: anonymous 401, member 403, cross-site writes 403, and no model call behind a closed gate', async () => {
   expect((await call('/ar-config', 'GET')).status).toBe(401);
   expect((await call('/ar-config', 'GET', 'member')).status).toBe(403);
-  expect((await call('/ar-config', 'GET', 'admin')).status).toBe(200);
+  const view = await call('/ar-config', 'GET', 'admin');
+  expect(view.status).toBe(200);
+  // 内置职责文案随配置下发：界面据此预填「高级」里的职责说明，并提供恢复默认
+  expect(await view.json()).toMatchObject({ responsibilities: { arbp: expect.stringContaining('业务伙伴') } });
   for (const [route, method, body] of [
     ['/ar-config/draft', 'PUT', { config: testPillars(), revision: 1 }],
     ['/ar-config/check', 'POST', { role: 'arbp' }],
@@ -113,14 +116,15 @@ it('verifies each pillar on its own model and enables only after all three pass'
   expect(state).toMatchObject({ revision: 2, draft: testPillars(), enabled: null, checks: {} });
   // 没有实例级供应商时不调模型，直接指出缺什么
   const missing = await call('/ar-config/check', 'POST', 'admin', { role: 'arbp' });
-  expect(await missing.json()).toEqual({ ok: false, message: 'ARBP：模型「m-arbp」没有对应的供应商' });
+  // 每记一次验证（包括没通过的那次）版本号前进一格
+  expect(await missing.json()).toEqual({ ok: false, message: 'ARBP：模型「m-arbp」没有对应的供应商', revision: 3 });
   expect(checked).toEqual([]);
   expect((await call('/ar-config/check', 'POST', 'admin', { role: 'nope' })).status).toBe(400);
   await port.upsertProviderRow(providerRow('relay', ['m-arbp', 'm-coe', 'm-services']));
   failRole = 'coe';
-  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'arbp' })).json()).toEqual({ ok: true, message: 'arbp 的验证结论' });
-  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'coe' })).json()).toEqual({ ok: false, message: '规划执行器未返回有效结果' });
-  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'services' })).json()).toEqual({ ok: true, message: 'services 的验证结论' });
+  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'arbp' })).json()).toMatchObject({ ok: true, message: 'arbp 的验证结论', revision: 4 });
+  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'coe' })).json()).toMatchObject({ ok: false, message: '规划执行器未返回有效结果' });
+  expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'services' })).json()).toMatchObject({ ok: true, message: 'services 的验证结论' });
   expect(checked.map(c => [c.role, c.model, c.provider])).toEqual([['arbp', 'm-arbp', 'relay'], ['coe', 'm-coe', 'relay'], ['services', 'm-services', 'relay']]);
   state = (await (await call('/ar-config', 'GET', 'admin')).json()).state;
   expect(state.checks).toMatchObject({ arbp: { ok: true, message: 'arbp 的验证结论' }, coe: { ok: false }, services: { ok: true } });

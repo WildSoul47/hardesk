@@ -1,5 +1,4 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -7,8 +6,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { ConfigResponse } from '@/components/legion/types'
-import { j } from '@/lib/api'
 import type { ArAction, ArCreate, ArSession } from '@/lib/ar'
 
 interface ArPanelProps {
@@ -22,6 +19,10 @@ interface ArPanelProps {
   dirty: boolean
   outOfDate: boolean
   nameError: (name: string) => string
+  /** 实例里的三支柱是否就绪：未就绪不开新会话、不起轮次；已有草稿照常可看、可改、可保存 */
+  ready: boolean
+  notReady: string[]
+  onOpenConfig: () => void
   onRefresh: () => void
   onSelect: (id: string) => Promise<boolean>
   onCreate: (input: ArCreate) => Promise<boolean>
@@ -33,24 +34,34 @@ function ArSection({ title, children }: { title: string; children: ReactNode }) 
   return <section className="space-y-2 border-t pt-3"><h3 className="text-sm font-semibold">{title}</h3>{children}</section>
 }
 
+/** 三支柱未就绪时的提示：新建会话和新一轮讨论都暂停，给出路去配置 */
+function ArNotReady({ notReady: problems, onOpenConfig }: Pick<ArPanelProps, 'notReady' | 'onOpenConfig'>) {
+  const { t } = useTranslation()
+  return (
+    <div role="status" data-testid="ar-not-ready" className="space-y-2 rounded-md border border-amber-500/50 p-3 text-sm">
+      <p>{t('page.flow.ar.notReadyTitle')}</p>
+      {problems.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+          {problems.map((problem, i) => <li key={i} className="break-words">{problem}</li>)}
+        </ul>
+      )}
+      <Button size="sm" onClick={onOpenConfig}>{t('page.flow.ar.goToConfig')}</Button>
+    </div>
+  )
+}
+
 function ArCreateForm({ disabled, nameError, onCreate }: Pick<ArPanelProps, 'nameError' | 'onCreate'> & { disabled: boolean }) {
   const { t } = useTranslation()
   const [goal, setGoal] = useState('')
   const [name, setName] = useState('')
-  const [modelRef, setModelRef] = useState('')
   const [error, setError] = useState('')
-  const config = useQuery({ queryKey: ['config'], queryFn: () => j<ConfigResponse>('/api/config') })
-  const catalog = Object.entries(config.data?.config?.harnesses?.pi?.providers ?? {}).flatMap(([provider, value]) =>
-    (value?.models ?? []).map((model) => [model, `${model} (${provider})`] as const),
-  )
-  const models = [...new Map(catalog)].map(([value, label]) => ({ value, label }))
-  const model = modelRef || models[0]?.value || ''
+  // 三支柱用实例里已启用的配置：这里只说目标和流程名，不再由会话选模型
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (disabled || !goal.trim() || !model) return
+    if (disabled || !goal.trim()) return
     const err = nameError(name.trim())
     setError(err)
-    if (!err) void onCreate({ goal: goal.trim(), name: name.trim(), modelRef: model })
+    if (!err) void onCreate({ goal: goal.trim(), name: name.trim() })
   }
   return (
     <form className="space-y-3" onSubmit={submit}>
@@ -63,27 +74,14 @@ function ArCreateForm({ disabled, nameError, onCreate }: Pick<ArPanelProps, 'nam
         <Input id="ar-name" value={name} required aria-invalid={!!error} onChange={(e) => { setName(e.target.value); setError('') }} />
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="ar-model">{t('page.flow.modelLabel')}</Label>
-        <Select items={models} value={model || null} onValueChange={(value) => setModelRef(String(value ?? ''))}>
-          <SelectTrigger id="ar-model" size="sm" className="w-full">
-            <SelectValue placeholder={t('page.flow.modelUnset')} />
-          </SelectTrigger>
-          <SelectContent>
-            {models.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        {config.isPending && <p className="text-xs text-muted-foreground">{t('page.flow.modelsLoading')}</p>}
-        {!config.isPending && !models.length && <p className="text-xs text-destructive">{t('page.flow.noModels')}</p>}
-      </div>
-      <Button type="submit" size="sm" disabled={disabled || !goal.trim() || !name.trim() || !model}>{t('page.flow.ar.create')}</Button>
+      <Button type="submit" size="sm" disabled={disabled || !goal.trim() || !name.trim()}>{t('page.flow.ar.create')}</Button>
     </form>
   )
 }
 
-function ArSessionDetails({ session, busy, switchingBlocked, dirty, outOfDate, onAction, onSelect, onOpenWorkflow }: {
+function ArSessionDetails({ session, ready: pillarsReady, busy, switchingBlocked, dirty, outOfDate, onAction, onSelect, onOpenWorkflow }: {
   session: ArSession
-} & Pick<ArPanelProps, 'busy' | 'switchingBlocked' | 'dirty' | 'outOfDate' | 'onAction' | 'onSelect' | 'onOpenWorkflow'>) {
+} & Pick<ArPanelProps, 'ready' | 'busy' | 'switchingBlocked' | 'dirty' | 'outOfDate' | 'onAction' | 'onSelect' | 'onOpenWorkflow'>) {
   const { t } = useTranslation()
   const [answers, setAnswers] = useState<Record<string, string>>({})
   // A refresh or a draft save may advance the revision without changing the questions.
@@ -92,9 +90,11 @@ function ArSessionDetails({ session, busy, switchingBlocked, dirty, outOfDate, o
     const values = Object.fromEntries(session.questions.map((q) => [q.id, (answers[q.id] ?? '').trim()]))
     if (await onAction({ action: 'answer', answers: values })) setAnswers({})
   }
+  // 三支柱未就绪时只有调用模型的两件事暂停（新一轮、复诊）；保存、回答、确认、开放照旧
   const canRequest = !busy && session.status !== 'opened' && !dirty && !outOfDate
+  const canRun = canRequest && pillarsReady
   const canUseDraft = canRequest && session.status !== 'running'
-  const canRetryRound = canRequest && !session.questions.length
+  const canRetryRound = canRun && !session.questions.length
   const designIssues = session.designIssues ?? []
   const ready = session.status === 'ready' && !session.questions.length && !designIssues.length
   const confirmed = session.confirmedVersion === session.version
@@ -108,7 +108,7 @@ function ArSessionDetails({ session, busy, switchingBlocked, dirty, outOfDate, o
           {confirmed && <Badge variant="secondary">{t('page.flow.ar.confirmed')}</Badge>}
         </div>
         <p className="whitespace-pre-wrap break-words text-sm">{session.goal}</p>
-        <p className="break-words text-xs text-muted-foreground">{session.modelRef}</p>
+        <p className="break-words text-xs text-muted-foreground">{t('page.flow.ar.configVersion', { version: session.configVersion })}</p>
       </div>
       {outOfDate && (
         <div role="status" className="space-y-2 rounded-md border border-amber-500/50 p-2 text-xs">
@@ -127,7 +127,7 @@ function ArSessionDetails({ session, busy, switchingBlocked, dirty, outOfDate, o
                 {t(session.status === 'failed' || session.status === 'running' ? 'page.flow.ar.retryRound' : session.round ? 'page.flow.ar.continueRound' : 'page.flow.ar.startRound')}
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={!canRequest} onClick={() => void onAction({ action: 'diagnose' })}>{t('page.flow.ar.diagnose')}</Button>
+            <Button size="sm" variant="outline" disabled={!canRun} onClick={() => void onAction({ action: 'diagnose' })}>{t('page.flow.ar.diagnose')}</Button>
             <Button size="sm" variant="outline" disabled={!canUseDraft || !ready || confirmed} onClick={() => void onAction({ action: 'confirm' })}>{t('page.flow.ar.confirm')}</Button>
             <Button size="sm" disabled={!canUseDraft || !ready || !confirmed || !!session.issues.length} onClick={() => void onAction({ action: 'open' })}>{t('page.flow.ar.open')}</Button>
           </>
@@ -238,6 +238,7 @@ export function ArPanel(props: ArPanelProps) {
       {props.busy && (
         <p role="status" className="text-xs text-muted-foreground">{t(props.busy === 'round' ? 'page.flow.ar.runningRound' : 'page.flow.ar.savingAction')}</p>
       )}
+      {!props.ready && <ArNotReady notReady={props.notReady} onOpenConfig={props.onOpenConfig} />}
       {sessions.length > 0 && (
         <div className="space-y-1.5">
           <Label htmlFor="ar-session">{t('page.flow.ar.sessions')}</Label>
@@ -257,11 +258,14 @@ export function ArPanel(props: ArPanelProps) {
         </div>
       )}
       {creating ? (
-        <ArCreateForm disabled={!!props.busy || props.switchingBlocked} nameError={props.nameError} onCreate={async (input) => {
-          const ok = await props.onCreate(input)
-          if (ok) setCreating(false)
-          return ok
-        }} />
+        // 未就绪不开新会话：面板顶部已经给出提示和去处
+        props.ready ? (
+          <ArCreateForm disabled={!!props.busy || props.switchingBlocked} nameError={props.nameError} onCreate={async (input) => {
+            const ok = await props.onCreate(input)
+            if (ok) setCreating(false)
+            return ok
+          }} />
+        ) : null
       ) : props.active ? (
         <ArSessionDetails key={props.active.id} session={props.active} {...props} />
       ) : null}

@@ -2,14 +2,17 @@
 // 批 4 tRPC 上线后逐步退役，但表单类/文件类请求仍走 REST。
 
 /** 引擎 API 的错误：message=后端的 error 字段（人话）；errors=校验类接口一次回的全部问题（没有则为空）；
- * status=HTTP 状态码（原生认证批起携带——401 判定「未登录」用） */
+ * status=HTTP 状态码（原生认证批起携带——401 判定「未登录」用）；
+ * code=后端给的机器可读错误码（如 AR 三支柱未就绪的 ar_not_ready），没有则为 undefined */
 export class ApiError extends Error {
   errors: string[];
   status: number;
-  constructor(message: string, errors: string[] = [], status = 0) {
+  code: string | undefined;
+  constructor(message: string, errors: string[] = [], status = 0, code?: string) {
     super(message);
     this.errors = errors;
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -29,7 +32,8 @@ export function setApiProject(alias: string | null, multi: boolean): void {
 
 function apiPath(path: string): string {
   const url = path.startsWith('/') ? path : `/api/${path}`;
-  if (!url.startsWith('/api/') || /^\/api\/(?:auth\/|identity\/|p\/|projects(?:\?|$)|ports(?:\?|$)|mcp(?:[/?]|$))/.test(url)) return url;
+  // 认证、项目清单、端口、MCP 与 AR 三支柱配置是实例级的：不带项目前缀
+  if (!url.startsWith('/api/') || /^\/api\/(?:auth\/|identity\/|p\/|projects(?:\?|$)|ports(?:\?|$)|mcp(?:[/?]|$)|ar-config(?:[/?]|$)|ar-providers(?:[/?]|$))/.test(url)) return url;
   return projectPrefix + url.slice('/api/'.length);
 }
 
@@ -41,11 +45,12 @@ export async function j<T>(path: string, init?: RequestInit): Promise<T> {
   const body = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401) redirectToLogin();
-    const b = body as { error?: string; errors?: unknown };
+    const b = body as { error?: string; errors?: unknown; code?: unknown };
     throw new ApiError(
       b.error ?? `${r.status}`,
       Array.isArray(b.errors) ? b.errors.filter((x): x is string => typeof x === 'string') : [],
       r.status,
+      typeof b.code === 'string' ? b.code : undefined,
     );
   }
   return body as T;

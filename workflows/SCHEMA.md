@@ -158,6 +158,8 @@ PM 按 issue 内容判定路由（文档/文案/改稿类选 copy；代码类选
 
 `PUT /api/workflow`（body=完整文档）→ 校验 → 原子落盘到请求指定的目标文件（文件名=doc.name，Slice 3a 起多管线按名落盘，缺省 dev）。校验失败=400 `{ error: 全部人话连成一串, errors: [逐条人话+路径] }`，文件不动。
 
+**新建流程的门槛**（2026-12-09；`PUT /api/workflow`、tRPC `putWorkflow` 与 `POST /api/ar` 新建建线会话同源）：目标文件还不存在=新建，先判实例里的 AR 三支柱是否就绪（整个实例一套，每根支柱各用自己的模型，逐根验证通过才启用，见 `/api/ar-config`）。未就绪=409 `{ error, code: 'ar_not_ready', problems }`，指出哪根支柱缺什么，文件不动。这道门槛只管新建：已有流程的查看、编辑、运行不受影响，已有草稿也照常能保存、确认和开放。
+
 `POST /api/workflow/validate`（body=完整文档）→ **只校验不落盘**：通过 200 `{ok:true}`，不通过 400 `{ error, errors }`（与 PUT 同一套校验、同款回包）。画布即时校验与 Agent 起草管线「先验后写」共用——一次拿到全部问题，改一轮就能过。
 
 **保存时的项目级检查**（2026-12-04；`PUT /api/workflow` 与 tRPC `putWorkflow` 落盘前的最后一道，即时校验不跑）：Agent 节点的模型必须已绑定唯一供应商、技能必须存在、MCP 必须已登记并启用；脚本节点的命令必须已在 `hardesk.json` 的 `commands` 里登记。不过=400，同款 `errors`。

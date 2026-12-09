@@ -30,7 +30,8 @@ export interface ArSession {
   id: string
   goal: string
   name: string
-  modelRef: string
+  /** 这一轮用的三支柱配置版本（每轮开始时取当前启用的版本） */
+  configVersion: number
   revision: number
   version: number
   confirmedVersion: number | null
@@ -46,7 +47,8 @@ export interface ArSession {
   opened: string | null
 }
 
-export type ArCreate = Pick<ArSession, 'goal' | 'name' | 'modelRef'>
+/** 开一场建线讨论只说目标：三支柱用实例里已启用的配置，不再由会话选模型 */
+export type ArCreate = Pick<ArSession, 'goal' | 'name'>
 export type ArAction =
   | { action: 'round' | 'diagnose' | 'confirm' | 'open' }
   | { action: 'answer'; answers: Record<string, string> }

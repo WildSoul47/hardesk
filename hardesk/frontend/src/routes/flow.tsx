@@ -24,7 +24,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  BadgeCheck, Ban, Bot, Brain, FileSearch, Flag, GitMerge, Hammer, Inbox, Loader2 as Loader2Icon, Map as MapIcon,
+  BadgeCheck, Ban, Bot, Brain, ChevronDown, FileSearch, Flag, GitMerge, Hammer, Inbox, Loader2 as Loader2Icon, Map as MapIcon,
   Palette, Puzzle, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react'
@@ -68,7 +68,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Badge, badgeVariants } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -99,7 +99,9 @@ import type {
 import type { HarnessListResponse, RegisteredCommand } from '@/components/settings/types'
 import { useVt } from '@/components/task-action-modal'
 import { ApiError, j, mcpRegistryQuery, type McpServer } from '@/lib/api'
+import { arConfigQuery, type ArConfigResponse } from '@/lib/ar-config'
 import { ArPanel } from '@/components/ar-panel'
+import { ArConfigDialog } from '@/components/ar-config-dialog'
 import { useAuth } from '@/lib/auth'
 import { actOnArSession, createArSession, getArSessions, type ArAction, type ArCreate, type ArSession, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
 
@@ -1994,6 +1996,9 @@ function FlowPage() {
   const [openedArWorkflow, setOpenedArWorkflow] = useState<string | null>(null)
   const [arBusy, setArBusy] = useState<'create' | ArAction['action'] | null>(null)
   const [arError, setArError] = useState<string | null>(null)
+  // 三支柱（实例一套）：没就绪时「新建流程」先弹配置，启用后接回用户刚才选的方式
+  const [arConfigOpen, setArConfigOpen] = useState(false)
+  const [pendingCreate, setPendingCreate] = useState<'ar' | 'manual' | null>(null)
   const arRequest = useRef<symbol | null>(null)
   const [doc, setDoc] = useState<WorkflowDoc | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -2100,6 +2105,10 @@ function FlowPage() {
   })
   const arSessions = arList.data?.sessions ?? []
   const arSession = arSessions.find((session) => session.id === arId)
+  // 就绪与否每次按服务器现状现算：删了供应商或 Key，这边下一次重拉就会跟上
+  const arConfig = useQuery({ ...arConfigQuery, enabled: canManageAr, retry: false })
+  const arReady = arConfig.data?.readiness.ready === true
+  const arNotReady = arConfig.data && !arConfig.data.readiness.ready ? arConfig.data.readiness.problems.map((problem) => problem.text) : []
   const arOutOfDate = !!(arSession && baseDoc && !sameDoc(baseDoc, arSession.doc))
   const wfQuery = useQuery({
     queryKey: ['workflow', activeWf],
@@ -2255,6 +2264,8 @@ function FlowPage() {
       if (stillCurrent()) {
         setArError(error instanceof Error ? error.message : String(error))
         void arList.refetch()
+        // 三支柱在讨论途中失去了运行条件：重拉就绪状态，面板会给出提示和去处
+        if (error instanceof ApiError && error.code === 'ar_not_ready') void queryClient.invalidateQueries({ queryKey: ['ar-config'] })
       }
       return false
     } finally {
@@ -2316,6 +2327,29 @@ function FlowPage() {
     if (!/^[-\w\u4e00-\u9fa5]+$/.test(v)) return t('page.flow.wfNameChars')
     if ((wfList.data?.workflows ?? []).some((w) => w.file === v)) return vt('page.flow.wfNameDup', { name: v })
     return ''
+  }
+  /** 「新建流程」的两种方式（n8n 只有一个按钮直接进空白画布；这里默认走 AR，手搭留作次入口）：
+   *  三支柱没就绪时两种都先弹配置，启用后接回用户刚才选的方式。 */
+  const beginCreate = (mode: 'ar' | 'manual') => {
+    if (mode === 'manual') {
+      setNewName('')
+      setNewErr('')
+      setNewAsk(true)
+    } else {
+      void switchArMode(true)
+    }
+  }
+  const startCreate = (mode: 'ar' | 'manual') => {
+    if (arReady) {
+      beginCreate(mode)
+      return
+    }
+    setPendingCreate(mode)
+    setArConfigOpen(true)
+  }
+  const openArConfig = () => {
+    setPendingCreate(null)
+    setArConfigOpen(true)
   }
   const startNewWorkflow = async () => {
     const name = newName.trim()
@@ -2630,6 +2664,14 @@ function FlowPage() {
       // 清单重拉：新流程进页签；修好的坏流程摘掉「有问题」、提单恢复
       void queryClient.invalidateQueries({ queryKey: ['workflows'] })
     } catch (e) {
+      // 三支柱在编辑期间失去了运行条件：新流程这一下存不进去，给出配置的去处（已有流程不受影响）
+      if (e instanceof ApiError && e.code === 'ar_not_ready') {
+        toast.error(e.message)
+        void queryClient.invalidateQueries({ queryKey: ['ar-config'] })
+        setPendingCreate(null)
+        setArConfigOpen(true)
+        return
+      }
       // 校验不过时后端一次回全部问题：逐条列出（只有一句就照旧）
       const list = e instanceof ApiError && e.errors.length > 1 ? e.errors : []
       toast.error(
@@ -3091,6 +3133,14 @@ function FlowPage() {
           <CardTitle className="text-base">{t('page.flow.title')}</CardTitle>
           <div className="col-start-2 flex flex-wrap items-center justify-end gap-2">
             {canManageAr && (
+              // 三支柱入口常驻：圆点=就绪状态；点开就是首次「新建流程」弹出的那个配置
+              <Button size="sm" variant="outline" data-testid="ar-config-open" onClick={openArConfig}
+                title={arConfig.isPending ? undefined : arReady ? t('page.flow.arConfig.enabled', { version: arConfig.data?.state.enabled?.version }) : t('page.flow.createNeedReady')}>
+                <span aria-hidden className={`inline-block size-2 rounded-full ${arConfig.isPending ? 'bg-border' : arReady ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                {t('page.flow.arConfig.title')}
+              </Button>
+            )}
+            {canManageAr && (
               <Button size="sm" variant="outline" aria-pressed={arMode} disabled={saving || !!arBusy} onClick={() => void switchArMode(!arMode)}>
                 {arMode ? t('page.flow.ar.backToWorkflows') : t('page.flow.ar.title')}
               </Button>
@@ -3222,19 +3272,42 @@ function FlowPage() {
               >
                 {t('page.flow.fileToWorkflow')}
               </Button>
-              {/* 不依赖当前文档：空仓库（连 dev 都没有）也得能从这里起步 */}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={wfList.isPending}
-                onClick={() => {
-                  setNewName('')
-                  setNewErr('')
-                  setNewAsk(true)
-                }}
-              >
-                {t('page.flow.newWorkflow')}
-              </Button>
+              {/* 不依赖当前文档：空仓库（连 dev 都没有）也得能从这里起步。主按钮默认 AR 建线，下拉里留手动搭建 */}
+              <div className="flex items-center">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-r-none"
+                  data-testid="new-workflow"
+                  disabled={wfList.isPending}
+                  onClick={() => startCreate('ar')}
+                >
+                  {t('page.flow.newWorkflow')}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    className={`${buttonVariants({ variant: 'outline', size: 'sm' })} rounded-l-none border-l-0 px-2`}
+                    aria-label={t('page.flow.newWorkflowMenu')}
+                    data-testid="new-workflow-menu"
+                  >
+                    <ChevronDown />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    <DropdownMenuItem onClick={() => startCreate('ar')} className="items-start gap-2 whitespace-normal">
+                      <span>
+                        {t('page.flow.ar.title')}
+                        <span className="block text-xs text-muted-foreground">{t('page.flow.createArDesc')}</span>
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => startCreate('manual')} className="items-start gap-2 whitespace-normal">
+                      <span>
+                        {t('page.flow.createManually')}
+                        <span className="block text-xs text-muted-foreground">{t('page.flow.createManuallyDesc')}</span>
+                      </span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </div>
           </div>}
           {serverChanged && (
@@ -3351,6 +3424,9 @@ function FlowPage() {
               dirty={dirty}
               outOfDate={arOutOfDate}
               nameError={wfNameError}
+              ready={arReady}
+              notReady={arNotReady}
+              onOpenConfig={openArConfig}
               onRefresh={() => void arList.refetch()}
               onSelect={selectArSession}
               onCreate={startArSession}
@@ -3422,6 +3498,22 @@ function FlowPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* 三支柱配置：首次「新建流程」若未就绪就弹这个；工具栏也常驻入口。
+          弹窗关掉时若已就绪（验证启用，或把缺的供应商加回来都算），接回用户刚才要做的事 */}
+      {canManageAr && (
+        <ArConfigDialog
+          open={arConfigOpen}
+          onOpenChange={(next) => {
+            setArConfigOpen(next)
+            if (next) return
+            const mode = pendingCreate
+            setPendingCreate(null)
+            const ready = queryClient.getQueryData<ArConfigResponse>(['ar-config'])?.readiness.ready
+            if (mode && ready) beginCreate(mode)
+          }}
+          onEnabled={() => void queryClient.invalidateQueries({ queryKey: ['ar-config'] })}
+        />
+      )}
       {/* 新建流程：起个名字就是一份「进件→完成」的草稿，保存才落成文件 */}
       <Dialog open={newAsk} onOpenChange={setNewAsk}>
         <DialogContent className="sm:max-w-[400px]">
