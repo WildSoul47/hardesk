@@ -135,9 +135,16 @@ function ArSessionDetails({ session, ready: pillarsReady, busy, switchingBlocked
       </div>
       {session.questions.length > 0 && (
         <ArSection title={t('page.flow.ar.questions')}>
-          {session.questions.map((q) => (
+          {session.questions.map((q) => {
+            // 附议：后面的支柱也认为需要先回答这个问题（旧会话没有 raisedBy，按提出者一人处理）
+            const endorsers = (q.raisedBy ?? []).filter((r) => r !== q.role)
+            return (
             <div key={q.id} className="space-y-2 rounded-md border p-3">
-              <Badge variant="secondary">{role(q.role)}</Badge>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="secondary">{role(q.role)}</Badge>
+                {endorsers.map((r) => <Badge key={r} variant="outline">{role(r)}</Badge>)}
+                {!!endorsers.length && <span className="text-xs text-muted-foreground">{t('page.flow.ar.alsoRaised')}</span>}
+              </div>
               <Label htmlFor={`ar-answer-${q.id}`} className="block leading-5">{q.text}</Label>
               {q.recommendation && (
                 <p className="whitespace-pre-wrap break-words text-xs"><strong>{t('page.flow.ar.recommendation')}</strong> {q.recommendation}</p>
@@ -161,7 +168,8 @@ function ArSessionDetails({ session, ready: pillarsReady, busy, switchingBlocked
                 </Button>
               )}
             </div>
-          ))}
+            )
+          })}
           {session.status === 'waiting' && (
             <Button size="sm" disabled={!canUseDraft || session.questions.some((q) => !answers[q.id]?.trim())} onClick={() => void sendAnswers()}>{t('page.flow.ar.submitAnswers')}</Button>
           )}

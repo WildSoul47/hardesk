@@ -19,7 +19,6 @@ const listen = async (server: Server) => {
 };
 const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
 const node = (name: string, type: string, x: number, parameters = {}) => ({ op: 'node', value: { name, type, typeVersion: 1, position: [x, 0], parameters } });
-const wire = (from: string, to: string) => ({ op: 'wire', from, index: 0, to });
 afterAll(async () => { await shutdownPool(); });
 
 it('uses real Pi with each pillar on its own instance model, publishes the reviewed answer-shaped graph, and runs a normal document task', async () => {
@@ -33,16 +32,20 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     calls.push({ role, model: data.model, tools: data.tools?.length ?? 0 });
     const diagnose = prompt.includes('模式 diagnose');
     const answer = prompt.includes('只交证据稿');
-    const result = diagnose ? { message: `只读复诊：${role}` } : role === 'arbp' ? (answer ? { message: '已按答案把入口接到撰稿。', changes: [wire('进件', '证据撰稿')] } : {
-      message: '先定交付范围。', changes: [node('进件', 'hardesk.station.intake', 0)],
-      questions: [{ id: 'delivery', text: '只交稿，不发布吗？', recommendation: '只交稿', impact: '加入文档交付', dependsOn: [] }],
-    }) : role === 'coe' ? (answer ? { message: '根据决定加入证据稿件。', changes: [
-      node('证据撰稿', 'hardesk.station.agent', 160, { instruction: '交付 SEO 证据稿，不发布。', modelRef: 'm', access: 'none', delivers: [{ name: '证据稿', kind: 'doc' }] }),
-      wire('证据撰稿', '完成'),
-    ] } : { message: '等待交付边界决定。' }) : role === 'services' ? {
-      message: '不需要 CMS 权限。', changes: [node('完成', 'hardesk.station.done', 320)],
-    } : null;
-    const content = result ? JSON.stringify(result) : '```hardesk-deliver\n{"summary":"稿件完成","artifacts":[{"name":"证据稿","content":"按人工确认的流程交付"}]}\n```';
+    const retry = prompt.includes('上一次回复格式无效');
+    const flat = prompt.includes('nodes（可选数组），wires（可选数组）');
+    // 三根依次在同一份草稿上工作：排在前面的不把线连到还不存在的节点，由看得到它的后面支柱补节点再接线。
+    const result = diagnose ? { message: `只读复诊：${role}` } : role === 'arbp'
+      ? (answer ? { message: '按决定只交稿；请 CoE 补证据撰稿节点并接好线。' } : null)
+      : role === 'coe' ? (answer ? { message: '根据决定加入证据稿件并接好线。', nodes: [
+        node('证据撰稿', 'hardesk.station.agent', 160, { instruction: '交付 SEO 证据稿，不发布。', modelRef: 'm', access: 'none', delivers: [{ name: '证据稿', kind: 'doc' }] }).value ],
+        wires: [{ from: '进件', index: 0, to: '证据撰稿' }, { from: '证据撰稿', index: 0, to: '完成' }],
+      } : { message: '等待交付边界决定，附议 ARBP 的提问。', echoes: ['arbp:delivery'] })
+      : role === 'services' ? { message: '不需要 CMS 权限。', changes: [node('完成', 'hardesk.station.done', 320)] } : null;
+    const content = role === 'arbp' && !answer && !diagnose
+      ? (flat && retry ? JSON.stringify({ message: '先定交付范围。', nodes: [node('进件', 'hardesk.station.intake', 0).value],
+        questions: [{ id: 'delivery', text: '只交稿，不发布吗？', recommendation: '只交稿', impact: '加入文档交付' }] }) : '{"message":"无法解析"')
+      : result ? JSON.stringify(result) : '```hardesk-deliver\n{"summary":"稿件完成","artifacts":[{"name":"证据稿","content":"按人工确认的流程交付"}]}\n```';
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(`data: ${JSON.stringify({ id: 'ar-test', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
   });
@@ -82,7 +85,7 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     const advance = async (action: string, extra = {}) => { s = await view(await post(`/ar/${s.id}`, { action, revision: s.revision, ...extra })); return s; };
     expect((await post('/tasks', { title: '稿件', acceptanceCriteria: '证据稿', workflow: 'seo-ar' })).status).toBe(400);
     expect((await advance('round')).status).toBe('waiting');
-    expect(s.questions).toMatchObject([{ role: 'arbp', text: '只交稿，不发布吗？' }]);
+    expect(s.questions).toMatchObject([{ role: 'arbp', text: '只交稿，不发布吗？', raisedBy: ['arbp', 'coe'] }]);
     expect(s.doc.nodes.map(n => n.name)).toEqual(['进件', '完成']);
     await advance('answer', { answers: { [s.questions[0]!.id]: '只交证据稿' } });
     expect((await advance('round')).status).toBe('ready');
@@ -121,10 +124,9 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     await engineTick(db, realAdapter({ db, cfg }), policy, { repoRoot: root });
     expect(await getTask(db, filed)).toMatchObject({ status: 'completed', station: '完成' });
     expect(await listArtifacts(db, filed)).toEqual(expect.arrayContaining([expect.objectContaining({ name: '证据稿' })]));
-    expect(calls.map(c => c.role)).toEqual(['arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'arbp', 'coe', 'services', 'workflow']);
-    // 每根支柱打到端点的都是自己在实例级配置里选的模型；产出流程里的节点照旧用项目模型
+    // 只有首轮返回坏 JSON 的 ARBP 重试；仍用自己的实例模型，产出流程里的节点照旧用项目模型。
     expect(calls.map(c => [c.role, c.model])).toEqual([
-      ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
+      ['arbp', 'm-arbp'], ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
       ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
       ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'], ['workflow', 'm'],
     ]);

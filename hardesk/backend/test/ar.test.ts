@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,14 +11,142 @@ import { memoryArConfigPort, providerRow, readyArConfig, testEnv, testPillars } 
 afterAll(async () => { await shutdownPool(); });
 const node = (name: string) => ({ name, type: 'hardesk.station.done', typeVersion: 1, position: [300, 0], parameters: {} });
 const text = (value: unknown) => JSON.stringify(value);
+const edgeList = (doc: { connections: Record<string, Record<string, ({ node: string }[] | null)[]>> }) =>
+  Object.entries(doc.connections).flatMap(([from, types]) => (types.main ?? []).flatMap((targets, index) => [`${from}[${index}] → ${targets?.[0]?.node ?? '∅'}`]));
+const entry = () => ({ name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} });
+const terminal = () => ({ name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [400, 0], parameters: {} });
+const worker = (name: string) => ({ name, type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0],
+  parameters: { instruction: name, modelRef: 'm', access: 'none', delivers: [{ name, kind: 'doc' }] } });
 
 describe('AR 建线会话', () => {
-  it('三支柱独立提议；人拍板后同一草稿继续，等待期间不空跑', async () => {
+  it('坏 JSON 只重试出错的支柱，扁平差量与旧格式一起合并', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-format-'));
+    const seen: string[] = [];
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async role => {
+      if (role === 'arbp' && !seen.includes(role)) {
+        seen.push(role);
+        // 真实失败形状：两个相邻改动之间少了包装对象的右花括号。
+        return '{"message":"起草","changes":[{"op":"node","value":{"name":"进件"},{"op":"node","value":{"name":"完成"}}]}';
+      }
+      seen.push(role);
+      if (role === 'arbp') return text({ message: '加入口', nodes: [{ ...node('进件'), type: 'hardesk.station.intake' }] });
+      // CoE 排在后面，看得到「进件」：由它补终点并接线（连线只能连图里已有的节点）
+      if (role === 'coe') return text({ message: '补上终点并接好线', changes: [{ op: 'node', value: node('完成') }, { op: 'wire', from: '进件', index: 0, to: '完成' }] });
+      return text({ message: '没有其他修改' });
+    } };
+    try {
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(seen).toEqual(['arbp', 'arbp', 'coe', 'services']);
+      expect(next).toMatchObject({ round: 1, doc: { connections: { 进件: { main: [[{ node: '完成' }]] } } } });
+      expect(next.doc.nodes.map(n => n.name)).toEqual(['进件', '完成']);
+      expect(next.designIssues.join(' ')).not.toContain('有冲突');
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['混用新旧字段', '{"message":"建议","changes":[],"nodes":[]}', 0, 2, /字段、类型或改动数/],
+    ['预算不足以重试', '{"private-probe"', 180_000, 1, /JSON 语法无效/],
+    ['执行超时', 'ETIMEDOUT', 0, 1, /模型等待超时/],
+    ['Pi 事件流损坏', 'PI_INVALID_JSON', 0, 1, /无效的事件流/],
+    ['输出超限', 'x'.repeat(160_001), 0, 1, /输出超出大小上限/],
+  ] as const)('%s：不把其他支柱的改动写入草稿', async (_label, raw, elapsed, attempts, reason) => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-failed-format-'));
+    const now = performance.now.bind(performance);
+    let shift = 0;
+    const timeouts: number[] = [];
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, _input, _pillar, timeoutMs) => {
+      if (role !== 'services') return text({ message: '补一个节点', nodes: [node('完成')] });
+      timeouts.push(timeoutMs);
+      if (raw === 'ETIMEDOUT' || raw === 'PI_INVALID_JSON') throw Object.assign(new Error('private-probe'), { code: raw });
+      shift += elapsed || 2_000;
+      return raw;
+    } };
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + shift);
+    try {
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(next).toMatchObject({ status: 'failed', round: 0, version: draft.version, doc: draft.doc });
+      expect(next.messages.at(-1)).toMatchObject({ role: 'services', text: expect.stringMatching(reason) });
+      expect(next.messages.at(-1)?.text).not.toContain('private-probe');
+      expect(timeouts).toHaveLength(attempts);
+      expect(timeouts[0]).toBe(180_000);
+      if (attempts === 2) {
+        expect(timeouts[1]).toBeGreaterThan(0);
+        expect(timeouts[1]).toBeLessThanOrEqual(178_000);
+      }
+    } finally { clock.mockRestore(); rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['供应商余额不足', 'HTTP 402', '模型供应商余额不足（HTTP 402），请充值或更换 Key', false],
+    ['供应商拒绝了 Key', 'HTTP 401', '模型供应商拒绝了这把 Key（HTTP 401），请检查凭据', false],
+    ['供应商限流', 'HTTP 429', '模型供应商限流或过载', true],
+    ['其它未完成', 'HTTP 500', '模型调用未完成', true],
+    ['凭据没配好', 'NOT_CONFIGURED', '请检查模型绑定和凭据', false],
+  ] as const)('%s：说清原因，只给重试有用的失败写「可重试」', async (_label, status, reason, retryable) => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-provider-failure-'));
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async role => {
+      if (role !== 'services') return text({ message: '补一个节点', nodes: [node('完成')] });
+      // 执行器原话里带着供应商的状态码，还有一段不该给用户看的细节（private-probe）。
+      if (status === 'NOT_CONFIGURED') throw new Error('Pi 规划供应商未设置 API Key，private-probe');
+      throw Object.assign(new Error(`Pi 模型调用未完成（stopReason=error）：${status} private-probe`), { code: 'PI_STOP_REASON' });
+    } };
+    try {
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(next).toMatchObject({ status: 'failed', doc: draft.doc });
+      expect(next.messages.at(-1)).toEqual({ role: 'services', text: `${reason}；草稿未改${retryable ? '，可重试' : ''}。` });
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('启用演练的失败原因用同一套文案', async () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-check-billing-'));
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    try {
+      const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => {
+        throw Object.assign(new Error('Pi 模型调用未完成（stopReason=error）：HTTP 402 private-probe'), { code: 'PI_STOP_REASON' });
+      } });
+      expect(result).toMatchObject({ ok: false, message: '模型供应商余额不足（HTTP 402），请充值或更换 Key' });
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('模型推理耗时会波动：单次调用超过旧的 60 秒也能采纳，演练同样放宽', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-slow-model-'));
+    const now = performance.now.bind(performance);
+    // 模拟每根支柱都想了 90 秒才回（deepseek-flash 跑真实建线任务实测 31–77 秒）
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + 90_000);
+    const timeouts: number[] = [];
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (_role, _input, _pillar, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      return text({ message: '想清楚之后的建议', nodes: [node('完成')] });
+    } };
+    try {
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(next).toMatchObject({ status: 'idle', round: 1 });
+      expect(next.doc.nodes.map(n => n.name)).toEqual(['完成']);
+      expect(timeouts).toEqual([180_000, 180_000, 180_000]);
+      const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+      const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async (_role, _input, _pillar, timeoutMs) => {
+        timeouts.push(timeoutMs);
+        return text({ message: '演练通过' });
+      } });
+      expect(result).toMatchObject({ ok: true, message: '演练通过' });
+      expect(timeouts[3]).toBe(180_000);
+    } finally { clock.mockRestore(); rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('三支柱依次在同一份草稿上工作：后者看得到前者的改动和已提的问题；人拍板后同一草稿继续', async () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-'));
-    const seen: string[] = [];
+    const seen: { role: string; doc: string[]; earlier: string[]; open: string[] }[] = [];
     const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, input) => {
-      seen.push(role);
+      seen.push({ role, doc: input.doc.nodes.map(n => n.name), earlier: (input.earlier ?? []).map(e => e.role), open: (input.openQuestions ?? []).map(q => q.id) });
       if (role === 'arbp' && !input.decisions.length) return text({ message: '需要确定交付边界。', questions: [{ id: 'scope', text: '只交稿吗？', recommendation: '只交稿', impact: '不加发布节点', dependsOn: [] }] });
       if (role === 'coe') return text({ message: '补上完成节点。', changes: [{ op: 'node', value: node('完成') }] });
       return text({ message: '无其他补充。' });
@@ -26,7 +154,11 @@ describe('AR 建线会话', () => {
     try {
       const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
       const first = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
-      expect(seen).toEqual(['arbp', 'coe', 'services']);
+      expect(seen).toEqual([
+        { role: 'arbp', doc: [], earlier: [], open: [] },
+        { role: 'coe', doc: [], earlier: ['arbp'], open: ['arbp:scope'] },
+        { role: 'services', doc: ['完成'], earlier: ['arbp', 'coe'], open: ['arbp:scope'] },
+      ]);
       expect(first.status).toBe('waiting');
       expect(first.doc.nodes.some(n => n.name === '完成')).toBe(true);
       await expect(updateArSession(ctx, draft.id, { action: 'round', revision: first.revision })).rejects.toMatchObject({ status: 409 });
@@ -69,21 +201,24 @@ describe('AR 建线会话', () => {
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
 
-  it('合并冲突不投票，模型失败不覆盖草稿，迟到结果不能覆盖画布', async () => {
+  it('后面的支柱调整前面的改动会被采纳并留痕；模型失败不覆盖草稿，迟到结果不能覆盖画布', async () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-race-'));
     const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig() };
     const act = (s: { id: string; revision: number }, action: string, extra: object = {}) => updateArSession(ctx, s.id, { action, revision: s.revision, ...extra });
     try {
       const s = await createArSession(ctx, { goal: '新线', name: 'draft' });
+      // CoE 看得到 ARBP 刚加的「结束」，在它的基础上调整：同一轮里后者为准，不算支柱冲突，但要留痕。
       ctx.run = async role => text({ message: '建议', changes: role === 'services' ? [] : [{ op: 'node', value: { ...node('结束'), parameters: { role } } }] });
-      const conflict = await act(s, 'round');
-      expect(conflict.doc.nodes).toEqual([]);
-      expect(conflict.designIssues).toContainEqual(expect.stringContaining('有冲突'));
+      const adjusted = await act(s, 'round');
+      expect(adjusted.doc.nodes).toHaveLength(1);
+      expect(adjusted.doc.nodes[0]?.parameters).toEqual({ role: 'coe' });
+      expect(adjusted.designIssues).not.toContainEqual(expect.stringContaining('有冲突'));
+      expect(adjusted.messages).toContainEqual({ role: 'system', text: '本轮 CoE 调整了 ARBP 提出的「结束」（节点）。' });
       ctx.run = async role => role === 'services' ? 'invalid' : text({ message: '建议', changes: [{ op: 'node', value: node('结束') }] });
-      const failed = await act(conflict, 'round');
+      const failed = await act(adjusted, 'round');
       expect(failed.status).toBe('failed');
-      expect(failed.doc).toEqual(conflict.doc);
+      expect(failed.doc).toEqual(adjusted.doc);
       let signalEntered!: () => void, signalUnblock!: () => void;
       const entered = new Promise<void>(resolve => { signalEntered = resolve; });
       const unblock = new Promise<void>(resolve => { signalUnblock = resolve; });
@@ -101,6 +236,98 @@ describe('AR 建线会话', () => {
       await rejected;
       expect((await listArSessions(db, 'owner'))[0]?.doc.nodes.map(n => n.name)).toEqual(['人工版']);
       expect(existsSync(path.join(repoRoot, 'workflows'))).toBe(false);
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('附议：同一个问题只留一条，并记下哪几根都问过', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-echo-'));
+    const q = () => ({ id: 'scope', text: '只交稿，不发布吗？', recommendation: '只交稿', impact: '不加发布节点', dependsOn: [] });
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async role => {
+      if (role === 'arbp') return text({ message: '先定范围。', questions: [q()] });
+      if (role === 'coe') return text({ message: '我也认为要先定范围。', echoes: ['arbp:scope'] });
+      return text({ message: '同样需要先回答。', questions: [q()] }); // 文字完全相同＝附议
+    } };
+    try {
+      const draft = await createArSession(ctx, { goal: '从选题到交稿', name: 'seo' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(next.questions).toHaveLength(1);
+      expect(next.questions[0]).toMatchObject({ id: 'arbp:scope', role: 'arbp', raisedBy: ['arbp', 'coe', 'services'] });
+      expect(next.messages.filter(m => m.text.includes('只交稿，不发布吗？'))).toHaveLength(1);
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('复诊：后者看得到前面的诊断意见，即使提议了改动也不改图', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-diagnose-'));
+    const seen: string[][] = [];
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async (role, input) => {
+      seen.push((input.earlier ?? []).map(e => e.role));
+      return text({ message: `诊断 ${role}`, nodes: [node(`${role}的建议`)] });
+    } };
+    try {
+      const draft = await createArSession(ctx, { goal: '新线', name: 'diag' });
+      const next = await updateArSession(ctx, draft.id, { action: 'diagnose', revision: draft.revision });
+      expect(next.doc).toEqual(draft.doc);
+      expect(seen).toEqual([[], ['arbp'], ['arbp', 'coe']]);
+      expect(next.diagnosis.map(d => d.text)).toEqual(['诊断 arbp', '诊断 coe', '诊断 services']);
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('后面的支柱可以删掉不再用的节点：进出两侧的连线一起清掉，并留痕', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-remove-'));
+    // 真实跑里的情形：CoE 调整结构后，ARBP 的「选题短名单」不再有任何线连过去。
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async role => role === 'arbp' ? text({ message: '先画一版骨架。',
+      nodes: [entry(), worker('机会盘点'), worker('选题短名单'), terminal()],
+      wires: [{ from: '进件', index: 0, to: '机会盘点' }, { from: '机会盘点', index: 0, to: '选题短名单' }, { from: '选题短名单', index: 0, to: '完成' }] })
+      : role === 'coe' ? text({ message: '机会这一段先不建。', removed: ['选题短名单'], wires: [{ from: '机会盘点', index: 0, to: '完成' }] })
+      : text({ message: '没有其他修改。' }) };
+    try {
+      const draft = await createArSession(ctx, { goal: '新线', name: 'remove' });
+      const next = await updateArSession(ctx, draft.id, { action: 'round', revision: draft.revision });
+      expect(next.doc.nodes.map(n => n.name)).toEqual(['进件', '机会盘点', '完成']);
+      expect(edgeList(next.doc)).toEqual(['进件[0] → 机会盘点', '机会盘点[0] → 完成']);
+      expect(next.designIssues).not.toContainEqual(expect.stringContaining('无法从进件到达'));
+      expect(next.messages).toContainEqual({ role: 'system', text: '本轮 CoE 移除了 ARBP 提出的「选题短名单」（节点）。' });
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('人工改过的节点、或连着它的连线，不能被支柱删掉；进件不能删', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-remove-guard-'));
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async role => role === 'arbp' ? text({ message: '骨架。',
+      nodes: [entry(), worker('甲'), worker('乙'), terminal()],
+      wires: [{ from: '进件', index: 0, to: '甲' }, { from: '甲', index: 0, to: '乙' }, { from: '乙', index: 0, to: '完成' }] })
+      : text({ message: '没有其他修改。' }) };
+    const act = (s: { id: string; revision: number }, action: string, extra: object = {}) => updateArSession(ctx, s.id, { action, revision: s.revision, ...extra });
+    try {
+      const draft = await createArSession(ctx, { goal: '新线', name: 'guard' });
+      const first = await act(draft, 'round');
+      // 人改过「乙」的指令，也把「甲」出口 0 的连线改到了「完成」
+      await act(first, 'save', { doc: { ...first.doc,
+        nodes: first.doc.nodes.map(n => n.name === '乙' ? { ...n, parameters: { ...n.parameters, instruction: '人工改过的指令' } } : n),
+        connections: { ...first.doc.connections, 甲: { main: [[{ node: '完成', type: 'main', index: 0 }]] } } } });
+      const saved = (await listArSessions(db, 'owner'))[0]!;
+      ctx.run = async role => role === 'coe' ? text({ message: '清掉旧的。', removed: ['甲', '乙', '进件'] }) : text({ message: '没有其他修改。' });
+      const next = await act(saved, 'round');
+      expect(next.doc.nodes.map(n => n.name)).toEqual(['进件', '甲', '乙', '完成']);
+      // 挡下删除时点名是哪一处人工决定：「乙」本身、「甲」出口 0 那根线。
+      expect(next.designIssues).toEqual(expect.arrayContaining([
+        '「wire:甲:0」已有人工决定，已保留人工改动。', '「node:乙」已有人工决定，已保留人工改动。', '「进件」是进件入口，不能删除。',
+      ]));
+      expect(next.messages.some(m => m.text.includes('移除了'))).toBe(false);
+    } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('启用演练里删掉骨架的进件或终点，判不通过', async () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-remove-check-'));
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    try {
+      const noTerminal = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => text({ message: '换个终点。', removed: ['完成'] }) });
+      expect(noTerminal).toMatchObject({ ok: false, message: expect.stringContaining('删掉了终点节点') });
+      const noEntry = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => text({ message: '不要入口。', changes: [], removed: ['进件'] }) });
+      expect(noEntry).toMatchObject({ ok: false, message: expect.stringContaining('不符合建线要求') });
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
 
@@ -188,7 +415,9 @@ describe('AR 建线会话', () => {
       { name: '先拆后接同一出口', ok: true, message: '补上起草节点。', output: { message: '补上起草节点。', changes: [
         { op: 'wire', from: '进件', index: 0, to: null }, agent('起草'),
         { op: 'wire', from: '进件', index: 0, to: '起草' }, { op: 'wire', from: '起草', index: 0, to: '完成' } ] } },
-      { name: '连向别的支柱才会加入的节点', ok: true, message: '入口交给撰稿。', output: { message: '入口交给撰稿。', changes: [{ op: 'wire', from: '进件', index: 0, to: '撰稿' }] } },
+      { name: '扁平格式：连向别的支柱才会加入的节点', ok: true, message: '入口交给撰稿。', output: { message: '入口交给撰稿。', wires: [{ from: '进件', index: 0, to: '撰稿' }] } },
+      { name: '扁平格式合计超过 30 项', ok: false, message: /改动数不符合约定/, output: { message: '改动太多。',
+        nodes: Array.from({ length: 16 }, (_, i) => node(`节点${i}`)), wires: Array.from({ length: 15 }, (_, index) => ({ from: '进件', index, to: null })) } },
       { name: '未验证的节点类型', ok: false, message: /提议了首批未验证的节点类型/, output: { message: '加一个脚本。', changes: [{ op: 'node', value: { ...node('检查'), type: 'hardesk.gate.script' } }] } },
       { name: '写入能力', ok: false, message: /提议了写入或外部工具/, output: { message: '直接写文件。', changes: [agent('撰稿', { access: 'write' })] } },
       { name: '不是约定的 JSON', ok: false, message: /输出不是约定的 JSON 形状/, output: '```json\n{}\n```' },

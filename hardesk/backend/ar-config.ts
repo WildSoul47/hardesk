@@ -1,4 +1,4 @@
-// AR 三支柱的实例级配置：整个 Hardesk 实例只配一套 ARBP / Agent CoE / Agent Shared Services，所有项目共用。
+// AR 三支柱的实例级配置：整个 Hardesk 实例只配一套 ARBP / Agent CoE / SSC，所有项目共用。
 // 三根支柱各自选模型（实例级供应商，不借项目的模型和 Key）；三根都就绪才允许新建工作流。
 // 已启用的一套与未验证的草稿分开存：改草稿不影响已启用的版本，三根验证通过才替换成新版本。
 // 状态机只写一份（createArConfigStore）：持久化收窄成 ArConfigPort——生产用 PG（public 表、admin 池），
@@ -15,7 +15,7 @@ import { HARNESS_SPECS, harnessBinary, probeProvider } from './harness/registry.
 
 export const AR_ROLES = ['arbp', 'coe', 'services'] as const;
 export type ArRole = typeof AR_ROLES[number];
-const roleLabel: Record<ArRole, string> = { arbp: 'ARBP', coe: 'Agent CoE', services: 'Agent Shared Services' };
+const roleLabel: Record<ArRole, string> = { arbp: 'ARBP', coe: 'Agent CoE', services: 'SSC' };
 
 /** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案） */
 const pillar = z.strictObject({

@@ -50,7 +50,7 @@ describe('就绪判定', () => {
     const missingPi = await createArConfigStore(port, { ...testEnv, harnessInstalled: () => false }).readiness();
     expect(missingPi.ready).toBe(false);
     if (!missingPi.ready) expect(missingPi.problems.map(p => p.text)).toEqual([
-      'ARBP：建线执行器 Pi 未安装', 'Agent CoE：建线执行器 Pi 未安装', 'Agent Shared Services：建线执行器 Pi 未安装',
+      'ARBP：建线执行器 Pi 未安装', 'Agent CoE：建线执行器 Pi 未安装', 'SSC：建线执行器 Pi 未安装',
     ]);
     const brokenVault = await createArConfigStore(port, { ...testEnv, vaultIntact: () => false }).readiness();
     expect(brokenVault.ready).toBe(false);
@@ -72,9 +72,9 @@ describe('草稿、验证与启用', () => {
     const hash = pillarSetHash(testPillars());
     state = await store.recordCheck('arbp', hash, { ok: true, message: 'ARBP 就绪' }, 'admin');
     expect(state.checks).toMatchObject({ arbp: { hash, ok: true, message: 'ARBP 就绪', by: 'admin' } });
-    await rejected(store.enable('admin', state.revision), 409, '还有支柱没有验证通过：Agent CoE、Agent Shared Services');
+    await rejected(store.enable('admin', state.revision), 409, '还有支柱没有验证通过：Agent CoE、SSC');
     state = await store.recordCheck('coe', hash, { ok: true, message: 'CoE 就绪' }, 'admin');
-    state = await store.recordCheck('services', hash, { ok: true, message: '共享服务就绪' }, 'admin');
+    state = await store.recordCheck('services', hash, { ok: true, message: 'SSC 就绪' }, 'admin');
     state = await store.enable('admin', state.revision);
     expect(state.enabled).toMatchObject({ version: 1, pillars: testPillars(), verifiedBy: 'admin' });
     expect(await store.readiness()).toMatchObject({ ready: true, config: { version: 1 } });

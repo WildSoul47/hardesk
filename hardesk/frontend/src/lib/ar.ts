@@ -39,7 +39,8 @@ export interface ArSession {
   round: number
   doc: WorkflowDoc
   messages: ArNote[]
-  questions: { id: string; text: string; recommendation: string; impact: string; role: ArPillar; dependsOn: string[] }[]
+  /** raisedBy：哪几根支柱都提过这个问题（第一个是提出者）；旧会话没有这个字段 */
+  questions: { id: string; text: string; recommendation: string; impact: string; role: ArPillar; dependsOn: string[]; raisedBy?: ArPillar[] }[]
   decisions: { id: string; text: string; answer: string; role: ArRole; round: number }[]
   issues: string[]
   designIssues?: string[]
