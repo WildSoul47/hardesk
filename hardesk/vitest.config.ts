@@ -6,5 +6,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['backend/test/**/*.test.ts'],
+    // 测试进程专用临时根：跑完自清，不在系统 Temp 里堆目录（说明见 backend/test/tmp-root.ts）
+    setupFiles: ['backend/test/tmp-root.ts'],
+    globalSetup: ['backend/test/tmp-sweep.ts'],
   },
 });
