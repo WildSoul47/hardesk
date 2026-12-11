@@ -13,3 +13,6 @@ mcp/
 
 # 一次性可交互原型（设计裁决用，裁决结论回灌 docs/designs/ 后即失效，不进主干）
 原型/
+
+# 官网是独立仓库（WildSoul47/hardesk-site），本机放在本文件夹里与引擎代码并排；它有自己的 .git，不进引擎仓
+hardesk-site/
