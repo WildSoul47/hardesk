@@ -96,10 +96,13 @@ function toInput(a: ArtifactRow): NodeInput {
 
 // —— 停下等人 ——
 
-export async function latestHold(db: DB, taskId: string): Promise<{ kind: HoldKind; reason: string } | null> {
+export async function latestHold(db: DB, taskId: string): Promise<{ kind: HoldKind; reason: string; missing: string[] } | null> {
   const rows = await listEvents(db, taskId, 'hold');
   const last = rows[rows.length - 1];
-  return last ? { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? '') } : null;
+  if (!last) return null;
+  // missing：input_missing 停下列出的缺项（产物名＋材料名），补交材料后据此判断能不能继续
+  const missing = Array.isArray(last.payload.missing) ? (last.payload.missing as string[]) : [];
+  return { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? ''), missing };
 }
 
 /** 任务转入「等人」并记下原因；已经在等人就只追加原因 */
@@ -262,9 +265,17 @@ export async function runAgentStep(args: {
   const taskId = task.id;
   const spec = agentSpecOf(node);
   const outlets = outletsOf(doc, node);
-  const { inputs, missing } = await gatherInputs(db, taskId, spec.receives);
+  const got = await gatherInputs(db, taskId, [...spec.receives, ...spec.materials]);
+  const inputs = got.inputs;
+  const missing = got.missing;
   if (missing.length) {
-    await holdForHuman(db, taskId, 'input_missing', `「${node.name}」要接收的产物还没有人交：${missing.map(m => `《${m}》`).join('、')}。流程可能没有经过交付它们的节点，请在画布上检查连线`, { station: node.name, missing });
+    const lost = (names: string[]) => names.map(m => `《${m}》`).join('、');
+    const lostArtifacts = missing.filter(m => spec.receives.includes(m));
+    const lostMaterials = missing.filter(m => spec.materials.includes(m));
+    const parts: string[] = [];
+    if (lostArtifacts.length) parts.push(`要接收的产物还没有人交：${lost(lostArtifacts)}——流程可能没有经过交付它们的节点，请在画布上检查连线`);
+    if (lostMaterials.length) parts.push(`提单时没有附带材料：${lost(lostMaterials)}——在任务页「补交材料」后会从这一点继续`);
+    await holdForHuman(db, taskId, 'input_missing', `「${node.name}」${parts.join('；')}。`, { station: node.name, missing, missingMaterials: lostMaterials });
     return { held: true };
   }
   const rework = await pendingRework(db, taskId, node.name);

@@ -1,6 +1,8 @@
 // 工作流文档校验器（Slice 2.7）——n8n 同构格式的导入合同执行者。
 // 零依赖手写：结构校验 + 引用完整性 + 类型化出口，报错一律中文人话带路径（Agent 写坏能自纠）。
 // 合同书见 workflows/SCHEMA.md（与其逐条对应；测试锁样例防文档腐烂）。
+// 进件固定交付的那份产物「任务单」定义在 intake.ts（无依赖），这里只取名。
+import { TASK_SHEET_ARTIFACT } from './intake.js';
 
 export interface WorkflowNode {
   name: string;
@@ -162,7 +164,8 @@ export interface AgentNodeSpec {
   mcps: string[];
   instruction: string;
   access: AgentAccess;
-  receives: string[];
+  receives: string[]; // 接收的产物：由流程里的节点（或进件的任务单）交付，名称全流程唯一
+  materials: string[]; // 需要的进件材料：提单时附带，名称由提单人定，这里自由填写
   delivers: { name: string; kind: DeliverKind }[];
 }
 
@@ -177,6 +180,7 @@ function text(v: unknown): string | null {
  *  未接进流程的人工节点（如开发线上那个装饰用的「你」）不声明任何东西。 */
 export function deliverablesOf(node: WorkflowNode, connected = true): DeliverSpec[] {
   const p = (node.parameters ?? {}) as Record<string, unknown>;
+  if (node.type === INTAKE) return [{ name: TASK_SHEET_ARTIFACT, kind: 'doc' }]; // 进件固定交付「任务单」（2026-12-11）
   if (node.type === AGENT_NODE) {
     const own = (Array.isArray(p.delivers) ? p.delivers : [])
       .filter(d => d && typeof d === 'object' && text((d as Record<string, unknown>).name))
@@ -203,6 +207,7 @@ export function agentSpecOf(node: WorkflowNode): AgentNodeSpec {
     instruction: typeof p.instruction === 'string' ? p.instruction : '',
     access: p.access === 'none' || p.access === 'read' ? p.access : 'write',
     receives: list(p.receives).filter((x): x is string => typeof x === 'string'),
+    materials: list(p.materials).filter((x): x is string => typeof x === 'string'),
     delivers: deliverablesOf(node).filter((d): d is { name: string; kind: DeliverKind } => d.kind !== 'diff'),
   };
 }
@@ -250,7 +255,9 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): string[]
   const atOf = (n: WorkflowNode) => `nodes[${nodes.indexOf(n)}]（${n.name}）`;
   for (const n of nodes) {
     for (const d of deliverablesOf(n, connected.has(n.name))) {
-      if (owner.has(d.name)) issues.push(`${atOf(n)}的交付物「${d.name}」和「${owner.get(d.name)!.name}」的重名——交付物名称在整条流程里要唯一，改一个`);
+      const holder = owner.get(d.name);
+      if (holder && holder.type === INTAKE && n.type === INTAKE) continue; // 多个进件由「只能有一个进件」那条规则报，这里不报成任务单重名
+      if (holder) issues.push(`${atOf(n)}的交付物「${d.name}」和「${holder.name}」的重名——交付物名称在整条流程里要唯一，改一个`);
       else owner.set(d.name, n);
     }
   }
@@ -291,6 +298,15 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): string[]
         issues.push(`${at} 选了 MCP，但 MCP 只在「不带工具」时可用——把 access 改成 none，或去掉 mcps`);
       }
       checkPicks(n, p.receives, 'receives', agentSpecOf(n).access === 'none');
+      if (p.materials !== undefined && !Array.isArray(p.materials)) issues.push(`${at}.parameters.materials 须为材料名数组`);
+      const matSeen = new Set<string>();
+      (Array.isArray(p.materials) ? p.materials : []).forEach((x, k) => {
+        const name = text(x);
+        if (!name) issues.push(`${at}.parameters.materials[${k}] 须为材料名称字符串`);
+        else if (name === TASK_SHEET_ARTIFACT) issues.push(`${at}.parameters.materials[${k}]「${TASK_SHEET_ARTIFACT}」是任务自带的产物——到「接收的产物」里勾它`);
+        else if (matSeen.has(name)) issues.push(`${at}.parameters.materials[${k}]「${name}」重复了`);
+        else matSeen.add(name);
+      });
     } else if (n.type === SCRIPT_NODE) {
       if (!text(p.command)) issues.push(`${at} 还没选命令（parameters.command 填项目登记的命令名）`);
       const outs = declaredOutlets(n);

@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { j } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { SubmitMaterials, type IntakeMaterial } from '@/components/intake-materials'
 
 export interface TaskActionTarget {
   id: string
@@ -437,6 +438,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const [rejectNote, setRejectNote] = useState('')
   const [resumeOpen, setResumeOpen] = useState(false)
   const [resumeNote, setResumeNote] = useState('')
+  // 补交材料：停在「缺进件材料」的任务，展开后为每份缺的材料出一行
+  const [submitOpen, setSubmitOpen] = useState(false)
 
   // 引擎状态：复用看板同一份 ['stats'] 缓存，只在弹窗打开时取（关着不请求、不轮询）
   const statsRes = useQuery({
@@ -459,6 +462,13 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
     [eventsRes.data],
   )
   const holdKind = hold ? str(hold.payload.kind) : ''
+  // 这次停下缺的进件材料（后端 hold 事件的 missingMaterials）：有才出「补交材料」
+  const missingMaterials = useMemo(
+    () => (holdKind === 'input_missing' && Array.isArray(hold?.payload.missingMaterials)
+      ? (hold.payload.missingMaterials as unknown[]).map(str).filter(Boolean)
+      : []),
+    [hold, holdKind],
+  )
   // 拍超时事件本身不带文字——用时长/上限拼一句
   const issueText = (issue: TaskIssue): string =>
     issue.kind === 'tickTimeout' && issue.elapsedS !== null
@@ -472,6 +482,7 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
       setRejectNote('')
       setResumeOpen(false)
       setResumeNote('')
+      setSubmitOpen(false)
     }
   }, [open])
 
@@ -560,6 +571,26 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
         method: 'POST',
         body: JSON.stringify(resumeNote.trim() ? { note: resumeNote.trim() } : {}),
       }))
+  // 补交材料：缺的都齐了后端直接让任务从停下的节点继续（回包 resumed）。不走 run——提示语按是否继续分两种
+  const onSubmitMaterials = async (materials: IntakeMaterial[]) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const r = await j<{ added: string[]; resumed: boolean }>(`/api/tasks/${task.id}/materials`, {
+        method: 'POST', body: JSON.stringify({ materials }),
+      })
+      toast.success(r.resumed
+        ? t('page.components.intake.submitResumedToast')
+        : vt('page.components.intake.submitAddedToast', { names: r.added.join('、') }))
+      touchTask()
+      void queryClient.invalidateQueries({ queryKey: ['board'] })
+      onOpenChange(false)
+      onDone()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    }
+    setBusy(false)
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -780,6 +811,11 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
+                {missingMaterials.length > 0 && (
+                  <Button size="sm" disabled={busy} data-testid="submit-materials-open" onClick={() => setSubmitOpen(v => !v)}>
+                    {t('page.components.intake.submitBtn')}
+                  </Button>
+                )}
                 <Button size="sm" disabled={busy} data-testid="hold-resume" onClick={() => setResumeOpen(v => !v)}>
                   {t('page.components.taskEvents.resumeBtn')}
                 </Button>
@@ -811,6 +847,14 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
                   </Button>
                 </div>
               </div>
+            )}
+            {missingMaterials.length > 0 && submitOpen && (
+              <SubmitMaterials
+                required={missingMaterials}
+                busy={busy}
+                onCancel={() => setSubmitOpen(false)}
+                onSubmit={onSubmitMaterials}
+              />
             )}
             {holdKind !== 'signoff' && resumeOpen && (
               <div className="space-y-2">

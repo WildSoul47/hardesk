@@ -8,7 +8,7 @@ import path from 'node:path';
 import {
   DB, EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, AgentMode, AgentRow,
   getTask, insertEscalation, closeEscalations, listEvents, listTasks, updateTask,
-  getAgent, defaultAgentCards, getSetting, setSetting, insertProposal, insertEvent, insertArtifact, insertBrief, openBriefExists, openUrgentBriefs, autoResolveBriefs, recordOp, recentRejectedProposals, todayProposalCount, nextProposalRound, consecutiveDryRounds, consecutiveFailedAutoTasks,
+  getAgent, defaultAgentCards, getSetting, setSetting, insertProposal, insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, type IntakeMaterial, openBriefExists, openUrgentBriefs, autoResolveBriefs, recordOp, recentRejectedProposals, todayProposalCount, nextProposalRound, consecutiveDryRounds, consecutiveFailedAutoTasks,
 } from './db.js';
 import { RepoConfig, ensureTaskWorktree, mergeTaskBranch, runCheckCommands, taskDiff, commitTaskWork, taskBranch, classifyMergeFailure, runProjectCommand, worktreeHead, diffSince, taskHasUnmergedChanges, taskWorktreePath, type TaskMergeResult, type MergeFailureKind } from './worktree.js';
 import { acquireMergeLease, MergeInProgressError } from './merge-lock.js';
@@ -2003,13 +2003,15 @@ export async function retryTaskMerge(db: DB, cfg: RepoConfig, taskId: string, ac
 }
 
 /** workflow：提单时点名的流程文件名（手搭管线的入口）；缺省=老开发线（PM 分流或 dev） */
-export async function createTask(db: DB, title: string, acceptanceCriteria: string, parentTaskId?: string, workflow?: string | null): Promise<TaskRow> {
+/** materials：提单时附带的文本材料（已过 parseIntakeMaterials）。任何任务一创建就自带「任务单」这份产物。 */
+export async function createTask(db: DB, title: string, acceptanceCriteria: string, parentTaskId?: string, workflow?: string | null, materials: IntakeMaterial[] = []): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
   await db.sql`INSERT INTO tasks (id, title, acceptance_criteria, status, retries, parent_task_id, created_at, updated_at, workflow) VALUES (${id}, ${title}, ${acceptanceCriteria}, 'intake', 0, ${parentTaskId ?? null}, ${now}, ${now}, ${workflow ?? null})`;
   if (parentTaskId) {
     await insertEvent(db, parentTaskId, 'transition_note', { from: 'planning', to: 'blocked', note: `PM 拆出子单 ${id.slice(0, 8)}：${title.slice(0, 60)}` });
   }
+  await writeIntakeArtifacts(db, id, title, acceptanceCriteria, materials);
   return (await getTask(db, id))!;
 }
 

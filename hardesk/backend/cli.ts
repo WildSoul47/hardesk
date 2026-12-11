@@ -20,6 +20,7 @@ import { createInterface, emitKeypressEvents } from 'node:readline';
 import { createInterface as createPrompter } from 'node:readline/promises';
 import { makeIdentity } from './auth.js';
 import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES } from './db.js';
+import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
 import { createTask, engineTick, mergeAndCloseAsync, retryTaskMerge, realAdapter, transitionTask, syncStation, TickPolicy, TickTimeoutError, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from './engine.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
@@ -129,7 +130,11 @@ async function main(): Promise<void> {
     const title = arg('title');
     const accept = arg('accept');
     if (!title || !accept) throw new Error('--title 与 --accept 必填（验收标准=规格闸）');
-    const t = await createTask(db, title, accept);
+    // --material "名称=文本"（可重复）：提单时附带的材料，各成一份产物；只认第一个等号
+    const given = process.argv.flatMap((a, i) => a === '--material' && process.argv[i + 1] ? [process.argv[i + 1]] : []);
+    const materials = parseIntakeMaterials(given.map(m => { const k = m.indexOf('='); return k > 0 ? { name: m.slice(0, k), content: m.slice(k + 1) } : null; }));
+    if (!materials.ok) throw new Error(materials.error);
+    const t = await createTask(db, title, accept, undefined, null, materials.materials);
     console.log(`已进件 ${t.id.slice(0, 8)}：${t.title}`);
     return;
   }

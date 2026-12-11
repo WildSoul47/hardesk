@@ -23,6 +23,7 @@ import {
   listBriefs, resolveBrief, openUrgentBriefs, autoResolveBriefs, recordOp,
   listProposals, proposerStatus, proposerPause, proposerResume, listArtifacts, getArtifact,
 } from '../db.js';
+import { parseIntakeMaterials } from '../db.js';
 import {
   mergeAndCloseAsync, retryTaskMerge, transitionTask, resolveSlot, createTask, resolveDecompose, resolveNovel,
   latestDecomposeDraft, syncStation, listWorkflowFiles, loadWorkflowForCanvas, recordHumanDecision, resolveSignoff, resumeTask,
@@ -373,7 +374,7 @@ export function buildAppRouter(deps: TrpcDeps) {
       }),
     /** 直进件（M12：tell 管线退役后 web 进件唯一通道）：标题+硬验收标准，人写人负责。权限=file（成员提单）。 */
     fileTask: t.procedure
-      .input(z.object({ ...P, title: z.string(), acceptanceCriteria: z.string(), workflow: z.string().optional() }))
+      .input(z.object({ ...P, title: z.string(), acceptanceCriteria: z.string(), workflow: z.string().optional(), materials: z.array(z.object({ name: z.string(), content: z.string() })).optional() }))
       .mutation(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'file', input.project);
         const title = input.title.trim();
@@ -382,7 +383,9 @@ export function buildAppRouter(deps: TrpcDeps) {
         // 手搭管线：点名走哪条流程（缺省=老开发线）
         const workflow = (input.workflow ?? '').trim();
         if (workflow && !listWorkflowFiles(proj.cfg.repoRoot).some(w => w.file === workflow)) bad(`流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
-        const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null);
+        const materials = parseIntakeMaterials(input.materials);
+        if (!materials.ok) bad(materials.error);
+        const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null, materials.materials);
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 签字合并=approve（批 7）：项目审批人签本项目的单（签字权不附带成员管理/凭据/配置权）。 */

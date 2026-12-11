@@ -38,6 +38,8 @@ import { AR_RESPONSIBILITIES, ArError, checkArPillar, createArSession, listArSes
 import { ArConfigError, ArNotReadyError, createArConfigStore, pgArConfigPort, requireArReady, type ArConfigStore } from './ar-config.js';
 import { readHarnessMode } from './doctor.js';
 import { listProposals, proposerStatus, proposerPause, proposerResume } from './db.js';
+import { parseIntakeMaterials, INTAKE_PRODUCER, getTask, insertArtifact, latestArtifact } from './db.js';
+import { latestHold } from './pipeline.js';
 import { parseKnowledge, searchKnowledge } from './knowledge.js';
 import type { LegionMeta } from './relations.js';
 import { listWorkspaces, type WorkspaceEntry } from './workspace.js';
@@ -750,8 +752,33 @@ function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore
     if (workflow && !listWorkflowFiles(ctx.cfg.repoRoot).some(w => w.file === workflow)) {
       return badRequest(c, `流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
     }
-    const t = await createTask(ctx.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null);
+    const materials = parseIntakeMaterials(body?.materials);
+    if (!materials.ok) { return badRequest(c, materials.error); }
+    const t = await createTask(ctx.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null, materials.materials);
     return jres(c, 200, { filed: t.id, title: t.title, workflow: t.workflow ?? null });
+  }));
+  // 补交材料：任务因缺进件材料停下时在任务页补上；这次停下列出的缺项都齐了，就从停下的节点继续
+  h.post('/tasks/:id{.+}/materials', authed('file', async c => {
+    const id = await fullId(ctx.db, String(c.req.param('id')));
+    if (!id) { return badRequest(c, '找不到任务'); }
+    const parsed = parseIntakeMaterials((await readBody(c))?.materials);
+    if (!parsed.ok) { return badRequest(c, parsed.error); }
+    if (parsed.materials.length === 0) { return badRequest(c, '没有要补交的材料'); }
+    const task = await getTask(ctx.db, id);
+    for (const m of parsed.materials) await insertArtifact(ctx.db, { taskId: id, name: m.name, kind: 'doc', producer: INTAKE_PRODUCER, content: m.content });
+    let resumed = false;
+    const hold = task?.status === 'awaiting_human' ? await latestHold(ctx.db, id) : null;
+    const need: string[] = hold?.kind === 'input_missing' && Array.isArray(hold?.missing) ? hold.missing : [];
+    if (need.length) {
+      let complete = true;
+      for (const n of need) if (!parsed.materials.some(m => m.name === n) && !(await latestArtifact(ctx.db, id, n))) { complete = false; break; }
+      if (complete) {
+        await resumeTask(ctx.db, ctx.cfg.repoRoot, id, '');
+        await insertEvent(ctx.db, id, 'transition_note', { note: `补交材料：${parsed.materials.map(m => `《${m.name}》`).join('、')}` });
+        resumed = true;
+      }
+    }
+    return jres(c, 200, { added: parsed.materials.map(m => m.name), resumed });
   }));
 
   // AR uses the same project manage gate throughout; ownership comes only from the authenticated viewer.

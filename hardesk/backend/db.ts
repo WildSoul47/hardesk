@@ -3,6 +3,7 @@
 // 语义零漂移三原则：时间戳保持 TEXT（ISO 串，SQL 字符串序比较）；ok 保持 INTEGER 0/1；identity 主键 RETURNING。
 import { resolveZcodeEntrySafe, resolveZcodeBuiltinProviderConfig, resolveZcodePersonalProviderConfig } from './harness/zcode.js';
 import { openPg, schemaKeyOfPath, withReserve, type PgDb } from './db/pg.js';
+import { TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, ARTIFACT_MAX_CHARS, taskSheetContent, type IntakeMaterial } from './intake.js';
 
 export const TASK_STATUSES = [
   'intake', 'planning', 'awaiting_decompose', 'implementing', 'reviewing', 'awaiting_merge',
@@ -233,8 +234,8 @@ export interface ArtifactRow {
   size: number;
   created_at: string;
 }
-/** 单份正文上限（超限拒收：提示拆分或改成文件引用） */
-export const ARTIFACT_MAX_CHARS = 64 * 1024;
+/** 单份正文上限（超限拒收：提示拆分或改成文件引用）——定义在 intake.ts，这里转出给原有引用方 */
+export { ARTIFACT_MAX_CHARS, TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, INTAKE_MATERIALS_MAX, parseIntakeMaterials, taskSheetContent, type IntakeMaterial } from './intake.js';
 
 function rowToArtifact(r: Record<string, unknown>): ArtifactRow {
   return { ...(r as unknown as ArtifactRow), files: r.files ? (JSON.parse(String(r.files)) as string[]) : null };
@@ -263,6 +264,12 @@ export async function latestArtifact(db: DB, taskId: string, name: string): Prom
 export async function listArtifacts(db: DB, taskId: string): Promise<ArtifactRow[]> {
   const rows = await db.sql`SELECT id, task_id, name, kind, producer, version, COALESCE(length(content), 0) AS size, files, created_at FROM artifacts WHERE task_id = ${taskId} ORDER BY id`;
   return (rows as unknown as Record<string, unknown>[]).map(rowToArtifact);
+}
+
+/** 写进件产物：任务单必写，材料可选。调用方已过 parseIntakeMaterials。 */
+export async function writeIntakeArtifacts(db: DB, taskId: string, title: string, acceptanceCriteria: string, materials: IntakeMaterial[] = []): Promise<void> {
+  await insertArtifact(db, { taskId, name: TASK_SHEET_ARTIFACT, kind: 'doc', producer: INTAKE_PRODUCER, content: taskSheetContent(title, acceptanceCriteria) });
+  for (const m of materials) await insertArtifact(db, { taskId, name: m.name, kind: 'doc', producer: INTAKE_PRODUCER, content: m.content });
 }
 
 export async function getArtifact(db: DB, id: number): Promise<ArtifactRow | null> {

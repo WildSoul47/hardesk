@@ -134,6 +134,29 @@ const components = {
     dropConfirm: '有 {n} 个空壳子单将被丢弃，继续放行？',
     rejectConfirm: '毙掉这份拆解草案？父单将退回（P1 升级等 PM 重拆或人接管）'
   },
+  // 进件材料（聊天页进件、画布提单、任务台补交共用）
+  intake: {
+    materialsLabel: '附带材料',
+    materialsOptional: '（可选）',
+    materialsCount: '{n} / {max}',
+    materialsHelp: '每段材料是一份产物，节点在「需要的进件材料」里按名称接收。',
+    nameLabel: '材料名',
+    namePh: '材料名',
+    contentLabel: '材料正文',
+    contentPh: '粘贴材料内容',
+    remove: '删除这份材料',
+    add: '添加一份材料',
+    rowUnnamed: '给这份材料起个名字',
+    rowSheetName: '「任务单」是任务自带的那份产物，材料换个名字',
+    rowDup: '和上面第 {n} 份重名',
+    rowEmpty: '正文是空的——填上内容，或删掉这一行',
+    submitBtn: '补交材料',
+    submitHelp: '任务在等这些材料。补齐后自动从停下的地方继续。',
+    submitConfirm: '补交并继续',
+    submitAddedToast: '已补交材料：{names}',
+    submitResumedToast: '已补交材料，任务继续',
+    cancel: '取消'
+  },
   layout: {
     projectLabel: '项目：{name}',
     projectBadge: '📦 项目：{name}',

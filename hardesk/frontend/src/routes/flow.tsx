@@ -98,6 +98,7 @@ import type {
 } from '@/components/legion/types'
 import type { HarnessListResponse, RegisteredCommand } from '@/components/settings/types'
 import { useVt } from '@/components/task-action-modal'
+import { MaterialsEditor, TASK_SHEET_ARTIFACT, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
 import { ApiError, j, mcpRegistryQuery, type McpServer } from '@/lib/api'
 import { arConfigQuery, type ArConfigResponse } from '@/lib/ar-config'
 import { ArPanel } from '@/components/ar-panel'
@@ -324,7 +325,8 @@ function deliverablesInDoc(doc: WorkflowDoc): Deliverable[] {
   }
   const out: Deliverable[] = []
   for (const n of doc.nodes) {
-    if (n.type === AGENT_NODE) {
+    if (n.type === INTAKE) out.push({ name: TASK_SHEET_ARTIFACT, kind: 'doc', from: n.name }) // 进件固定交付「任务单」
+    else if (n.type === AGENT_NODE) {
       for (const d of agentDeliversOf(n)) out.push({ ...d, from: n.name })
       if (agentAccessOf(n) === 'write') out.push({ name: stepChangesName(n.name), kind: 'diff', from: n.name })
     } else if (n.type === SCRIPT_NODE) {
@@ -1195,6 +1197,39 @@ function AgentNodeSection(
             blockedKind={access === 'none' ? 'file' : undefined}
           />
           <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.receivesHint')}</p>
+        </div>
+
+        {/* 需要的进件材料：提单时附带的命名材料，名字由提单人定，所以这里自由填写（后端只查重名） */}
+        <div className="flex flex-col gap-1.5" data-testid="agent-materials">
+          <span className="text-sm font-medium">{t('page.flow.materialsLabel')}</span>
+          <div className="flex flex-col gap-2">
+            {paramList(node, 'materials').map((name, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input
+                  value={name}
+                  aria-label={t('page.components.intake.nameLabel')}
+                  placeholder={t('page.flow.materialsPh')}
+                  onChange={(e) => { const next = [...paramList(node, 'materials')]; next[i] = e.target.value; onChange({ materials: next }) }}
+                />
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
+                  aria-label={t('page.components.intake.remove')}
+                  data-testid="agent-material-remove"
+                  onClick={() => onChange({ materials: paramList(node, 'materials').filter((_, k) => k !== i) })}
+                >
+                  <Trash2Icon />
+                </Button>
+              </div>
+            ))}
+            <div>
+              <Button size="sm" variant="ghost" data-testid="agent-material-add" onClick={() => onChange({ materials: [...paramList(node, 'materials'), ''] })}>
+                {t('page.flow.materialsAdd')}
+              </Button>
+            </div>
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.materialsHint')}</p>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -2089,6 +2124,14 @@ function FlowPage() {
   const [fileTitle, setFileTitle] = useState('')
   const [fileAccept, setFileAccept] = useState('')
   const [filing, setFiling] = useState(false)
+  // 提单到此流程时附带的材料（可选）：每份「名称＋正文」各成一份产物；一行都没填=没附
+  const [fileMaterials, setFileMaterials] = useState<IntakeMaterial[]>([emptyMaterial()])
+  const fileMaterialProblems = intakeMaterialRowProblems(filledMaterials(fileMaterials), {
+    unnamed: t('page.components.intake.rowUnnamed'),
+    sheetName: t('page.components.intake.rowSheetName'),
+    dup: (n) => t('page.components.intake.rowDup', { n }),
+    empty: t('page.components.intake.rowEmpty'),
+  })
 
   const wfList = useQuery({
     queryKey: ['workflows'],
@@ -2380,14 +2423,16 @@ function FlowPage() {
   const fileToWorkflow = async () => {
     setFiling(true)
     try {
+      const materials = filledMaterials(fileMaterials)
       const r = await j<{ filed: string; title: string }>('/api/tasks', {
         method: 'POST',
-        body: JSON.stringify({ title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf }),
+        body: JSON.stringify({ title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf, ...(materials.length ? { materials } : {}) }),
       })
       toast.success(vt('page.flow.filedToast', { id: r.filed.slice(0, 8), title: r.title, name: activeWf }))
       setFileAsk(false)
       setFileTitle('')
       setFileAccept('')
+      setFileMaterials([emptyMaterial()])
       void queryClient.invalidateQueries({ queryKey: ['board'] })
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
@@ -3587,12 +3632,13 @@ function FlowPage() {
                 onChange={(e) => setFileAccept(e.target.value)}
               />
             </div>
+            <MaterialsEditor materials={fileMaterials} onChange={setFileMaterials} testId="flow-file-materials" />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setFileAsk(false)}>
               {t('page.ask.cancel')}
             </Button>
-            <Button disabled={filing || !fileTitle.trim() || !fileAccept.trim()} onClick={() => void fileToWorkflow()}>
+            <Button disabled={filing || !fileTitle.trim() || !fileAccept.trim() || fileMaterialProblems.some(Boolean)} onClick={() => void fileToWorkflow()}>
               {filing ? <Loader2Icon className="animate-spin" /> : null}
               {t('page.flow.fileConfirm')}
             </Button>

@@ -82,9 +82,9 @@ describe('手搭管线 × 真实 Pi', () => {
       expect(seen).toHaveLength(2);
       // 产物：文件类只存路径；「本步改动」是 diff；脚本日志
       const arts = await listArtifacts(db, t.id);
-      expect(arts.map(a => [a.name, a.kind])).toEqual([['成果', 'file'], ['本步改动（写手）', 'diff'], ['检查 日志', 'log']]);
-      expect(arts[0].files).toEqual(['out.txt']);
-      expect((await getArtifact(db, arts[1].id))?.content).toContain('hello from agent');
+      expect(arts.map(a => [a.name, a.kind])).toEqual([['任务单', 'doc'], ['成果', 'file'], ['本步改动（写手）', 'diff'], ['检查 日志', 'log']]); // 第一份是进件自带的任务单
+      expect(arts[1].files).toEqual(['out.txt']);
+      expect((await getArtifact(db, arts[2].id))?.content).toContain('hello from agent');
       // 改动由引擎以「节点名」提交，并随合并进入 master
       expect(git(['log', '--oneline', '-3', 'master'])).toContain('写手');
       expect(git(['show', 'master:out.txt']).trim()).toBe('hello from agent');

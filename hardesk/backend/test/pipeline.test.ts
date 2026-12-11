@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openDb, getTask, listEvents, listArtifacts, getArtifact, syncAgentCards, listTasks, insertArtifact } from '../db.js';
+import { openDb, getTask, listEvents, listArtifacts, getArtifact, syncAgentCards, listTasks, insertArtifact, taskSheetContent } from '../db.js';
 import { createTask, engineTick, resolveSignoff, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
 import type { AgentNodeArgs, AgentNodeRun } from '../pipeline.js';
 import { collectWorkflowIssues } from '../workflow.js';
@@ -76,7 +76,7 @@ describe('Agent 节点：跑完不等于交付', () => {
     expect(await getTask(db, t.id)).toMatchObject({ status: 'completed', station: '完成', branch: null });
     expect(seen.map(a => a.node.name)).toEqual(['甲', '乙']);
     expect(seen[1].inputs.map(i => [i.name, i.producer, i.version, i.content])).toEqual([['甲稿', '甲', 1, '甲稿 正文']]);
-    expect((await listArtifacts(db, t.id)).map(a => [a.name, a.kind, a.producer])).toEqual([['甲稿', 'doc', '甲'], ['乙稿', 'doc', '乙']]);
+    expect((await listArtifacts(db, t.id)).map(a => [a.name, a.kind, a.producer])).toEqual([['任务单', 'doc', '进件'], ['甲稿', 'doc', '甲'], ['乙稿', 'doc', '乙']]); // 任务单一创建就自带任务单
   });
 
   it('交付不合格自动提醒一次：第二次交齐就过，提醒里写明缺什么', async () => {
@@ -192,8 +192,8 @@ describe('脚本节点与回退上限', () => {
     expect(seen[1].rework?.from).toBe('构建');
     expect(seen[1].rework?.materials.map(m => [m.name, m.version, m.content])).toEqual([['构建 日志', 1, 'make: *** Error 1: undefined reference']]);
     // 可改工作区的节点每次交付后引擎留一份「本步改动」（第 3 份，diff 类）
-    expect((await listArtifacts(db, t.id)).map(a => [a.name, a.version])).toEqual([['甲稿', 1], ['本步改动（甲）', 1], ['构建 日志', 1], ['甲稿', 2], ['本步改动（甲）', 2], ['构建 日志', 2]]);
-    expect((await getArtifact(db, (await listArtifacts(db, t.id))[1].id))?.content).toBe('+diff');
+    expect((await listArtifacts(db, t.id)).map(a => [a.name, a.version])).toEqual([['任务单', 1], ['甲稿', 1], ['本步改动（甲）', 1], ['构建 日志', 1], ['甲稿', 2], ['本步改动（甲）', 2], ['构建 日志', 2]]);
+    expect((await getArtifact(db, (await listArtifacts(db, t.id)).find(a => a.kind === 'diff')!.id))?.content).toBe('+diff');
   });
 
   it('同一个出口连续退回 3 次就停下等人；人工继续后从头再数', async () => {
@@ -426,10 +426,37 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     const t = await createTask(db, '产稿', '验收', undefined, 'p');
     await insertArtifact(db, { taskId: t.id, name: '甲稿', kind: 'doc', producer: '甲', content: '正文在这里' });
     const list = (await (await fetch(`${base}/api/tasks/${t.id}/artifacts`)).json()) as { artifacts: { id: number; name: string; size: number; content?: unknown }[] };
-    expect(list.artifacts.map(a => [a.name, a.size])).toEqual([['甲稿', 5]]);
-    expect(list.artifacts[0]).not.toHaveProperty('content');
-    expect(((await (await fetch(`${base}/api/artifacts/${list.artifacts[0].id}`)).json()) as { content: string }).content).toBe('正文在这里');
+    expect(list.artifacts.map(a => [a.name, a.size])).toEqual([['任务单', taskSheetContent('产稿', '验收').length], ['甲稿', 5]]); // 清单第一份是进件自带的任务单
+    expect(list.artifacts[1]).not.toHaveProperty('content');
+    expect(((await (await fetch(`${base}/api/artifacts/${list.artifacts[1].id}`)).json()) as { content: string }).content).toBe('正文在这里');
     expect((await fetch(`${base}/api/artifacts/999999`)).status).toBe(400);
+  });
+
+  it('进件接口：可附材料，各成一份产物；坏材料 400 并说人话', async () => {
+    const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
+    const { db, base } = await api(r);
+    const post = (body: unknown) => fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const okRes = await (await post({ title: '做选题', acceptanceCriteria: '两个', workflow: 'p', materials: [{ name: '种子主题', content: 'CDU 选型' }] })).json() as { filed: string };
+    expect((await listArtifacts(db, okRes.filed)).map(a => [a.name, a.producer])).toEqual([['任务单', '进件'], ['种子主题', '进件']]);
+    const dup = await post({ title: '重名', acceptanceCriteria: '验收', materials: [{ name: '甲', content: '1' }, { name: '甲', content: '2' }] });
+    expect(dup.status).toBe(400);
+    expect(await dup.text()).toContain('和另一份材料重名');
+    expect((await listTasks(db)).length).toBe(1); // 被拦下的没有落库
+  });
+
+  it('补交材料接口：缺材料停下的任务补齐后自动从原节点继续', async () => {
+    const r = repo({ p: doc('p', [INTAKE(), agent('甲', { materials: ['种子主题'] }), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
+    const { db, base } = await api(r);
+    const t = await createTask(db, '做选题', '两个', undefined, 'p');
+    await engineTick(db, fake(), noAuto, { repoRoot: r });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    const post = async (body: unknown) => (await fetch(`${base}/api/tasks/${t.id}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() as Promise<{ error?: string; resumed?: boolean }>;
+    expect((await post({ materials: [] })).error).toContain('没有要补交的材料');
+    expect((await post({ materials: [{ name: '别的', content: 'x' }] })).resumed).toBe(false); // 补的不是缺的那份：只落产物，不继续
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
+    expect((await post({ materials: [{ name: '种子主题', content: 'CDU 选型' }] })).resumed).toBe(true);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'implementing' });
+    expect((await listEvents(db, t.id, 'transition_note')).at(-1)?.payload.note).toContain('补交材料：《种子主题》');
   });
 
   it('签收接口：通过、打回必填意见；不在等人时再签被拒', async () => {

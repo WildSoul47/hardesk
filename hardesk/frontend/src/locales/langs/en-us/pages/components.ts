@@ -132,6 +132,29 @@ const components: typeof zhComponents = {
     dropConfirm: '{n} empty-shell subtasks will be dropped. Continue?',
     rejectConfirm: 'Reject this decompose draft? The parent goes back (P1 escalation waits for PM re-split or human takeover)'
   },
+  // Intake materials (shared by chat intake, canvas "file to this flow", and the task console's submit)
+  intake: {
+    materialsLabel: 'Attached materials',
+    materialsOptional: '(optional)',
+    materialsCount: '{n} / {max}',
+    materialsHelp: 'Each material is an artifact; nodes take it by name under "Required intake materials".',
+    nameLabel: 'Material name',
+    namePh: 'Material name',
+    contentLabel: 'Material text',
+    contentPh: 'Paste the material',
+    remove: 'Remove this material',
+    add: 'Add a material',
+    rowUnnamed: 'Give this material a name',
+    rowSheetName: '"Task sheet" is the artifact every task already has; use another name',
+    rowDup: 'Duplicates material {n} above',
+    rowEmpty: 'The text is empty; fill it in or remove this row',
+    submitBtn: 'Submit materials',
+    submitHelp: 'The task is waiting for these materials. Once they are all in, it continues from where it stopped.',
+    submitConfirm: 'Submit and continue',
+    submitAddedToast: 'Materials submitted: {names}',
+    submitResumedToast: 'Materials submitted; the task continues',
+    cancel: 'Cancel'
+  },
   layout: {
     projectLabel: 'Project: {name}',
     projectBadge: '📦 Project: {name}',

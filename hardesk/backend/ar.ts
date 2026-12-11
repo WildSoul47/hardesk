@@ -10,6 +10,7 @@ import { loadSkills } from './skills.js';
 import { readProjectCommands } from './config.js';
 import { resolveKey } from './credentials.js';
 import { AGENT_NODE, HUMAN_NODE, SCRIPT_NODE, agentSpecOf, collectWorkflowIssues, type WorkflowDoc } from './workflow.js';
+import { TASK_SHEET_ARTIFACT } from './intake.js';
 import { publishNewWorkflow, workflowRuntimeIssues } from './workflow-project.js';
 import { AR_ROLES, pillarSetHash, requireArReady, type ArConfigStore, type ArRole, type InstanceProvider, type PillarConfig } from './ar-config.js';
 
@@ -28,7 +29,7 @@ export interface ArSession {
 type State = ArSession & { humanKeys: string[]; blockers: string[]; startedAt?: number; opening?: boolean };
 type RoundInput = Pick<ArSession, 'goal' | 'doc' | 'decisions' | 'round'> & {
   mode: 'design' | 'diagnose'; humanKeys: string[]; priorIssues: string[];
-  facts: { models: string[]; skills: string[]; commands: string[] };
+  facts: { taskSheet: string; models: string[]; skills: string[]; commands: string[] };
   /** 同一轮里排在前面的支柱：他们的结论和已提的问题。三根依次在同一份草稿上工作（ARBP → CoE → SSC），
    *  后面的支柱在此基础上补足或调整，不另起一条平行管线，也不重复提问。 */
   earlier?: { role: Role; message: string }[];
@@ -163,13 +164,14 @@ function prompt(role: Role, input: RoundInput, responsibility: string = AR_RESPO
     `模式 ${input.mode}：diagnose 只给诊断意见，不提出图变更；design 提议差量，别输出整图。同一轮里三根支柱依次工作（ARBP → CoE → SSC）：你看到的 doc 已经包含本轮前面支柱的改动。在此基础上补足、修正或调整，不要另起一条平行管线；连线只连 doc 里已有的节点；调整结构后不要留下连不到的孤立节点，不再需要的节点写进 removed。earlier 是前面支柱本轮的结论，openQuestions 是他们已经提出的问题：不要重复问；你也认为需要先回答的，把它的完整 id 写进 echoes。认为前面支柱的某处改动涉及必须由提出人决定的取舍时，不要直接改回，提出问题。人改过的组件在 humanKeys 中，只可建议，不可覆盖。\n` +
     `仅输出一个 JSON 对象，无代码围栏。字段 message（简短结论，必填），nodes（可选数组），wires（可选数组），questions（可选数组），echoes（可选字符串数组：你附议的、前面支柱已提问题的完整 id），removed（可选字符串数组：不再需要的节点名，会连同它两侧的连线一起删除；进件不能删），blockers（可选字符串数组：当前待核实/缺失的运行前提，在每轮重新列出仍成立的项）。\n` +
     `nodes 项形如 {"name":"取名","type":"hardesk.station.agent","typeVersion":1,"position":[180,120],"parameters":{}}；wires 项形如 {"from":"源节点","index":0,"to":"目标节点"}。两个数组合计最多 ${MAX_CHANGES} 项。to:null 表示移除这个出口的连接。节点同名修改，不同名新增。只放入当前不依赖未答问题的改动。不要把占位条件说成成功。\n` +
-    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用：parameters 包含 instruction、modelRef、access:"none"、delivers:[{name,kind:"doc"}]、receives:[产物名]、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。缺外部能力写出 blocker，不添加假工具、凭据、脚本或外部写权限。不要只画入口和结束；有实际工作才算完整。\n` +
+    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用：parameters 包含 instruction、modelRef、access:"none"、delivers:[{name,kind:"doc"}]、receives:[产物名]、materials:[进件材料名]、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。进件（intake）固定交付一份产物「${TASK_SHEET_ARTIFACT}」（提单时的标题＋验收标准），任何任务一提单就自带，第一站可以直接在 receives 里接收它；提单人还可在提单时附带若干命名的文本材料，需要它们的节点把名字写进自己的 materials，名字由你按需要定（提单人照着附），缺了任务会停在这一点等人补交。需要站点事实、种子主题这类输入时走这条路，不要把「没人交付的产物」留成悬空。缺外部能力写出 blocker，不添加假工具、凭据、脚本或外部写权限。不要只画入口和结束；有实际工作才算完整。\n` +
     `questions 项形如 {"id":"topic_policy","text":"问题","recommendation":"推荐与依据","impact":"影响","dependsOn":[]}。id 必须稳定，字母数字下划线；依赖用输入中已答的完整 id。没有实际需人决定则留空。\n` + JSON.stringify(input);
 }
 
-function facts(repoRoot: string): RoundInput['facts'] {
+/** 三根支柱拿到的事实：进件交付「任务单」＋可用模型／技能／命令 */
+export function facts(repoRoot: string): RoundInput['facts'] {
   const models = Object.values(readProjectHarnessConfig(repoRoot, 'pi').providers).flatMap(p => p.models);
-  return { models: unique(models).slice(0, 80), skills: loadSkills(repoRoot).slice(0, 80).map(s => s.identifier),
+  return { taskSheet: TASK_SHEET_ARTIFACT, models: unique(models).slice(0, 80), skills: loadSkills(repoRoot).slice(0, 80).map(s => s.identifier),
     commands: readProjectCommands(repoRoot).slice(0, 80).map(c => c.name) };
 }
 

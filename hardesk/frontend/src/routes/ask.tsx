@@ -28,6 +28,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useVt } from '@/components/task-action-modal'
+import { MaterialsEditor, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
 import { j } from '@/lib/api'
 
 export const Route = createFileRoute('/ask')({
@@ -87,6 +88,14 @@ function AskPage() {
   const [fileAccept, setFileAccept] = useState('')
   const [fileWorkflow, setFileWorkflow] = useState('')
   const [filing, setFiling] = useState(false)
+  // 附带材料（可选）：每份「名称＋正文」各成一份产物；一行都没填=没附
+  const [fileMaterials, setFileMaterials] = useState<IntakeMaterial[]>([emptyMaterial()])
+  const fileMaterialProblems = intakeMaterialRowProblems(filledMaterials(fileMaterials), {
+    unnamed: t('page.components.intake.rowUnnamed'),
+    sheetName: t('page.components.intake.rowSheetName'),
+    dup: (n) => t('page.components.intake.rowDup', { n }),
+    empty: t('page.components.intake.rowEmpty'),
+  })
 
   // 工作流选项：首项默认开发线（value=''→POST 不带 workflow），其余=非 dev 的手搭管线
   const workflowItems = [
@@ -130,9 +139,10 @@ function AskPage() {
   }
 
   const file = async () => {
-    if (!fileTitle.trim() || !fileAccept.trim() || filing) return
+    if (!fileTitle.trim() || !fileAccept.trim() || filing || fileMaterialProblems.some(Boolean)) return
     setFiling(true)
     try {
+      const materials = filledMaterials(fileMaterials)
       const r = await j<{ filed: string; title: string }>('/api/tasks', {
         method: 'POST',
         body: JSON.stringify({
@@ -140,6 +150,7 @@ function AskPage() {
           acceptanceCriteria: fileAccept.trim(),
           // 选了手搭管线才带 workflow；空串=默认开发线（不带字段）
           ...(fileWorkflow ? { workflow: fileWorkflow } : {}),
+          ...(materials.length ? { materials } : {}),
         }),
       })
       const wfName = selectedWorkflow?.name
@@ -153,6 +164,7 @@ function AskPage() {
       setFileTitle('')
       setFileAccept('')
       setFileWorkflow('')
+      setFileMaterials([emptyMaterial()])
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
     }
@@ -305,12 +317,13 @@ function AskPage() {
                 </p>
               )}
             </div>
+            <MaterialsEditor materials={fileMaterials} onChange={setFileMaterials} testId="ask-file-materials" />
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setShowFile(false)}>
                 {t('page.ask.cancel')}
               </Button>
               <Button
-                disabled={!fileTitle.trim() || !fileAccept.trim() || filing}
+                disabled={!fileTitle.trim() || !fileAccept.trim() || filing || fileMaterialProblems.some(Boolean)}
                 onClick={() => void file()}
               >
                 {t('page.ask.fileConfirm')}
