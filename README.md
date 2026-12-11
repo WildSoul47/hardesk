@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/images/logo.svg" width="84" alt="hardesk">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo.svg" width="201" alt="hardesk">
+  </picture>
 </p>
 <h1 align="center">hardesk</h1>
 <p align="center"><b>Give every issue a legion that actually ships.</b></p>
