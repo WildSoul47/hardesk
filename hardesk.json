@@ -1,6 +1,5 @@
 {
   "autoMerge": true,
-  "checkDir": "hardesk",
   "agents": [
     {
       "slug": "planner",
