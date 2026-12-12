@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseWorkflowDoc, type WorkflowDoc } from '../workflow.js';
 
-const repoRoot = path.resolve(import.meta.dirname, '../../..'); // backend/test → 仓根（workflows/、hardesk.json 所在）
+const repoRoot = path.resolve(import.meta.dirname, '../..'); // backend/test → 仓根（workflows/、hardesk.json 所在）
 
 function loadWorkflow(file: 'dev.json' | 'copy.json'): WorkflowDoc {
   return parseWorkflowDoc(JSON.parse(readFileSync(path.join(repoRoot, 'workflows', file), 'utf8')));
