@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, it, expect, afterAll } from 'vitest';
 import postgres from 'postgres';
-import { openPg, dropPg, shutdownPool, DATABASE_URL, getIdentitySql, schemaNameOf, bootstrapLock } from '../db/pg.js';
+import { openPg, dropPg, shutdownPool, restartPools, DATABASE_URL, getIdentitySql, schemaNameOf, bootstrapLock } from '../db/pg.js';
 import { projectDdl } from '../db/project-schema.js';
 
 const unique = () => randomBytes(6).toString('hex');
@@ -60,7 +60,7 @@ describe('PG 地基（批 0 冒烟）', () => {
   }, 30_000);
 
   it('keeps tenant DML working across a pool restart without granting owner privileges', async () => {
-    // Non-temporary names survive shutdownPool, which simulates a fresh process.
+    // This project must survive a pool restart (a fresh process at the connection level).
     const project = `acl_smoke_${unique()}`;
     const other = `acl_smoke_${unique()}`;
     const db = await openPg(project);
@@ -93,7 +93,9 @@ describe('PG 地基（批 0 冒烟）', () => {
         await old.end();
       }
       // A fresh login using the previously issued credential still works after restart.
-      await shutdownPool();
+      // restartPools only drops the connections (a fresh process at the pool level); the
+      // schema, its role and credential stay. shutdownPool would also drop them as test-owned.
+      await restartPools();
       const restarted = await openPg(project);
       await expect(restarted.sql`SELECT current_schema() AS schema`).resolves.toEqual([{ schema: db.schema }]);
       await expect(beforeRestart`SELECT current_schema() AS schema`).resolves.toEqual([{ schema: db.schema }]);

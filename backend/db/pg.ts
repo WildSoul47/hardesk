@@ -7,6 +7,7 @@
 import postgres, { type Sql, type ReservedSql, type TransactionSql } from 'postgres';
 import dc from 'node:diagnostics_channel';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { makeProjectSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema } from './project-schema.js';
@@ -285,9 +286,24 @@ const LEGACY_PROJECTS = `
 let adminPool: Sql | null = null;
 const pools = new Map<string, Sql>();
 const cache = new Map<string, PgDb>();
-/** 本进程创建的临时（t_）schema——清理只删自己的，绝不能扫射（vitest 文件并行时
- *  旁的 worker 还在用它们的 schema；扫射=误杀活人，教训实测） */
+/** 本进程创建、收尾时要删的项目 schema——清理只删自己的，绝不能扫射（vitest 文件并行时
+ *  旁的 worker 还在用它们的 schema；扫射=误杀活人，教训实测）。
+ *  2026-12-13 起不限于随机的 t_ schema：测试用临时路径或裸名字开的项目同样记账（见 testOwnsProject），
+ *  否则每跑一遍全量就在库里留下几十个 schema＋角色（当时清出 627 个）。 */
 const ownedTmpSchemas = new Set<string>();
+
+/** 这个项目是不是「测试进程自己建的临时库」——是则收尾时删。
+ *  生产实例永远不在 Vitest 里跑，所以这里对生产恒为 false，真实项目不可能被记账。
+ *  在测试进程里只有一种情况不算：路径是系统临时目录之外的绝对路径（真实仓库），不碰。 */
+export function testOwnsProject(project: string): boolean {
+  if (project === ':memory:') return true;
+  if (!process.env.VITEST) return false;
+  if (!path.isAbsolute(project)) return true; // 裸名字（测试直接起的 schema 名）
+  const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const root = norm(path.resolve(tmpdir()));
+  const full = norm(path.resolve(project));
+  return full === root || full.startsWith(root + path.sep);
+}
 
 function getAdmin(): Sql {
   if (!adminPool) {
@@ -433,7 +449,7 @@ export async function openPg(project: string, opts: OpenPgOpts = {}): Promise<Pg
     return provisionProject(tx, schema);
   });
   const sql = poolFor(schema, password);
-  if (schema.startsWith('proj_t_')) ownedTmpSchemas.add(schema);
+  if (testOwnsProject(project)) ownedTmpSchemas.add(schema);
   const tables = makeProjectSchema(schema);
   const d = drizzle(sql, { schema: tables });
   const db: PgDb = {
@@ -489,14 +505,10 @@ export function schemaKeyOfPath(dbPath: string): string {
   return `${base}_${h}`;
 }
 
-/** 全部测试结束后断开全部池（vitest afterAll 用）——只清本进程创建的 t_ schema+角色（见 ownedTmpSchemas 注释） */
-export async function shutdownPool(): Promise<void> {
-  if (adminPool) {
-    for (const s of ownedTmpSchemas) {
-      try { await dropProject(s); } catch { /* 清理尽力而为 */ }
-    }
-    ownedTmpSchemas.clear();
-  }
+/** 断开全部池、清空复用缓存——之后各池按需重建，连接层面等同于「换了一个新进程」。
+ *  不删任何 schema、角色、凭据，库里的数据原样都在。给「重启之后还能接着用」的测试用；
+ *  测试收尾的清理是另一件事，见 shutdownPool。 */
+export async function restartPools(): Promise<void> {
   for (const p of pools.values()) { try { await p.end({ timeout: 2_000 }); } catch { /* 已散容忍 */ } }
   pools.clear();
   if (adminPool) { try { await adminPool.end(); } catch { /* 已散容忍 */ } adminPool = null; }
@@ -504,6 +516,18 @@ export async function shutdownPool(): Promise<void> {
   // 仪表收尾：全部租约 timer 清空，防进程悬挂/泄漏误报延续
   for (const k of [...activeLeases.keys()]) releaseLease(k);
   pendingCheckouts.length = 0;
+}
+
+/** 全部测试结束后收尾（vitest afterAll / CLI 退出用）：先删本进程建的测试库（schema＋角色＋凭据登记，
+ *  见 testOwnsProject），再断开全部池。只删自己记过账的，不扫射。 */
+export async function shutdownPool(): Promise<void> {
+  if (adminPool) {
+    for (const s of ownedTmpSchemas) {
+      try { await dropProject(s); } catch { /* 清理尽力而为 */ }
+    }
+    ownedTmpSchemas.clear();
+  }
+  await restartPools();
 }
 
 /** 实例级身份使用 public 中的表，不经过项目连接池。 */
