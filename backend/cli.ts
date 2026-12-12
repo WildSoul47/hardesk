@@ -109,7 +109,8 @@ async function main(): Promise<void> {
     const password = await hiddenPassword('密码（不回显）：');
     if (password !== await hiddenPassword('确认密码（不回显）：')) throw new Error('两次输入的密码不一致');
     await makeIdentity().bootstrap(db.schema, { name, email, password });
-    console.log('本地管理员已创建，同时获得当前项目的审批权。');
+    // 首次＝创建实例管理员；实例已有管理员且来的是他本人＝把他加进当前项目（仓库挪了位置就是新项目）
+    console.log('管理员已就绪，并拥有当前项目的审批权。');
     return;
   }
   if (cmd === 'init') {

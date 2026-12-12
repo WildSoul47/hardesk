@@ -54,6 +54,21 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       const owner = await login(candidates[results.findIndex(r => r.status === 'fulfilled')]);
       expect(owner.isAdmin).toBe(true);
       await expect(identity.require(owner, 'approve', a.schema)).resolves.toEqual(owner);
+      // 仓库挪了位置＝新项目：进项目的其它入口（邀请、改角色）都要求先有该项目的权限，
+      // 所以管理员本人再跑一次初始化命令应当被加进新项目；别人或密码不对都不行；重复执行无副作用。
+      const ownerEmail = candidates[results.findIndex(r => r.status === 'fulfilled')];
+      const adminSessions = async () => (await sql`SELECT count(*)::int AS n FROM public.session s
+        JOIN public.hardesk_identity i ON i.user_id = s.user_id WHERE i.is_admin`)[0].n;
+      const sessionsBefore = await adminSessions();
+      expect(await identity.role(owner.id, b.schema)).toBeNull();
+      await identity.bootstrap(b.schema, { email: ownerEmail.toUpperCase(), name: '部署者', password });
+      expect(await identity.role(owner.id, b.schema)).toBe('approver');
+      await identity.bootstrap(b.schema, { email: ownerEmail, name: '部署者', password });
+      expect(await identity.role(owner.id, b.schema)).toBe('approver');
+      await expect(identity.bootstrap(b.schema, { email: ownerEmail, name: '部署者', password: 'not-the-password' })).rejects.toMatchObject({ status: 409 });
+      await expect(identity.bootstrap(b.schema, { email: 'stranger@example.test', name: '路人', password })).rejects.toMatchObject({ status: 409 });
+      expect((await sql`SELECT count(*)::int AS n FROM public.hardesk_identity WHERE is_admin`)[0].n).toBe(1);
+      expect(await adminSessions(), '验密码不应留下会话').toBe(sessionsBefore);
       const oldAttempt = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-in/email`, {
         method: 'POST', headers: { origin: baseURL, 'content-type': 'application/json' }, body: JSON.stringify({ email: oldEmail, password: 'plane-token-login' }),
       }));

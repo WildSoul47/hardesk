@@ -127,12 +127,46 @@ export function makeIdentity(options: { baseURL?: string; secret?: string } = {}
     const key = await secret();
     await db.transaction(async tx => {
       await tx.execute(query`SELECT pg_advisory_xact_lock(94217251)`);
-      const [owner] = await tx.execute(query`SELECT 1 FROM public.hardesk_identity WHERE is_admin`);
-      if (owner) throw new IdentityError(409, '实例管理员已初始化');
+      const [owner] = await tx.execute<{ user_id: string }>(query`SELECT i.user_id FROM public.hardesk_identity i WHERE i.is_admin`);
+      if (owner) {
+        // 实例已有管理员：仓库挪了位置（或换机器恢复）就是一个新项目，而进项目的其它入口都要求
+        // 先有这个项目的权限——没有这一步管理员会被锁在自己实例的新项目外面。
+        // 只认这位管理员本人：邮箱对得上、密码验得过，就把他加进当前项目；别人照旧被拒。
+        const email = input.email.trim().toLowerCase();
+        const [same] = await tx.execute(query`SELECT 1 FROM public."user" u WHERE u.id = ${owner.user_id} AND lower(u.email) = ${email}`);
+        if (!same) throw new IdentityError(409, '实例管理员已初始化');
+        if (!(await passwordMatches(tx, key, email, input.password))) throw new IdentityError(409, '实例管理员已初始化');
+        await tx.execute(query`
+          INSERT INTO public.hardesk_membership(user_id, project, role) VALUES (${owner.user_id}, ${schema}, 'approver')
+          ON CONFLICT (user_id, project) DO NOTHING`);
+        return;
+      }
       const id = await provision(tx, key, input);
       await tx.execute(query`INSERT INTO public.hardesk_identity(user_id, is_admin) VALUES (${id}, TRUE)`);
       await tx.execute(query`INSERT INTO public.hardesk_membership(user_id, project, role) VALUES (${id}, ${schema}, 'approver')`);
     });
+  }
+
+  /** 邮箱＋密码对不对得上已有的启用账号。用一条会回滚的嵌套事务登录一次：不留会话，也不改最近登录时间。 */
+  async function passwordMatches(tx: Tx, key: string, email: string, password: string): Promise<boolean> {
+    const verified = Symbol('verified');
+    try {
+      await tx.transaction(async check => {
+        let ok = false;
+        try {
+          const signed = await makeAuth(check, key).api.signInEmail({ body: { email, password } });
+          ok = Boolean(signed?.user?.id);
+        } catch {
+          ok = false; // 密码错或账号不可登录
+        }
+        throw ok ? verified : new IdentityError(409, 'verified-failed'); // 两种结果都回滚
+      });
+    } catch (e) {
+      if (e === verified) return true;
+      if (e instanceof IdentityError && e.message === 'verified-failed') return false;
+      throw e;
+    }
+    return false;
   }
 
   async function issueInvite(user: Viewer, schema: string, address: string, membership: ProjectRole): Promise<string> {
