@@ -22,7 +22,7 @@ Meet [hardesk](https://hardesk.com/), an open-source, self-hosted agent executio
 
 ## Quickstart (Docker)
 
-This is an early public Alpha for a trusted, local deployment. Run only repositories and workflows you trust: the engine runs project commands and agent tools, and worktrees are not security sandboxes. Use Docker with Compose v2 from the checkout's `hardesk/` directory. The commands below create a fresh example project inside the workspace volume; they require no other repository.
+This is an early public Alpha for a trusted, local deployment. Run only repositories and workflows you trust: the engine runs project commands and agent tools, and worktrees are not security sandboxes. Use Docker with Compose v2 from the root of the checkout. The commands below create a fresh example project inside the workspace volume; they require no other repository.
 
 On a fresh deployment, generate a unique database password once and keep the local `.env` file. The password must be URL-safe (the example generates hex). Do not commit the file or regenerate it while reusing the database volume. If an `.env` already exists, add or set the variable there without overwriting the file. For existing deployments, see the upgrade note below.
 
@@ -58,7 +58,7 @@ The workbench and worker start together. If the worker exits while the workbench
 <details>
 <summary>Run the workbench and engine on your machine</summary>
 
-From `hardesk/`, with Node 24, pnpm, and PostgreSQL running (set `HARDESK_DATABASE_URL` if it differs from the local default):
+From the root of the checkout, with Node 24, pnpm, and PostgreSQL running (set `HARDESK_DATABASE_URL` if it differs from the local default):
 
 ```bash
 pnpm install

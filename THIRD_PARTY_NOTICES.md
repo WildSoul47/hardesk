@@ -4,11 +4,11 @@ This file covers third-party material copied into the hardesk source tree and th
 
 ## shadcn/ui — MIT
 
-Under `hardesk/frontend/`, the frontend adapts shadcn/ui's Base UI / Vega scaffold: `src/components/ui/`, `src/hooks/use-mobile.ts`, the `src/lib/utils.ts` helper entry point, and the generated theme portions of `src/index.css`. See the [shadcn/ui documentation](https://ui.shadcn.com/docs) and [upstream license](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md).
+Under `frontend/`, the frontend adapts shadcn/ui's Base UI / Vega scaffold: `src/components/ui/`, `src/hooks/use-mobile.ts`, the `src/lib/utils.ts` helper entry point, and the generated theme portions of `src/index.css`. See the [shadcn/ui documentation](https://ui.shadcn.com/docs) and [upstream license](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md).
 
 ## Soybean Admin — MIT
 
-The retained English and Simplified Chinese scaffold translations in `hardesk/frontend/src/locales/langs/en-us/scaffold.ts` and `hardesk/frontend/src/locales/langs/zh-cn/scaffold.ts` are adapted from Soybean Admin. See the [Soybean Admin documentation](https://docs.soybeanjs.cn/) and [upstream license](https://github.com/soybeanjs/soybean-admin/blob/main/LICENSE).
+The retained English and Simplified Chinese scaffold translations in `frontend/src/locales/langs/en-us/scaffold.ts` and `frontend/src/locales/langs/zh-cn/scaffold.ts` are adapted from Soybean Admin. See the [Soybean Admin documentation](https://docs.soybeanjs.cn/) and [upstream license](https://github.com/soybeanjs/soybean-admin/blob/main/LICENSE).
 
 ### MIT license text for shadcn/ui and Soybean Admin
 
@@ -145,7 +145,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Geist Mono — SIL Open Font License 1.1
 
-The wordmark in `docs/images/logo.svg`, `docs/images/logo-dark.svg` and the inline brand mark in `hardesk/frontend/src/components/auth-brand.tsx` is drawn from outlines of the Geist Mono Medium typeface. No font file is redistributed. The notice below is from the [Geist font project](https://github.com/vercel/geist-font).
+The wordmark in `docs/images/logo.svg`, `docs/images/logo-dark.svg` and the inline brand mark in `frontend/src/components/auth-brand.tsx` is drawn from outlines of the Geist Mono Medium typeface. No font file is redistributed. The notice below is from the [Geist font project](https://github.com/vercel/geist-font).
 
 ```text
 Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git) GeistMono-Italic[wght].ttf: Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)

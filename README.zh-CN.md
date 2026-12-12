@@ -22,7 +22,7 @@
 
 ## 快速上手（Docker Compose）
 
-这是面向本机可信环境的早期公开 Alpha。请只运行你信任的仓库和工作流：引擎会运行项目命令和 Agent 工具，worktree 不是安全沙箱。在源码仓的 `hardesk/` 目录中用 Docker Compose v2 执行下列命令，命名卷里会初始化一个新样例项目，不需要其他仓库。
+这是面向本机可信环境的早期公开 Alpha。请只运行你信任的仓库和工作流：引擎会运行项目命令和 Agent 工具，worktree 不是安全沙箱。在源码仓的根目录用 Docker Compose v2 执行下列命令，命名卷里会初始化一个新样例项目，不需要其他仓库。
 
 首次部署只生成一次独立的数据库密码，并保留本地 `.env`。密码须适合放入 URL（下面生成纯十六进制）。不要提交 `.env`，也不要在复用数据库卷时重新生成。如果已有 `.env`，只增改这一变量，不要覆盖文件；已有部署请先看升级说明。
 
@@ -58,7 +58,7 @@ AR 辅助建线在本版是实验功能。
 <details>
 <summary>在本机运行工作台和引擎</summary>
 
-在 `hardesk/` 目录下，需要 Node 24、pnpm 和运行中的 PostgreSQL（地址与本地默认值不同时设置 `HARDESK_DATABASE_URL`）：
+在源码仓的根目录下，需要 Node 24、pnpm 和运行中的 PostgreSQL（地址与本地默认值不同时设置 `HARDESK_DATABASE_URL`）：
 
 ```bash
 pnpm install

@@ -1,4 +1,4 @@
-// node hardesk/scripts/compose-smoke.mjs
+// node scripts/compose-smoke.mjs
 // Set HARDESK_SMOKE_IMAGE to a local prebuilt tag to skip the build.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
