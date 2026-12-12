@@ -1,18 +1,14 @@
-# hardesk 根级忽略（plane/ 为上游全量 clone，见 plane/.gitignore；hardesk/ 引擎见 hardesk/.gitignore）
-plane/
-mcp/
-.zcode/
+# 引擎仓库（github.com/WildSoul47/hardesk）的忽略规则。官网是独立仓库 hardesk-site，放在本项目文件夹里与本仓库并排，不在这里。
 node_modules/
-.turbo/
-*.log
 .hardesk/
+*-wt/
+/.env
+.zcode/
+frontend/dist/
 
-# plane/mcp 外置全量 clone（唯一例外历史遗留 junction 已摘跟踪；i18n 修复方子见 HARDESK.md「Windows 检出须知」）
-plane/
-mcp/
-
-# 一次性可交互原型（设计裁决用，裁决结论回灌 docs/designs/ 后即失效，不进主干）
+# 一次性可交互原型（设计裁决用，裁决结论回灌 docs/designs/ 后即失效，不进主线）
 原型/
 
-# 官网是独立仓库（WildSoul47/hardesk-site），本机放在本文件夹里与引擎代码并排；它有自己的 .git，不进引擎仓
-hardesk-site/
+# 测试垃圾目录（残留即清）
+.hardesk-test-tmp*/
+.drydock-test-tmp*/
