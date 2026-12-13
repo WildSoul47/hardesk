@@ -14,6 +14,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ThinkingSelect } from '@/components/thinking-select'
+import { thinkingChoices } from '@/lib/thinking'
 import { ApiError } from '@/lib/api'
 import {
   AR_CONFIG_ROLES, arConfigQuery, checkArPillar, deleteArProvider, enableArConfig, probeArProvider, saveArDraft, saveArProvider,
@@ -121,7 +123,11 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
   /** 与保存同一口径：职责说明等于内置文案=不存 */
   const normalized: ArPillarSet = Object.fromEntries(AR_CONFIG_ROLES.map((role) => {
     const own = form[role].responsibility?.trim()
-    return [role, { harness: 'pi', modelRef: form[role].modelRef, ...(own && own !== defaults[role] ? { responsibility: own } : {}) }]
+    return [role, {
+      harness: 'pi', modelRef: form[role].modelRef,
+      ...(own && own !== defaults[role] ? { responsibility: own } : {}),
+      ...(form[role].thinking ? { thinking: form[role].thinking } : {}),
+    }]
   })) as ArPillarSet
   const listKey = (set: ArPillarSet) => JSON.stringify(AR_CONFIG_ROLES.map((r) => set[r]))
   // 有未保存的改动时，之前的验证就对不上这份草稿：一律显示「未验证」
@@ -196,16 +202,26 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
                 <h3 className="text-sm font-semibold">{t(`page.flow.ar.roles.${role}`)}</h3>
                 <CheckBadge view={view} />
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 <Field id={`ar-runner-${role}`} label={t('page.flow.arConfig.runner')}>
                   <Input id={`ar-runner-${role}`} value="Pi" readOnly className="bg-muted/40" />
                   <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.arConfig.runnerPi')}</p>
                 </Field>
                 <Field id={`ar-model-${role}`} label={t('page.flow.arConfig.model')}>
-                  <Select items={items} value={current || null} disabled={busy} onValueChange={(v) => patch(role, { modelRef: String(v ?? '') })}>
+                  <Select items={items} value={current || null} disabled={busy} onValueChange={(v) => patch(role, { modelRef: String(v ?? ''), thinking: undefined })}>
                     <SelectTrigger id={`ar-model-${role}`} className="w-full"><SelectValue placeholder={t('page.flow.arConfig.modelUnset')} /></SelectTrigger>
                     <SelectContent>{items.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
                   </Select>
+                </Field>
+                {/* 实例级供应商不声明档位：这里放开 Pi 的全部档位，由人选 */}
+                <Field id={`ar-thinking-${role}`} label={t('page.flow.arConfig.thinking')}>
+                  <ThinkingSelect
+                    id={`ar-thinking-${role}`}
+                    value={form[role].thinking ?? ''}
+                    choices={thinkingChoices({}, form[role].modelRef, form[role].thinking)}
+                    disabled={busy}
+                    onValueChange={(v) => patch(role, { thinking: v || undefined })}
+                  />
                 </Field>
               </div>
               <div>

@@ -139,6 +139,64 @@ describe('Pi planningOnly', () => {
   });
 });
 
+describe('思考档位（2026-12-13）', () => {
+  const assistant = (text: string) => JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage: { input: 5, output: 2 } } });
+  function declared(thinking?: Record<string, string[]>) {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-runner-thinking-'));
+    dirs.push(repoRoot);
+    vi.stubEnv('TEST_RELAY_KEY', 'fixture-key');
+    const provider = { baseURL: 'http://127.0.0.1:9001', apiKeyEnv: 'TEST_RELAY_KEY', models: ['relay-model'], ...(thinking ? { thinking } : {}) };
+    writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { relay: provider } } } }));
+    return repoRoot;
+  }
+  /** 假 Pi：记下参数和每轮配置，回一句证词 */
+  function capture() {
+    const seen: { args: string[]; model: Record<string, unknown> }[] = [];
+    exec.mockImplementation((_cmd, args, opts, callback) => {
+      const conf = JSON.parse(readFileSync(path.join(opts.env.PI_CODING_AGENT_DIR, 'models.json'), 'utf8')).providers;
+      seen.push({ args, model: conf[Object.keys(conf)[0]!].models[0] });
+      queueMicrotask(() => callback(null, assistant('ok'), ''));
+      return { pid: 123, exitCode: 0, stdin: { end: vi.fn(), on: vi.fn() } };
+    });
+    return seen;
+  }
+
+  it('选了档位：传 --thinking，每轮配置声明 reasoning 与 1:1 映射表（max 不被压成 high）', async () => {
+    const repoRoot = declared({ 'relay-model': ['low', 'high', 'max'] });
+    const seen = capture();
+    await expect(runHarness({ cwd: repoRoot, repoRoot, profile: { ...profile, thinking: 'max' }, planningOnly: true }, 'x')).resolves.toMatchObject({ text: 'ok' });
+    expect(seen[0]!.args).toEqual(expect.arrayContaining(['--thinking', 'max']));
+    expect(seen[0]!.model).toEqual({ id: 'relay-model', reasoning: true, thinkingLevelMap: { low: 'low', high: 'high', max: 'max' } });
+  });
+
+  it('没选档位：行为与以前完全一致——不传 --thinking，模型配置只有 id', async () => {
+    const repoRoot = declared({ 'relay-model': ['low'] });
+    const seen = capture();
+    await runHarness({ cwd: repoRoot, repoRoot, profile, planningOnly: true }, 'x');
+    expect(seen[0]!.args).not.toContain('--thinking');
+    expect(seen[0]!.model).toEqual({ id: 'relay-model' });
+  });
+
+  it('模型声明了档位而所选不在其中，或名字根本不是档位：报人话，不起进程', async () => {
+    const repoRoot = declared({ 'relay-model': ['low', 'max'] });
+    await expect(runHarness({ cwd: repoRoot, repoRoot, profile: { ...profile, thinking: 'medium' }, planningOnly: true }, 'x')).rejects.toThrow(/只认 low、max/);
+    await expect(runHarness({ cwd: repoRoot, repoRoot, profile: { ...profile, thinking: 'ultra' }, planningOnly: true }, 'x')).rejects.toThrow(/无效/);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('模型没声明档位：任何 Pi 档位都放行，映射表给全档位；实例级供应商（三支柱）不按项目声明拦', async () => {
+    const bare = declared();
+    const seen = capture();
+    await runHarness({ cwd: bare, repoRoot: bare, profile: { ...profile, thinking: 'medium' }, planningOnly: true }, 'x');
+    expect(seen[0]!.model).toEqual({ id: 'relay-model', reasoning: true, thinkingLevelMap: expect.objectContaining({ medium: 'medium', max: 'max' }) });
+    const strict = declared({ 'relay-model': ['low'] });
+    exec.mockClear();
+    await expect(runHarness({ cwd: strict, repoRoot: strict, planningOnly: true, provider: { name: 'inst', baseURL: 'http://127.0.0.1:9001', models: ['relay-model'], apiKeyEnv: 'TEST_RELAY_KEY' },
+      profile: { ...profile, thinking: 'medium' } }, 'x')).resolves.toMatchObject({ text: 'ok' });
+    expect(exec).toHaveBeenCalledOnce();
+  });
+});
+
 describe('Pi 使用项目设置', () => {
   it('裸评审在临时目录运行，仍使用目标项目的供应商和凭据', async () => {
     const repoRoot = project();

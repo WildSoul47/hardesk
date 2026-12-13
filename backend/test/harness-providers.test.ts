@@ -326,6 +326,57 @@ describe('POST /api/harness/providers：落库', () => {
   });
 });
 
+describe('思考档位声明（2026-12-13）', () => {
+  const body = { name: 'relay', baseURL: DEAD, apiKey: KEY };
+
+  it('落库时带上 thinking 段；回包与 GET /harness/list 都看得到', async () => {
+    const { repo, dbPath } = tmpRepo({});
+    const { base } = await boot(repo, dbPath);
+    const r = await post(base, '/harness/providers', { ...body, models: ['relay-model', 'relay-lite'], thinking: { 'relay-model': ['low', 'high', 'max'] } });
+    expect(r.status).toBe(200);
+    expect(r.json.provider.thinking).toEqual({ 'relay-model': ['low', 'high', 'max'] });
+    expect(JSON.parse(readFileSync(confPath(repo), 'utf8')).harnesses.pi.providers.relay.thinking).toEqual({ 'relay-model': ['low', 'high', 'max'] });
+    const list = await getJson(base, '/harness/list');
+    const pi = list.harnesses.find((h: { name: string }) => h.name === 'pi');
+    expect(pi.providers.find((p: { name: string }) => p.name === 'relay').thinking).toEqual({ 'relay-model': ['low', 'high', 'max'] });
+    // 默认智谱供应商的声明也随清单出来（卡片「思考强度」下拉靠它）
+    expect(pi.providers.find((p: { name: string }) => p.name === 'zhipu').thinking).toEqual({ 'glm-5.4': ['low', 'high', 'max'], 'glm-5.3-flash': ['low', 'high', 'max'] });
+  });
+
+  it('thinking 段不合法（键不在模型表／空档位／不是档位名）→ 400 人话，零落盘', async () => {
+    const { repo, dbPath } = tmpRepo({});
+    const { base } = await boot(repo, dbPath);
+    const before = readFileSync(confPath(repo), 'utf8');
+    for (const thinking of [{ ghost: ['low'] }, { 'relay-model': [] }, { 'relay-model': ['ultra'] }]) {
+      const r = await post(base, '/harness/providers', { ...body, models: ['relay-model'], thinking });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toMatch(/ghost|至少声明一个档位|不是思考档位/);
+      expect(readFileSync(confPath(repo), 'utf8')).toBe(before);
+    }
+  });
+
+  it('重存没带 thinking：沿用还在模型表里的旧声明；已移出模型表的声明不跟着写', async () => {
+    const { repo, dbPath } = tmpRepo({});
+    const { base } = await boot(repo, dbPath);
+    const first = await post(base, '/harness/providers', { ...body, models: ['relay-model', 'relay-lite'], thinking: { 'relay-model': ['low'], 'relay-lite': ['low'] } });
+    expect(first.status).toBe(200);
+    const again = await post(base, '/harness/providers', { name: 'relay', baseURL: DEAD, models: ['relay-model'] }); // 省略 apiKey=保持已存
+    expect(again.status).toBe(200);
+    expect(again.json.provider.thinking).toEqual({ 'relay-model': ['low'] });
+    expect(JSON.parse(readFileSync(confPath(repo), 'utf8')).harnesses.pi.providers.relay.thinking).toEqual({ 'relay-model': ['low'] });
+  });
+
+  it('已有卡片的档位不在模型声明里：连带任何写配置的动作都被入口校验拦下（400 回滚）', async () => {
+    const raw = JSON.stringify({ agents: [{ slug: 'writer', name: '写手', role: 'implementer', modelRef: 'glm-5.4', props: { thinking: 'medium' } }] }, null, 2);
+    const { repo, dbPath } = tmpRepo(raw);
+    const { base } = await boot(repo, dbPath);
+    const r = await post(base, '/harness/providers', { ...body, models: ['relay-model'] });
+    expect(r.status).toBe(400);
+    expect(r.json.error).toContain('agents.writer.props.thinking');
+    expect(readFileSync(confPath(repo), 'utf8')).toBe(raw);
+  });
+});
+
 describe('键引用：distinct + stable（不覆盖任何已有 vault/env 键）', () => {
   it('纯函数：同项目同 provider 恒等；不同项目/不同 provider（含 slug 撞车）必不同；永不命中默认共用键', () => {
     expect(providerKeyRef('proj_a', 'relay')).toMatch(/^HARDESK_PI_KEY_RELAY_[0-9A-F]{8}$/);

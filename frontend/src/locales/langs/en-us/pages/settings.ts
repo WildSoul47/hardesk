@@ -189,6 +189,8 @@ const settings: typeof zhSettings = {
     addModel: 'Add',
     foundToggle: 'Discovered on endpoint ({n}) — click to add',
     modelsHelp: 'Model IDs available from this provider — agent cards pick their modelRef from here.',
+    thinkingLabel: 'Thinking effort',
+    thinkingHelp: 'Tick the levels each model supports; agents then pick one of them. No tick = no level is sent for that model. The first level is its default.',
     advancedSummary: 'Advanced connection settings',
     envVarLabel: 'Key environment variable',
     vaultHead: ' — the real key lives in ',

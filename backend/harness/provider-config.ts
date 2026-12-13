@@ -13,6 +13,7 @@ import { defaultAgentCards, insertEvent, listAgents, type AgentCardDecl, type Ag
 import { writeHardeskConfig, type WriteConfigResult } from '../config-write.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from '../credentials.js';
 import { readProjectHarnessConfig, type ProviderConfig } from './registry.js';
+import { parseProviderThinking, type ModelThinking } from '../thinking.js';
 
 /** 入参/状态拒绝（status 随回包走；message 人话且永不含 key） */
 export class ProviderInputError extends Error {
@@ -30,6 +31,8 @@ export interface SavedProvider {
   keySource: ProviderKeySource;
   keyMasked: string | null;
   models: string[];
+  /** 各模型声明的思考档位（没声明任何档位的供应商不带这个字段） */
+  thinking?: ModelThinking;
 }
 
 export interface SavePiProviderResult {
@@ -200,6 +203,12 @@ export async function savePiProvider(opts: {
   const fileProviders = plain(pi.providers) ?? {};
   const existing = plain(fileProviders[input.name]);
 
+  // 思考档位段（2026-12-13）：body 带了就照 body；没带就沿用这家已存的声明里还在模型表内的部分
+  const kept = Object.fromEntries(Object.entries(plain(existing?.thinking) ?? {}).filter(([m]) => models.models.includes(m)));
+  const thinking = parseProviderThinking(
+    body.thinking === undefined || body.thinking === null ? (Object.keys(kept).length ? kept : undefined) : body.thinking, models.models);
+  if (!thinking.ok) throw new ProviderInputError(400, thinking.error);
+
   // ③ 键引用：生成 + 占用守卫——引用下已有 vault/env 值，却不是本 provider 当前引用的 =别人的 key，拒覆盖
   const apiKeyEnv = providerKeyRef(opts.project, input.name);
   const mine = existing?.apiKeyEnv === apiKeyEnv;
@@ -231,7 +240,8 @@ export async function savePiProvider(opts: {
 
   // ⑥ 写配置：只动 harnesses.pi.providers[name]，其余 provider/配置键原样
   const { apiKey: _stripped, ...rest } = (existing ?? {}) as Record<string, unknown>; // 条目永不带明文 key（手滑写进配置的一并清掉）
-  const providers = { ...fileProviders, [input.name]: { ...rest, baseURL: input.baseURL, models: models.models, apiKeyEnv } };
+  const thinkingOut = Object.keys(thinking.thinking).length ? thinking.thinking : undefined;
+  const providers = { ...fileProviders, [input.name]: { ...rest, baseURL: input.baseURL, models: models.models, apiKeyEnv, thinking: thinkingOut } };
   let next: Record<string, unknown> = { ...conf, harnesses: { ...harnesses, pi: { ...pi, providers } } };
   // 军团声明补种：无 agents 声明的仓（首跑）顺手把库里的现卡声明写进文件——军团卡编辑产道才有的放矢
   const seeded = await seedAgentDecls(conf, db);
@@ -272,7 +282,7 @@ export async function savePiProvider(opts: {
   const src = keySource(apiKeyEnv);
   return {
     resolved: written.resolved,
-    provider: { name: input.name, baseURL: input.baseURL, apiKeyEnv, keyConfigured: src !== 'none', keySource: src, keyMasked: key ? maskKey(key) : null, models: models.models },
+    provider: { name: input.name, baseURL: input.baseURL, apiKeyEnv, keyConfigured: src !== 'none', keySource: src, keyMasked: key ? maskKey(key) : null, models: models.models, ...(thinkingOut ? { thinking: thinkingOut } : {}) },
     created: !existing, keyChanged: apiKey !== null,
     warnings: written.warnings, restartRequired: written.restartRequired,
   };

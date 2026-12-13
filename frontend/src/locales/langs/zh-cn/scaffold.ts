@@ -42,6 +42,9 @@ const local = {
     reset: '重置',
     search: '搜索',
     switch: '切换',
+    thinking: {
+      inherit: '跟随缺省'
+    },
     tip: '提示',
     trigger: '触发',
     update: '更新',

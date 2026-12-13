@@ -7,7 +7,7 @@ const legion = {
   noDesc: '（无描述）',
   editTitle: '编辑 Agent：{slug}',
   tabs: { basic: '基础', prompt: 'Prompt', skills: '技能', mcp: 'MCP', advanced: '高级' },
-  form: { name: '名称', role: '角色', model: '模型', harness: 'Harness', mode: '行为模式', desc: '描述' },
+  form: { name: '名称', role: '角色', model: '模型', harness: 'Harness', mode: '行为模式', thinking: '思考强度', desc: '描述' },
   promptLabel: 'System Prompt（卡的人设与行为指令）',
   promptPlaceholder: '这张卡怎么做人、怎么干活……',
   skillsHint: '绑定技能——pinned=全文注入（必带），auto=按需取用（池），disabled=保留绑定但不注入',

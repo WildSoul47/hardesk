@@ -685,6 +685,7 @@ function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore
             keySource: src,
             keyMasked: key ? maskKey(key) : null,
             models: pc.models,
+            ...(pc.thinking ? { thinking: pc.thinking } : {}),
           };
         }),
       })),
@@ -734,7 +735,7 @@ function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore
     } catch (err) {
       return badRequest(c, String((err as Error)?.message ?? err));
     }
-    const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}) };
+    const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) };
     const ask = ctx.overrides?.ask ?? ((q: Parameters<HarnessAdapter['askCard']>[0]) => ctx.roles.askCard(q));
     const t0 = Date.now();
     const r = await ask({ question, context: await askContextFor(ctx.db, slug, ctx.policy?.workflow), profile });

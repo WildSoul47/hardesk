@@ -11,6 +11,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/componen
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { j } from '@/lib/api'
+import { modelThinkingOf } from '@/lib/thinking'
 import { AgentGridCard } from '@/components/legion/agent-grid-card'
 import { AgentEditDialog } from '@/components/legion/agent-edit-dialog'
 import { HrProposals } from '@/components/legion/hr-proposals'
@@ -63,6 +64,8 @@ function LegionPage() {
     const list = harnessRes.data?.harnesses?.map(h => ({ label: h.displayName, value: h.name })) ?? []
     return list.length ? list : [{ label: 'Pi Coding Agent', value: 'pi' }, { label: 'DeepSeek Harness', value: 'deepseek-harness' }]
   }, [harnessRes.data])
+  // 各模型声明的思考档位（卡片「思考强度」下拉的选项来源）
+  const modelThinking = useMemo(() => modelThinkingOf(harnessRes.data?.harnesses), [harnessRes.data])
 
   // ===== 编辑弹窗 =====
   const [editing, setEditing] = useState<AgentCard | null>(null)
@@ -169,6 +172,7 @@ function LegionPage() {
         modelOptions={modelOptions}
         skillOptions={skillOptions}
         harnessOptions={harnessOptions}
+        modelThinking={modelThinking}
         saving={saveMutation.isPending}
         onSave={payload => saveMutation.mutate(payload)}
       />

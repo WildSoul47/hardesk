@@ -15,6 +15,7 @@ export interface HarnessProfileSpec {
   modelRef: string;
   systemPrompt?: string; // Agent 卡 props.systemPrompt（军团化 M1）：卡主人设，前置注入
   harness?: string; // M11：卡级执行器覆盖（'pi'|'zcode'；缺省=全局 hardesk.json harness）
+  thinking?: string; // 思考档位（2026-12-13）：这个 Agent 自己选的，如 'low'；没选＝执行器的缺省
   params?: Record<string, unknown>; // Slice 6a：模型参数（pi 轨透传 GLM API；zcode 轨不支持——zcode 有自己的模型管理）
 }
 

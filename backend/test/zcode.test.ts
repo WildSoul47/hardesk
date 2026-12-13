@@ -50,7 +50,8 @@ describe('parseZcodeStream（真机样本形状）', () => {
 
 describe('mapZcodeModelName（卡裸名 → zcode 官方 id）', () => {
   it('已知映射表命中（大小写不敏感）', () => {
-    expect(mapZcodeModelName('glm-5.3')).toBe('GLM-5.3');
+    expect(mapZcodeModelName('glm-5.4')).toBe('GLM-5.4');
+    expect(mapZcodeModelName('glm-5.3')).toBe('glm-5.3'); // 5.3 不再使用：映射已撤，原样透传
     expect(mapZcodeModelName('GLM-5.3-Flash')).toBe('GLM-5.3-Flash');
     expect(mapZcodeModelName('glm-5.3-flash')).toBe('GLM-5.3-Flash');
     expect(mapZcodeModelName('glm-4.7')).toBe('GLM-4.7');

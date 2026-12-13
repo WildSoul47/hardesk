@@ -8,7 +8,8 @@ import { TickPolicy, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from '
 import { DEFAULT_SENSITIVE_PATHS, type MergePolicy } from './risk.js';
 import { parseRelations, type LegionMeta } from './relations.js';
 import { activeSkillBindings, validateBindings } from './skills.js';
-import { HARNESS_SPECS } from './harness/registry.js';
+import { HARNESS_SPECS, readProjectHarnessConfig } from './harness/registry.js';
+import { checkAgentThinking, parseProviderThinking } from './thinking.js';
 
 /** hardesk.json 的 commands 段：手搭流程的脚本节点可选的登记命令（名称全项目唯一）。缺段=空表 */
 export function parseCommands(raw: unknown): ProjectCommand[] {
@@ -132,6 +133,7 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
   {
     const modes: AgentMode[] = ['auto', 'plan', 'ask', 'implement'];
     const harnessKeys = Object.keys(HARNESS_SPECS);
+    const piProviders = readProjectHarnessConfig(repoRoot, 'pi').providers;
     for (const c of agentDecls) {
       if (c.mode !== undefined && !modes.includes(c.mode)) {
         throw new Error(`agents.${c.slug}.mode 只认 auto/plan/ask/implement（收到 ${JSON.stringify(c.mode)}）`);
@@ -142,6 +144,14 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
       if (typeof c.modelRef !== 'string' || !c.modelRef.trim()) {
         throw new Error(`agents.${c.slug}.modelRef 须为非空字符串（收到 ${JSON.stringify(c.modelRef)}）`);
       }
+      // 思考档位（2026-12-13）：须是执行器认的档位；模型声明了档位时还必须在其中
+      const badThinking = checkAgentThinking(c.props?.thinking, piProviders, c.modelRef, `agents.${c.slug}.props.thinking`);
+      if (badThinking) throw new Error(badThinking);
+    }
+    // 供应商的 thinking 段：键必须是自己的模型，档位非空不重复（PUT /api/config 全量写也过这道闸）
+    for (const [name, pc] of Object.entries(piProviders)) {
+      const parsed = parseProviderThinking(pc.thinking, pc.models);
+      if (!parsed.ok) throw new Error(`harnesses.pi.providers.${name}.${parsed.error}`);
     }
     const problems = validateBindings(repoRoot, agentDecls.map(c => ({ slug: c.slug, bindings: c.skills })));
     if (problems.length > 0) throw new Error(problems.join('；'));

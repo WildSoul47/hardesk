@@ -9,7 +9,7 @@ const legion: typeof zhLegion = {
   noDesc: '(no description)',
   editTitle: 'Edit Agent: {slug}',
   tabs: { basic: 'Basics', prompt: 'Prompt', skills: 'Skills', mcp: 'MCP', advanced: 'Advanced' },
-  form: { name: 'Name', role: 'Role', model: 'Model', harness: 'Harness', mode: 'Behavior mode', desc: 'Description' },
+  form: { name: 'Name', role: 'Role', model: 'Model', harness: 'Harness', mode: 'Behavior mode', thinking: 'Thinking effort', desc: 'Description' },
   promptLabel: 'System Prompt (the card persona and behavior instructions)',
   promptPlaceholder: 'How this card behaves and gets work done…',
   skillsHint: 'Bind skills — pinned = full-text injected (always carried), auto = on demand (pool), disabled = binding kept but never injected',

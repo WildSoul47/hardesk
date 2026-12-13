@@ -138,7 +138,7 @@ export function makePiRun(): RoleRun {
       writeFileSync(attachFile, prompt, 'utf8');
       finalPrompt = '完整任务说明在附件 prompt.md 里，严格按附件内容执行并输出。';
     }
-    const model = opts.profile.modelRef || process.env.PI_GLM_MODEL || 'glm-5.3';
+    const model = opts.profile.modelRef || process.env.PI_GLM_MODEL || 'glm-5.4';
     const args = [
       PI_ENTRY,
       '-p', finalPrompt,
@@ -173,7 +173,7 @@ export function makePiRun(): RoleRun {
 
 /** 工位 profile 的 modelRef 兜底链（engine fallback 卡沿用） */
 export function piFallbackModelRef(): string {
-  return process.env.PI_GLM_MODEL ?? 'glm-5.3';
+  return process.env.PI_GLM_MODEL ?? 'glm-5.4';
 }
 
 export type { HarnessProfileSpec } from './prompts.js';

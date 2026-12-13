@@ -365,7 +365,7 @@ export function buildAppRouter(deps: TrpcDeps) {
         } catch (err) {
           bad(String((err as Error)?.message ?? err));
         }
-        const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}) };
+        const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) };
         const ask = proj.overrides?.ask ?? ((q: Parameters<HarnessAdapter['askCard']>[0]) => proj.roles.askCard(q));
         const t0 = Date.now();
         const r = await ask({ question, context: await askContextFor(proj.db, slug, proj.policy?.workflow), profile });

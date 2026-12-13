@@ -180,7 +180,7 @@ async function planned(repoRoot: string, role: Role, pillar: ResolvedPillar, tex
   const cwd = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-'));
   try {
     return (await runHarness({ cwd, repoRoot, timeoutMs, planningOnly: true, provider: pillar.provider,
-      profile: { name: `AR ${role}`, role, domain: 'general', modelRef: pillar.modelRef, harness: 'pi' } }, text)).text;
+      profile: { name: `AR ${role}`, role, domain: 'general', modelRef: pillar.modelRef, harness: 'pi', ...(pillar.thinking ? { thinking: pillar.thinking } : {}) } }, text)).text;
   } finally {
     try { rmSync(cwd, { recursive: true, force: true }); } catch { /* 临时目录不含项目文件 */ }
   }

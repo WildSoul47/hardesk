@@ -6,20 +6,22 @@ import { listWorkflowFiles } from './engine.js';
 import { loadSkills } from './skills.js';
 
 // —— 角色模板：预设 10+ 常见职能的标准配置（HR 用来填卡，人也可直接抄）———
+/** 模板卡一律低思考：GLM 两个模型的第一个声明档 */
+const LOW = { thinking: 'low' };
 
 export const ROLE_TEMPLATES: Record<string, Partial<AgentCardDecl> & { slug: string; name: string; role: string; modelRef: string }> = {
-  scout: { slug: 'scout', name: '侦察者', role: 'scout', modelRef: 'glm-5.3-flash', description: '轻档侦察：实地看仓产简报喂规划者' },
-  planner: { slug: 'planner', name: '规划者', role: 'planner', modelRef: 'glm-5.3-flash', description: '轻档规划：拆验收标准出实施路线' },
-  implementer: { slug: 'implementer', name: '实现者', role: 'implementer', modelRef: 'glm-5.3', description: '旗舰施工：坞位内 TDD 编码', skills: ['tdd-red-green'] },
-  reviewer: { slug: 'reviewer', name: '评审者', role: 'reviewer', modelRef: 'glm-5.3-flash', description: '轻档评审：独立上下文核验收标准' },
-  designer: { slug: 'designer', name: '设计师', role: 'designer', modelRef: 'glm-5.3-flash', description: '多模态设计：前端 diff 的 UI/UX 评审' },
-  copywriter: { slug: 'copywriter', name: '撰稿者', role: 'implementer', modelRef: 'glm-5.3', description: '内容施工：文案/文档/改稿', skills: ['copywriting'] },
-  editor: { slug: 'editor', name: '编审', role: 'reviewer', modelRef: 'glm-5.3-flash', description: '内容编审：文案质量与品牌一致性' },
-  'data-analyst': { slug: 'data-analyst', name: '数据分析师', role: 'analyst', modelRef: 'glm-5.3', description: '数据分析：SQL 查询+可视化+洞察' },
-  'seo-auditor': { slug: 'seo-auditor', name: 'SEO 审计', role: 'auditor', modelRef: 'glm-5.3', description: 'SEO/Geo 审计：关键词+结构+外链' },
-  tester: { slug: 'tester', name: '测试工程师', role: 'tester', modelRef: 'glm-5.3', description: '测试设计与自动化：补测试+回归' },
-  devops: { slug: 'devops', name: '运维工程师', role: 'devops', modelRef: 'glm-5.3', description: '部署/监控/故障排查' },
-  researcher: { slug: 'researcher', name: '调研员', role: 'researcher', modelRef: 'glm-5.3-flash', description: '外部信息搜集与摘要' },
+  scout: { slug: 'scout', name: '侦察者', role: 'scout', modelRef: 'glm-5.3-flash', props: LOW, description: '轻档侦察：实地看仓产简报喂规划者' },
+  planner: { slug: 'planner', name: '规划者', role: 'planner', modelRef: 'glm-5.3-flash', props: LOW, description: '轻档规划：拆验收标准出实施路线' },
+  implementer: { slug: 'implementer', name: '实现者', role: 'implementer', modelRef: 'glm-5.4', props: LOW, description: '旗舰施工：坞位内 TDD 编码', skills: ['tdd-red-green'] },
+  reviewer: { slug: 'reviewer', name: '评审者', role: 'reviewer', modelRef: 'glm-5.3-flash', props: LOW, description: '轻档评审：独立上下文核验收标准' },
+  designer: { slug: 'designer', name: '设计师', role: 'designer', modelRef: 'glm-5.3-flash', props: LOW, description: '多模态设计：前端 diff 的 UI/UX 评审' },
+  copywriter: { slug: 'copywriter', name: '撰稿者', role: 'implementer', modelRef: 'glm-5.4', props: LOW, description: '内容施工：文案/文档/改稿', skills: ['copywriting'] },
+  editor: { slug: 'editor', name: '编审', role: 'reviewer', modelRef: 'glm-5.3-flash', props: LOW, description: '内容编审：文案质量与品牌一致性' },
+  'data-analyst': { slug: 'data-analyst', name: '数据分析师', role: 'analyst', modelRef: 'glm-5.4', props: LOW, description: '数据分析：SQL 查询+可视化+洞察' },
+  'seo-auditor': { slug: 'seo-auditor', name: 'SEO 审计', role: 'auditor', modelRef: 'glm-5.4', props: LOW, description: 'SEO/Geo 审计：关键词+结构+外链' },
+  tester: { slug: 'tester', name: '测试工程师', role: 'tester', modelRef: 'glm-5.4', props: LOW, description: '测试设计与自动化：补测试+回归' },
+  devops: { slug: 'devops', name: '运维工程师', role: 'devops', modelRef: 'glm-5.4', props: LOW, description: '部署/监控/故障排查' },
+  researcher: { slug: 'researcher', name: '调研员', role: 'researcher', modelRef: 'glm-5.3-flash', props: LOW, description: '外部信息搜集与摘要' },
 };
 
 // —— 分析引擎：打包全量数据供 HR prompt 用 ———

@@ -187,6 +187,8 @@ const settings = {
     addModel: '添加',
     foundToggle: '端点发现（{n} 个）——点选加入',
     modelsHelp: '此供应商可用的模型 ID——Agent 卡的 modelRef 从这里选。',
+    thinkingLabel: '思考强度',
+    thinkingHelp: '勾选每个模型支持的档位，Agent 再从中选一个。一个都不勾＝这个模型不传档位；排在最前的档位是它的缺省。',
     advancedSummary: '高级连接设置',
     envVarLabel: '密钥环境变量',
     vaultHead: '——真钥存 ',

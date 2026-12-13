@@ -18,11 +18,12 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnManaged } from './spawn.js';
 import type { RoleRun } from './roles.js';
+import { isThinkingLevel } from '../thinking.js';
 
 /** 模型名映射：卡里的裸 modelRef（pi 命名习惯，小写）→ zcode 官方模型 id（驼峰）。
  *  未知模型原样透传（zcode 侧认不出会报错，人话可见）。 */
 const ZCODE_MODEL_MAP: Record<string, string> = {
-  'glm-5.3': 'GLM-5.3',
+  'glm-5.4': 'GLM-5.4',
   'glm-5.3-flash': 'GLM-5.3-Flash',
   'glm-5.1': 'GLM-5.1',
   'glm-5': 'GLM-5',
@@ -122,7 +123,7 @@ export function resolveZcodeEnv(): ZcodeEnv {
 /** 模型路由（--model 不存在的替代路）：复制 personal config 改 defaultModelSelection.modelId。
  *  副本按模型缓存于 tmpdir/hardesk-zcode-config/（幂等重写；源 config 变更靠重写覆盖）。
  *  失败（源缺失/无 defaultModelSelection/不可写）= undefined → 回退默认模型（doctor 提示）。 */
-export function buildZcodeModelConfig(modelRef: string): string | undefined {
+export function buildZcodeModelConfig(modelRef: string, thinking?: string): string | undefined {
   const src = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE ?? resolveZcodePersonalProviderConfig();
   if (!src) return undefined;
   try {
@@ -134,12 +135,15 @@ export function buildZcodeModelConfig(modelRef: string): string | undefined {
     const modelId = mapZcodeModelName(modelRef);
     const dir = path.join(tmpdir(), 'hardesk-zcode-config');
     mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `model-${modelId.replace(/[^A-Za-z0-9.-]/g, '_')}.json`);
+    // 选了思考档位（2026-12-13）就写进 options.reasoningLevel；副本按「模型＋档位」缓存，不同档位互不覆盖
+    const level = thinking && isThinkingLevel(thinking) ? thinking : undefined;
+    const file = path.join(dir, `model-${modelId.replace(/[^A-Za-z0-9.-]/g, '_')}${level ? `-${level}` : ''}.json`);
+    const options = sel.options && typeof sel.options === 'object' && !Array.isArray(sel.options) ? { ...(sel.options as Record<string, unknown>) } : {};
     const next = {
       ...raw,
       config: {
         ...raw.config,
-        defaultModelSelection: { ...sel, modelId },
+        defaultModelSelection: { ...sel, modelId, ...(level ? { options: { ...options, reasoningLevel: level } } : {}) },
       },
     };
     writeFileSync(file, JSON.stringify(next), 'utf8');
@@ -193,7 +197,7 @@ export function makeZcodeRun(): RoleRun {
       writeFileSync(file, prompt, 'utf8');
       finalPrompt = `完整任务说明在文件 ${file} 中，请先用 Read 工具读取该文件，然后严格按其内容执行并输出。`;
     }
-    const modelConfig = opts.profile.modelRef ? buildZcodeModelConfig(opts.profile.modelRef) : undefined;
+    const modelConfig = opts.profile.modelRef ? buildZcodeModelConfig(opts.profile.modelRef, opts.profile.thinking) : undefined;
     const env: NodeJS.ProcessEnv = { ...baseEnv.env };
     if (modelConfig) env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = modelConfig;
     const args = [

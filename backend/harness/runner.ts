@@ -11,6 +11,7 @@ import type { McpRun } from '../mcp.js';
 import { isProtectedChildEnv, projectChildEnv } from '../child-env.js';
 import { startPiMcpBridge } from './pi-mcp-bridge.js';
 import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, resolveHarnessConfig, readProjectHarnessConfig, normalizeOpenAIBaseURL } from './registry.js';
+import { isThinkingLevel, thinkingLevelMap, type ThinkingLevel } from '../thinking.js';
 
 /** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile */
 function spawnVector(harnessName: 'pi' | 'deepseek-harness', args: string[]): { cmd: string; args: string[] } {
@@ -117,6 +118,20 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   const [provider, pc] = matches[0];
   const key = resolveProviderKey(pc.apiKeyEnv);
   if (!key) throw new Error(opts.planningOnly ? 'Pi 规划供应商未设置 API Key，请到模型设置配置' : `Pi 供应商「${provider}」未设置 API Key，请到模型设置配置`);
+  // 思考档位（2026-12-13）：Agent 自己选的；模型声明了档位就必须在其中。实例级供应商（三支柱）不带声明，只认 Pi 的档位名。
+  const thinking = opts.profile.thinking;
+  if (thinking !== undefined && !isThinkingLevel(thinking)) throw new Error(`思考档位「${String(thinking)}」无效`);
+  const declared = opts.provider ? null : (pc.thinking?.[model] ?? null);
+  if (thinking !== undefined && declared && !(declared as readonly string[]).includes(thinking)) {
+    throw new Error(`模型「${model}」的思考档位只认 ${declared.join('、')}，收到「${thinking}」`);
+  }
+  const piModel: Record<string, unknown> = { id: model };
+  if (thinking !== undefined) {
+    // 选了档位才告诉 Pi 这个模型会思考：Pi 才会把档位翻成供应商的参数（OpenAI 兼容接口即 reasoning_effort）。
+    // 不配映射时 Pi 最高只发到 high、max 会被压掉，所以按声明（没声明就全档位）给它一张 1:1 的映射表。
+    piModel.reasoning = true;
+    piModel.thinkingLevelMap = thinkingLevelMap((declared ?? null) as ThinkingLevel[] | null);
+  }
 
   // 大 prompt 落附件（2026-11-16 血训三案·双实现分叉补齐）：Windows CreateProcess
   // 命令行硬上限 32,767 字符——评审 prompt 带全量 diff（实测 38KB/90KB）直接砸 spawn
@@ -135,6 +150,7 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // JSON 输出（解析 usage）
   args.push('--mode', 'json');
   args.push('--provider', provider, '--model', model);
+  if (thinking !== undefined) args.push('--thinking', thinking);
   // 附加文件（含超限 prompt 落的附件）
   if (attachFile) args.push(`@${attachFile}`);
   if (opts.attachFiles) {
@@ -169,7 +185,7 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
       baseUrl: anthropic ? pc.baseURL : normalizeOpenAIBaseURL(pc.baseURL),
       api: anthropic ? 'anthropic-messages' : 'openai-completions',
       apiKey: `$${opts.planningOnly ? PLANNING_KEY_ENV : pc.apiKeyEnv}`,
-      models: [{ id: model }],
+      models: [piModel],
     } } };
     writeFileSync(path.join(piDir, 'models.json'), JSON.stringify(models), 'utf8');
     const env = opts.planningOnly ? planningPiEnv(piDir, key)

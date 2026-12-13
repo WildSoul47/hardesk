@@ -9,6 +9,8 @@ export interface ArPillarConfig {
   harness: 'pi'
   modelRef: string
   responsibility?: string
+  /** 思考档位（如 'low'）：这根支柱自己选的；没有＝执行器缺省 */
+  thinking?: string
 }
 export type ArPillarSet = Record<ArConfigRole, ArPillarConfig>
 export interface ArEnabled {

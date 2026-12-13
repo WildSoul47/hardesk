@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/dialog'
 import { AgentEditorForm } from './agent-editor'
 import type { AgentCard, AgentEditPayload } from './types'
+import type { ModelThinking } from '@/lib/thinking'
 
 export interface AgentEditDialogProps {
   card: AgentCard | null
@@ -18,6 +19,7 @@ export interface AgentEditDialogProps {
   skillOptions: { label: string; value: string }[]
   /** harness 下拉选项（route 层拉 /api/harness/list 生成，含加载兑底） */
   harnessOptions: { label: string; value: string }[]
+  modelThinking?: ModelThinking
   saving: boolean
   onSave: (payload: AgentEditPayload) => void
 }
@@ -38,6 +40,7 @@ export function AgentEditDialog(p: AgentEditDialogProps) {
           modelOptions={p.modelOptions}
           skillOptions={p.skillOptions}
           harnessOptions={p.harnessOptions}
+          modelThinking={p.modelThinking}
           saving={p.saving}
           onSave={p.onSave}
           actions={

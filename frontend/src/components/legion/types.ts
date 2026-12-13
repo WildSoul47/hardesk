@@ -9,6 +9,8 @@ export interface AgentSkillRef {
 
 export interface AgentProps {
   systemPrompt?: string
+  /** 思考档位（如 'low'）：这张卡自己选的；没有＝执行器缺省 */
+  thinking?: string
   params?: Record<string, unknown>
   maxCredits?: number
   maxRetries?: number
@@ -105,6 +107,8 @@ export interface AgentEditPayload {
   mode: string
   description: string
   systemPrompt: string
+  /** ''＝没选档位（沿用执行器缺省） */
+  thinking: string
   skills: { identifier: string; mode: SkillMode }[]
   mcps: string[]
   params: string

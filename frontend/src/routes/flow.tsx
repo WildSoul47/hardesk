@@ -59,6 +59,8 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ThinkingSelect } from '@/components/thinking-select'
+import { modelThinkingOf, thinkingChoices, type ModelThinking } from '@/lib/thinking'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1054,6 +1056,8 @@ function AgentNodeSection(
     skillsLoading: boolean
     mcps: McpServer[]
     mcpsLoading: boolean
+    /** Pi 各模型声明的思考档位（节点「思考强度」下拉的选项来源） */
+    modelThinking: ModelThinking
   },
 ) {
   const { t } = useTranslation()
@@ -1061,6 +1065,7 @@ function AgentNodeSection(
   const { node, onChange } = p
   const access = agentAccessOf(node)
   const modelRef = paramText(node, 'modelRef')
+  const thinking = paramText(node, 'thinking')
   const toggle = (key: 'skills' | 'mcps' | 'receives', name: string, on: boolean) => {
     const next = new Set(paramList(node, key))
     if (on) next.add(name)
@@ -1096,7 +1101,7 @@ function AgentNodeSection(
         <div className="grid grid-cols-2 gap-2">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor="agent-node-model">{t('page.flow.modelLabel')}</Label>
-            <Select items={modelItems} value={modelRef || null} onValueChange={(v) => onChange({ modelRef: String(v ?? '') })}>
+            <Select items={modelItems} value={modelRef || null} onValueChange={(v) => onChange({ modelRef: String(v ?? ''), thinking: '' })}>
               <SelectTrigger id="agent-node-model" size="sm" className="w-full">
                 <SelectValue placeholder={t('page.flow.modelUnset')} />
               </SelectTrigger>
@@ -1129,6 +1134,17 @@ function AgentNodeSection(
         {!p.modelsLoading && !p.modelOptions.length && (
           <p className="text-xs leading-5 text-destructive">{t('page.flow.noModels')}</p>
         )}
+        {/* 思考强度：选项＝所选模型声明的档位；换模型时清掉旧选择（新模型未必有这一档） */}
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="agent-node-thinking">{t('page.flow.thinkingLabel')}</Label>
+          <ThinkingSelect
+            id="agent-node-thinking"
+            value={thinking}
+            choices={thinkingChoices(p.modelThinking, modelRef, thinking)}
+            onValueChange={(v) => onChange({ thinking: v })}
+          />
+          <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.thinkingHint')}</p>
+        </div>
         <p className="text-xs leading-5 text-muted-foreground">{t(`page.flow.accessHint.${access}`)}</p>
 
         <div className="flex flex-col gap-1.5">
@@ -1612,6 +1628,11 @@ function StationDrawer(p: StationDrawerProps) {
       ),
     [configRes.data],
   )
+  // 思考档位声明：已合并默认的清单优先，另并上项目文件里直接写的（清单还没拉回来时也有得选）
+  const modelThinking = useMemo(() => modelThinkingOf([
+    ...(harnessRes.data?.harnesses ?? []),
+    { name: 'pi', providers: Object.values((configRes.data?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[]; thinking?: ModelThinking }>) },
+  ]), [harnessRes.data, configRes.data])
   const registeredCommands = (configRes.data?.config as { commands?: RegisteredCommand[] } | undefined)?.commands
   const nodeMcpEnabled = open && agentNodeOpen && !!node && agentAccessOf(node) === 'none'
   const mcpRes = useQuery({ ...mcpRegistryQuery, enabled: nodeMcpEnabled })
@@ -1753,6 +1774,7 @@ function StationDrawer(p: StationDrawerProps) {
                   skillsLoading={skillsRes.isPending}
                   mcps={(mcpRes.data?.servers ?? []).filter((m) => m.enabled)}
                   mcpsLoading={nodeMcpEnabled && mcpRes.isPending}
+                  modelThinking={modelThinking}
                 />
               )}
               {node.type === SCRIPT_NODE && (
@@ -1923,6 +1945,7 @@ function StationDrawer(p: StationDrawerProps) {
                         modelOptions={modelOptions}
                         skillOptions={agentSkillOptions}
                         harnessOptions={harnessOptions}
+                        modelThinking={modelThinking}
                         saving={saveCard.isPending}
                         onSave={saveAgent}
                         onDirtyChange={reportAgentDirty}

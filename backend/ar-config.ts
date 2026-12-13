@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getIdentitySql } from './db/pg.js';
+import { isThinkingLevel } from './thinking.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from './credentials.js';
 import {
   API_KEY_RE, MAX_KEY_LEN, ambiguousModels, providerKeyRef, validateProviderBaseURL, validateProviderInput,
@@ -17,10 +18,12 @@ export const AR_ROLES = ['arbp', 'coe', 'services'] as const;
 export type ArRole = typeof AR_ROLES[number];
 const roleLabel: Record<ArRole, string> = { arbp: 'ARBP', coe: 'Agent CoE', services: 'SSC' };
 
-/** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案） */
+/** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案）、可选的思考档位。
+ *  实例级供应商不声明档位，所以这里只认档位的名字（Pi 的七档）；没选＝执行器缺省 */
 const pillar = z.strictObject({
   harness: z.literal('pi'), modelRef: z.string().trim().min(1).max(200),
   responsibility: z.string().trim().min(1).max(2000).optional(),
+  thinking: z.string().refine(isThinkingLevel, { message: '不是思考档位' }).optional(),
 });
 export const pillarSet = z.strictObject({ arbp: pillar, coe: pillar, services: pillar });
 export type PillarConfig = z.infer<typeof pillar>;
@@ -160,7 +163,7 @@ export function createArConfigStore(port: ArConfigPort, env: ArConfigEnv = realE
     state: load,
     async saveDraft(input, expectedRevision) {
       const parsed = pillarSet.safeParse(input);
-      if (!parsed.success) throw new ArConfigError(400, '三支柱配置无效：每根需要执行器 Pi 和模型，职责说明为 1–2000 字');
+      if (!parsed.success) throw new ArConfigError(400, '三支柱配置无效：每根需要执行器 Pi 和模型，职责说明为 1–2000 字，思考强度须是可选档位之一');
       const current = await load();
       expectRevision(current, expectedRevision);
       if (current.draft && pillarSetHash(current.draft) === pillarSetHash(parsed.data)) return current;

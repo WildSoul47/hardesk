@@ -90,6 +90,7 @@ export interface ProposalRow {
 
 export interface AgentProps {
   systemPrompt?: string;
+  thinking?: string; // 思考档位（2026-12-13）：这张卡自己选的，如 'low'；没有＝执行器缺省
   params?: Record<string, unknown>;
 }
 
@@ -411,11 +412,13 @@ export async function recordOp(
  *  调用期取 env（模块加载期取会让测试的 env 顺序耦合）。 */
 export function defaultAgentCards(): AgentCardDecl[] {
   const light = process.env.PI_GLM_LIGHT_MODEL ?? 'glm-5.3-flash';
-  const flagship = process.env.PI_GLM_MODEL ?? 'glm-5.3';
+  const flagship = process.env.PI_GLM_MODEL ?? 'glm-5.4';
+  // 思考档位缺省取模型的第一个声明档（GLM 即 low）：三卡都自己选，不等人在卡上改
+  const low = { thinking: 'low' };
   return [
-    { slug: 'planner', name: '通用规划者', role: 'planner', modelRef: light, description: '轻档规划：拆验收标准出实现路线' },
-    { slug: 'implementer', name: '通用实现者', role: 'implementer', modelRef: flagship, description: '旗舰实现：坞位内 TDD 施工' },
-    { slug: 'reviewer', name: '通用评审者', role: 'reviewer', modelRef: light, description: '轻档评审：独立上下文对 diff 逐条核验收标准' },
+    { slug: 'planner', name: '通用规划者', role: 'planner', modelRef: light, props: low, description: '轻档规划：拆验收标准出实现路线' },
+    { slug: 'implementer', name: '通用实现者', role: 'implementer', modelRef: flagship, props: low, description: '旗舰实现：坞位内 TDD 施工' },
+    { slug: 'reviewer', name: '通用评审者', role: 'reviewer', modelRef: light, props: low, description: '轻档评审：独立上下文对 diff 逐条核验收标准' },
   ];
 }
 

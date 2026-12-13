@@ -799,7 +799,7 @@ describe('合并幂等闸（任务级并发保护）', () => {
     expect(esc.severity).toBe('P2');
     const release2 = await acquireMergeLease(db, id); // finally 已放锁：可再拿
     await release2();
-  });
+  }, 60_000); // 真仓 git 合并＋重试全程，慢机器上 5 秒兜不住（实测约 6 秒），与同文件其它真跑用例同档
 
   it('T0 直调旁路（realAdapter.mergeTask）：撞闸 → MergeInProgressError（不碰 git 即拒）', async () => {
     const db = await memDb();

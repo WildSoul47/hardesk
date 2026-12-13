@@ -43,6 +43,9 @@ const local: typeof zhScaffold = {
     reset: 'Reset',
     search: 'Search',
     switch: 'Switch',
+    thinking: {
+      inherit: 'Use default'
+    },
     tip: 'Tip',
     trigger: 'Trigger',
     update: 'Update',

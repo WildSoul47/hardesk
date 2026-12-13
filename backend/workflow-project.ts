@@ -9,6 +9,7 @@ import { readProjectHarnessConfig } from './harness/registry.js';
 import { loadSkills } from './skills.js';
 import { enabledMcpIds, isMcpId } from './mcp.js';
 import { readProjectCommands } from './config.js';
+import { checkAgentThinking } from './thinking.js';
 
 /** 返回人话列表（空=放行）。每条以 nodes（名字）… 开头，画布按此定位到节点 */
 export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): Promise<string[]> {
@@ -26,6 +27,8 @@ export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): 
       const owners = ownersOf(spec.modelRef);
       if (owners.length === 0) issues.push(`${at}的模型「${spec.modelRef}」没有绑定供应商——到模型设置里给供应商加上这个模型`);
       else if (owners.length > 1) issues.push(`${at}的模型「${spec.modelRef}」配置在多个供应商（${owners.join('、')}）——留一个，执行器才知道走哪家`);
+      const badThinking = checkAgentThinking(spec.thinking, Object.fromEntries(providers), spec.modelRef, `${at}的思考强度`);
+      if (badThinking) issues.push(badThinking);
       for (const pick of spec.skills) {
         const identifier = typeof pick === 'string' ? pick : pick.identifier;
         if (!knownSkills.has(identifier)) issues.push(`${at}引用了不存在的技能「${identifier}」——到技能库里建，或在节点里去掉它`);

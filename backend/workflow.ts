@@ -159,6 +159,7 @@ export const HUMAN_NOTE_DEFAULT = '验收意见';
 type SkillPick = string | { identifier: string; mode?: 'pinned' | 'auto' | 'disabled' };
 export interface AgentNodeSpec {
   modelRef: string;
+  thinking?: string; // 思考档位（2026-12-13）：这个节点自己选的；没选＝执行器缺省
   systemPrompt: string;
   skills: SkillPick[];
   mcps: string[];
@@ -201,6 +202,7 @@ export function agentSpecOf(node: WorkflowNode): AgentNodeSpec {
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
   return {
     modelRef: text(p.modelRef) ?? '',
+    ...(text(p.thinking) ? { thinking: text(p.thinking)! } : {}),
     systemPrompt: typeof p.systemPrompt === 'string' ? p.systemPrompt : '',
     skills: list(p.skills) as SkillPick[],
     mcps: list(p.mcps).filter((x): x is string => typeof x === 'string'),

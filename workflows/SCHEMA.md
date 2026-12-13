@@ -81,6 +81,7 @@
     "instruction": "在 kernel/ 下完成驱动适配",   // 本步要做的事（必填）
     "modelRef": "gpt-6.2-sol",                    // 模型（须已在模型设置里绑定供应商）
     "harness": "pi",                              // 可省；本阶段只支持 pi
+    "thinking": "low",                            // 可省：思考强度，须是该模型在模型设置里声明的档位；省略＝执行器缺省
     "systemPrompt": "你是 Linux 内核工程师……",     // 可省：这个 Agent 自己的设定
     "skills": ["Linux 驱动"],                      // 可省：技能库里的 identifier
     "mcps": ["audit"],                            // 可省：全局登记的 MCP id；只在 access=none 时可用

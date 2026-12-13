@@ -13,6 +13,7 @@ import { ProviderCard } from './provider-card'
 import { SectionHeader } from './setting-row'
 import { cn } from 'cn'
 import type { ConfigResponse, HarnessInfo, ProviderDraft, ProviderRow, ProbeResult } from './types'
+import { THINKING_LEVELS, type ModelThinking, type ThinkingLevel } from '@/lib/thinking'
 
 /** 新建供应商落到哪个 harness（Pi 直连 OpenAI 兼容端点） */
 const NEW_PROVIDER_HARNESS = 'pi'
@@ -33,7 +34,16 @@ function validBaseURL(u: string): boolean {
   }
 }
 
-const emptyDraft = (): ProviderDraft => ({ apiKeyInput: '', baseURL: '', models: [], modelInput: '', showFound: false })
+const emptyDraft = (): ProviderDraft => ({ apiKeyInput: '', baseURL: '', models: [], modelInput: '', showFound: false, thinking: {} })
+
+/** 只留还在模型表里、且至少勾了一档的声明——保存时写这个 */
+const declaredThinking = (d: ProviderDraft): ModelThinking | undefined => {
+  const out: ModelThinking = {}
+  for (const [m, levels] of Object.entries(d.thinking)) {
+    if (d.models.includes(m) && levels.length) out[m] = levels
+  }
+  return Object.keys(out).length ? out : undefined
+}
 
 export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
   const { t } = useTranslation()
@@ -63,6 +73,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
           keySource: p.keySource,
           keyMasked: p.keyMasked,
           models: p.models ?? [],
+          thinking: p.thinking ?? {},
         })
       }
     }
@@ -90,6 +101,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       keySource: 'none',
       keyMasked: null,
       models: [],
+      thinking: {},
     }
   }, [newName, piHarness, t])
   const railRows = creating ? [...providers, newRow] : providers
@@ -102,7 +114,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       const next = { ...prev }
       for (const p of providers) {
         if (!next[p.key]) {
-          next[p.key] = { apiKeyInput: '', baseURL: p.baseURL, models: [...p.models], modelInput: '', showFound: false }
+          next[p.key] = { apiKeyInput: '', baseURL: p.baseURL, models: [...p.models], modelInput: '', showFound: false, thinking: p.thinking ? structuredClone(p.thinking) : {} }
         }
       }
       return next
@@ -219,7 +231,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       const hs = (config.harnesses ?? {}) as Record<string, Record<string, unknown>>
       const h = (hs[p.harnessName] ??= {})
       const provs = ((h.providers as Record<string, Record<string, unknown>>) ??= {})
-      provs[p.name] = { ...(provs[p.name] ?? {}), baseURL: d.baseURL.trim(), models: [...d.models] }
+      provs[p.name] = { ...(provs[p.name] ?? {}), baseURL: d.baseURL.trim(), models: [...d.models], thinking: declaredThinking(d) }
       config.harnesses = hs
       return j<{ saved: boolean; warnings: string[] }>('/api/config', { method: 'PUT', body: JSON.stringify(config) })
     },
@@ -241,7 +253,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       if (err) throw new Error(err)
       const r = await j<{ warnings?: unknown; restartRequired?: unknown }>('/api/harness/providers', {
         method: 'POST',
-        body: JSON.stringify({ name: newRow.name, baseURL: newDraft.baseURL.trim(), models: [...newDraft.models], apiKey: newDraft.apiKeyInput.trim() }),
+        body: JSON.stringify({ name: newRow.name, baseURL: newDraft.baseURL.trim(), models: [...newDraft.models], apiKey: newDraft.apiKeyInput.trim(), thinking: declaredThinking(newDraft) }),
       })
       // 只留 warnings/restartRequired——回包其余字段（provider 行等）不进 react-query 的 mutation 结果
       return {
@@ -296,6 +308,13 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
   const toggleFound = (p: ProviderRow, m: string) => {
     const d = draftOf(p.key)
     patchDraft(p.key, { models: d.models.includes(m) ? d.models.filter(x => x !== m) : [...d.models, m] })
+  }
+  /** 勾／取消某个模型的思考档位；顺序照 Pi 的由低到高 */
+  const toggleThinking = (p: ProviderRow, m: string, level: ThinkingLevel) => {
+    const d = draftOf(p.key)
+    const cur = d.thinking[m] ?? []
+    const next = cur.includes(level) ? cur.filter(x => x !== level) : THINKING_LEVELS.filter(l => l === level || cur.includes(l))
+    patchDraft(p.key, { thinking: { ...d.thinking, [m]: next } })
   }
 
   return (
@@ -370,6 +389,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
               onAddModel={() => addModel(newRow)}
               onRemoveModel={m => removeModel(NEW_PROVIDER_KEY, m)}
               onToggleFound={m => toggleFound(newRow, m)}
+              onToggleThinking={(m, l) => toggleThinking(newRow, m, l)}
               onProbe={() => probeMutation.mutate(newRow)}
               onSave={() => createMutation.mutate()}
               creating={{ name: newName, onNameChange: setNewName, onCancel: cancelCreating }}
@@ -386,6 +406,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
               onAddModel={() => addModel(sel)}
               onRemoveModel={m => removeModel(sel.key, m)}
               onToggleFound={m => toggleFound(sel, m)}
+              onToggleThinking={(m, l) => toggleThinking(sel, m, l)}
               onProbe={() => probeMutation.mutate(sel)}
               onSave={() => saveMutation.mutate(sel)}
               onDeleteKey={() => deleteKeyMutation.mutate(sel)}

@@ -1,4 +1,5 @@
 // 设置页数据契约（平移自 Vue 版 settings/index.vue + ProviderCard.vue 的接口定义）。
+import type { ModelThinking } from '@/lib/thinking'
 
 /** GET /api/harness/list → harness.providers[] */
 export interface HarnessProvider {
@@ -9,6 +10,8 @@ export interface HarnessProvider {
   keySource: string
   keyMasked: string | null
   models: string[]
+  /** 各模型声明的思考档位（没声明任何档位的供应商不带这个字段） */
+  thinking?: ModelThinking
 }
 
 /** GET /api/harness/list → harnesses[] */
@@ -45,6 +48,7 @@ export interface ProviderRow {
   keySource: string
   keyMasked: string | null
   models: string[]
+  thinking?: ModelThinking
 }
 
 /** provider 编辑草稿（表单态） */
@@ -54,6 +58,8 @@ export interface ProviderDraft {
   models: string[]
   modelInput: string
   showFound: boolean
+  /** 每个模型勾选的思考档位（模型不在 models 里或一个都没勾＝保存时不写） */
+  thinking: ModelThinking
 }
 
 /** GET /api/skills */

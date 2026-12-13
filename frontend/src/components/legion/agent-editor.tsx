@@ -16,6 +16,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { cn } from 'cn'
 import { mcpRegistryQuery } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { thinkingChoices, type ModelThinking } from '@/lib/thinking'
+import { ThinkingSelect } from '@/components/thinking-select'
 import type { AgentCard, AgentEditPayload, SkillMode } from './types'
 
 interface EditForm {
@@ -26,6 +28,7 @@ interface EditForm {
   mode: string
   description: string
   systemPrompt: string
+  thinking: string
   skills: { identifier: string; mode: SkillMode }[]
   mcps: string[]
   params: string
@@ -37,7 +40,7 @@ export function formOf(card: AgentCard | null): EditForm {
   if (!card) {
     return {
       name: '', role: '', modelRef: '', harness: 'pi', mode: 'auto',
-      description: '', systemPrompt: '', skills: [], mcps: [], params: '', maxCredits: '', maxRetries: '',
+      description: '', systemPrompt: '', thinking: '', skills: [], mcps: [], params: '', maxCredits: '', maxRetries: '',
     }
   }
   return {
@@ -48,6 +51,7 @@ export function formOf(card: AgentCard | null): EditForm {
     mode: card.mode || 'auto',
     description: card.description ?? '',
     systemPrompt: card.props?.systemPrompt ?? '',
+    thinking: card.props?.thinking ?? '',
     skills: (card.skills ?? []).map(s =>
       typeof s === 'string' ? { identifier: s, mode: 'pinned' as SkillMode } : { identifier: s.identifier, mode: s.mode ?? 'pinned' },
     ),
@@ -71,6 +75,8 @@ export interface AgentEditorFormProps {
   skillOptions: { label: string; value: string }[]
   /** harness 下拉选项（宿面拉 /api/harness/list 生成，含加载兑底） */
   harnessOptions: { label: string; value: string }[]
+  /** Pi 各模型声明的思考档位（宿面从 /api/harness/list 摊平；缺省＝都当没声明，放开全部档位） */
+  modelThinking?: ModelThinking
   saving?: boolean
   /** 提交时打平成 payload 交给宿面（宿面走 saveAgentCard 同一条产道） */
   onSave: (payload: AgentEditPayload) => void
@@ -125,6 +131,7 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
       mode: form.mode,
       description: form.description,
       systemPrompt: form.systemPrompt,
+      thinking: form.harness === 'pi' ? form.thinking : '',
       skills: form.skills,
       mcps: form.mcps,
       params: form.params,
@@ -177,6 +184,14 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
                   ))}
                 </SelectContent>
               </Select>
+            ))}
+            {form.harness === 'pi' && field('agent-thinking', t('page.legion.form.thinking'), (
+              <ThinkingSelect
+                id="agent-thinking"
+                value={form.thinking}
+                choices={thinkingChoices(p.modelThinking ?? {}, form.modelRef, form.thinking)}
+                onValueChange={v => setForm(f => ({ ...f, thinking: v }))}
+              />
             ))}
             {field('agent-harness', t('page.legion.form.harness'), (
               <Select value={form.harness} onValueChange={v => setForm(f => ({ ...f, harness: String(v) }))}>

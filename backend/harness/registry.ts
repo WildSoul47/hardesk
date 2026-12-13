@@ -4,12 +4,18 @@
 // 密钥按引用（apiKeyEnv 名），真钥从 env 运行时解析，永不落配置文件。
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import type { ModelThinking, ThinkingLevel } from '../thinking.js';
 
 export interface ProviderConfig {
   apiKeyEnv: string;       // 环境变量名（如 'HARDESK_GLM_KEY'），真钥从 env 读
   baseURL: string;         // API 端点
   models: string[];        // 可用模型列表
+  /** 各模型支持的思考档位（{ "<模型 id>": ["low","high","max"] }，第一个是缺省档）；没声明的模型不传档位 */
+  thinking?: ModelThinking;
 }
+
+/** 智谱 GLM-5.x 的思考档位：官方只认 low／high／max（medium 等不在支持列表），缺省用 low */
+const GLM_THINKING: ThinkingLevel[] = ['low', 'high', 'max'];
 
 export interface HarnessConfig {
   providers: Record<string, ProviderConfig>;
@@ -45,7 +51,8 @@ export const DEFAULT_HARNESS_CONFIGS: Record<string, HarnessConfig> = {
       zhipu: {
         apiKeyEnv: 'HARDESK_GLM_KEY',
         baseURL: 'https://open.bigmodel.cn/api/anthropic',
-        models: ['glm-5.3', 'glm-5.3-flash'],
+        models: ['glm-5.4', 'glm-5.3-flash'],
+        thinking: { 'glm-5.4': GLM_THINKING, 'glm-5.3-flash': GLM_THINKING },
       },
     },
   },
@@ -108,6 +115,13 @@ export function resolveHarnessConfig(
     if (pc && typeof pc === 'object') {
       merged[name] = { ...merged[name], ...(pc as Partial<ProviderConfig>) } as ProviderConfig;
     }
+  }
+  // 模型表换了、thinking 段沿用默认时：默认里属于别的模型的档位不跟着留下来。
+  // 自己写了 thinking 段的不动——写错的键交给入口校验报人话，不在这里悄悄抹掉。
+  for (const [name, pc] of Object.entries(merged)) {
+    if (Object.hasOwn(userProviders[name] ?? {}, 'thinking')) continue;
+    const stale = Object.keys(pc.thinking ?? {}).filter(m => !pc.models.includes(m));
+    if (stale.length) pc.thinking = Object.fromEntries(Object.entries(pc.thinking!).filter(([m]) => !stale.includes(m)));
   }
   return { providers: merged };
 }

@@ -14,6 +14,7 @@ export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: 
   // 构建 props（空=不写，保持缺省）
   const props: AgentProps = {}
   if (payload.systemPrompt.trim()) props.systemPrompt = payload.systemPrompt.trim()
+  if (payload.thinking) props.thinking = payload.thinking
   if (payload.params.trim() && payload.params.trim() !== '{}') {
     try {
       props.params = JSON.parse(payload.params) as Record<string, unknown>

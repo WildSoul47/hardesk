@@ -349,6 +349,7 @@ export interface SlotSpec {
   modelRef: string;
   systemPrompt?: string;
   harness?: string; // M11：卡级执行器（'pi'|'zcode'；缺省=全局 hardesk.json harness）
+  thinking?: string; // 思考档位（2026-12-13）：卡上选的；没选＝执行器缺省
   mode?: AgentMode; // Slice 2.8：执行模式档（透传给界面/提示词；硬闸随 Slice 3）
   skills?: { identifier: string; mode: 'pinned' | 'auto' | 'disabled' }[]; // Slice 2.8：技能绑定（一化后）
   params?: Record<string, unknown>; // Slice 6a：模型参数（pi 轨透传；zcode 轨不支持）
@@ -371,9 +372,9 @@ export async function resolveSlot(db: DB, slug: string, repoRoot?: string): Prom
     };
   };
   const a = await getAgent(db, slug);
-  if (a) return enrich({ slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, systemPrompt: a.props?.systemPrompt, ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}) }, a);
+  if (a) return enrich({ slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, systemPrompt: a.props?.systemPrompt, ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}) }, a);
   const def = defaultAgentCards().find(c => c.slug === slug);
-  if (def) return enrich({ slug: def.slug, name: def.name, role: def.role, modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}) }, undefined);
+  if (def) return enrich({ slug: def.slug, name: def.name, role: def.role, modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}) }, undefined);
   throw new Error(`workflow 引用未知 Agent 卡「${slug}」（hardesk agent list 查卡，或 hardesk.json agents 段补声明）`);
 }
 
@@ -1106,7 +1107,7 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
         const conflictDetail = String((conflictEv.payload as Record<string, unknown>).detail ?? '');
         const v = await adapter.runIntegrate({
           taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria,
-          profile: { slug: slot.slug, name: slot.name, role: slot.role, modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}) },
+          profile: { slug: slot.slug, name: slot.name, role: slot.role, modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) },
           conflictDetail, diff: await adapter.taskDiff(taskId),
         });
         // 判定书落流（验收：{策略, 两边意图, 安全性论证逐条对照两单验收标准, 验证结果}——结构化可查）
@@ -1712,14 +1713,14 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, mode: a.mode ?? undefined, skills: bindings,
       systemPrompt: [a.props?.systemPrompt, extra].filter(Boolean).join('\n\n') || undefined,
       params: a.props?.params && typeof a.props.params === 'object' ? a.props.params : undefined,
-      ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}),
+      ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}),
     };
   };
   const spec = (p: SlotSpec) => ({
     name: p.name, role: p.role, domain: 'general', modelRef: p.modelRef,
     ...(p.systemPrompt ? { systemPrompt: p.systemPrompt } : {}),
     ...(p.params ? { params: p.params } : {}),
-    ...(p.harness ? { harness: p.harness } : {}),
+    ...(p.harness ? { harness: p.harness } : {}), ...(p.thinking ? { thinking: p.thinking } : {}),
   });
   return {
     knowledgeBrief: (query: string) => knowledgeBriefTwoLayer(parseKnowledge(cfg.repoRoot), parseGlobalKnowledge(), query), // Slice 5-β 双层：项目在前+全局殿后
@@ -1779,7 +1780,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const task = (await getTask(db, taskId))!;
       const pRaw = await profileOf(task.implementer_profile_id);
       const p = pRaw ? withSkills(pRaw, stationSkills) : null;
-      const fallback = { name: '实现者', role: 'implementer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.3' };
+      const fallback = { name: '实现者', role: 'implementer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.4' };
       const profile = p ? spec(p) : fallback;
       const t0 = Date.now();
       const r = await roles.implementer({ task: { id: taskId, title, acceptanceCriteria }, profile, worktreePath, feedback, plan });
@@ -1791,7 +1792,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const task = (await getTask(db, taskId))!;
       const p0 = await profileOf(task.reviewer_profile_id);
       const p = p0 ? withSkills(p0, stationSkills) : null;
-      const fallback = { name: '评审者', role: 'reviewer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.3' };
+      const fallback = { name: '评审者', role: 'reviewer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.4' };
       const profile = p ? spec(p) : fallback;
       const t0 = Date.now();
       const r = await roles.reviewer({ task: { id: taskId, title, acceptanceCriteria }, profile, diff });
@@ -1835,7 +1836,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
         ? await openMcpRun(async () => spec.mcps, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: node.name, station: node.name, ...evidence }))
         : undefined;
       const t0 = Date.now();
-      const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi' }, cwd, access: spec.access, mcp });
+      const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi', ...(spec.thinking ? { thinking: spec.thinking } : {}) }, cwd, access: spec.access, mcp });
       const o = r.outcome;
       await insertEvent(db, args.taskId, 'pi_spawn', { role: 'agent', station: node.name, ...r.spawn });
       await rec(args.taskId, 'agent', r.usage, {

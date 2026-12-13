@@ -7,6 +7,7 @@ import { ChevronDown, ChevronRight, Eye, EyeOff, Loader2, Plus, X } from 'lucide
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from 'cn'
+import { THINKING_LEVELS, type ThinkingLevel } from '@/lib/thinking'
 import type { ProviderDraft, ProviderRow, ProbeResult } from './types'
 
 export interface ProviderCardProps {
@@ -19,6 +20,8 @@ export interface ProviderCardProps {
   onAddModel: () => void
   onRemoveModel: (m: string) => void
   onToggleFound: (m: string) => void
+  /** 勾／取消某个模型的思考档位（只在 Pi 供应商上出现） */
+  onToggleThinking: (model: string, level: ThinkingLevel) => void
   onProbe: () => void
   onSave: () => void
   /** 删已存 key（新建草稿无已存 key——不传即不出此按钮） */
@@ -35,7 +38,12 @@ export function ProviderCard(p: ProviderCardProps) {
   const { provider: pr, draft: d } = p
   const creating = p.creating
   const isNew = creating !== undefined
-  const dirty = d.baseURL !== pr.baseURL || JSON.stringify(d.models) !== JSON.stringify(pr.models)
+  // 思考档位：只比还在模型表里的声明（移出模型表的旧声明不算未保存改动）
+  const thinkingOf = (models: string[], thinking: ProviderDraft['thinking']) =>
+    JSON.stringify(models.filter(m => thinking[m]?.length).map(m => [m, thinking[m]]))
+  const dirty =
+    d.baseURL !== pr.baseURL || JSON.stringify(d.models) !== JSON.stringify(pr.models) ||
+    thinkingOf(d.models, d.thinking) !== thinkingOf(pr.models, pr.thinking ?? {})
 
   const keyHint = isNew
     ? t('page.settings.provider.keyHintNew')
@@ -226,6 +234,37 @@ export function ProviderCard(p: ProviderCardProps) {
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">{t('page.settings.provider.modelsHelp')}</p>
         </div>
+
+        {/* 思考强度：每个模型下面勾选它支持的档位；一个都不勾＝这个模型不传档位 */}
+        {pr.harnessName === 'pi' && d.models.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[13px] font-medium">{t('page.settings.provider.thinkingLabel')}</span>
+            {d.models.map(m => (
+              <div key={m} className="flex flex-wrap items-center gap-1.5" data-testid={`thinking-row-${m}`}>
+                <span className="min-w-[150px] font-mono text-xs">{m}</span>
+                {THINKING_LEVELS.map(level => {
+                  const on = (d.thinking[m] ?? []).includes(level)
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => p.onToggleThinking(m, level)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-0.5 text-[11.5px] transition-colors',
+                        on ? 'border-emerald-500/60 text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {on ? '✓ ' : ''}
+                      {level}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('page.settings.provider.thinkingHelp')}</p>
+          </div>
+        )}
 
         {/* 高级设置折叠区（details 原生语义） */}
         <details className="rounded-lg border bg-primary/[0.03] px-3.5 py-3">
