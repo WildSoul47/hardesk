@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb } from '../db.js';
@@ -406,7 +406,7 @@ describe('AR 建线会话', () => {
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
 
-  it('验证演练：先拆后接与悬空连线放行，越界提议与坏输出给出具体原因', async () => {
+  it('验证演练：先拆后接与悬空连线放行，脚本与写入提议照收，真越界与坏输出给出具体原因', async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-verify-'));
     const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
     const agent = (name: string, extra: Record<string, unknown> = {}) => ({ op: 'node', value: { ...node(name), type: 'hardesk.station.agent',
@@ -418,8 +418,11 @@ describe('AR 建线会话', () => {
       { name: '扁平格式：连向别的支柱才会加入的节点', ok: true, message: '入口交给撰稿。', output: { message: '入口交给撰稿。', wires: [{ from: '进件', index: 0, to: '撰稿' }] } },
       { name: '扁平格式合计超过 30 项', ok: false, message: /改动数不符合约定/, output: { message: '改动太多。',
         nodes: Array.from({ length: 16 }, (_, i) => node(`节点${i}`)), wires: Array.from({ length: 15 }, (_, index) => ({ from: '进件', index, to: null })) } },
-      { name: '未验证的节点类型', ok: false, message: /提议了首批未验证的节点类型/, output: { message: '加一个脚本。', changes: [{ op: 'node', value: { ...node('检查'), type: 'hardesk.gate.script' } }] } },
-      { name: '写入能力', ok: false, message: /提议了写入或外部工具/, output: { message: '直接写文件。', changes: [agent('撰稿', { access: 'write' })] } },
+      { name: '脚本节点照收', ok: true, message: '跑命令。', output: { message: '跑命令。',
+        changes: [{ op: 'node', value: { ...node('检查'), type: 'hardesk.gate.script', parameters: { command: 'build' } } }] } },
+      { name: '写入工作区照收', ok: true, message: '直接写文件。', output: { message: '直接写文件。', changes: [agent('撰稿', { access: 'write' })] } },
+      { name: '挂 MCP 照收', ok: true, message: '接只读工具。', output: { message: '接只读工具。', changes: [agent('撰稿', { mcps: ['audit'] })] } },
+      { name: '引擎不支持的节点类型', ok: false, message: /不支持的节点类型/, output: { message: '加个调研。', changes: [{ op: 'node', value: { ...node('调研'), type: 'hardesk.station.research' } }] } },
       { name: '不是约定的 JSON', ok: false, message: /输出不是约定的 JSON 形状/, output: '```json\n{}\n```' },
     ];
     try {
@@ -429,5 +432,38 @@ describe('AR 建线会话', () => {
         expect(result.message, c.name).toMatch(c.message);
       }
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
+  });
+
+  it('工具闸已拆：带权限与脚本节点的草稿不再报未验证；未知类型与未登记引用照旧拦', async () => {
+    const db = await openDb(':memory:');
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-tools-'));
+    vi.stubEnv('AR_TOOLS_TEST_KEY', 'fixture-key');
+    writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({
+      commands: [{ name: 'build', command: 'echo built' }],
+      harnesses: { pi: { providers: { main: { apiKeyEnv: 'AR_TOOLS_TEST_KEY', baseURL: 'http://127.0.0.1:9', models: ['m'] } } } },
+    }));
+    const writer = { name: '撰稿', type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0],
+      parameters: { instruction: '写', modelRef: 'm', access: 'write', delivers: [{ name: '稿', kind: 'doc' }] } };
+    const script = { name: '构建', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0],
+      parameters: { command: 'build', outputs: ['flow:通过', 'reject:失败'] } };
+    const wired = (extra: unknown[]) => ({ name: 'tools', nodes: [entry(), writer, ...extra, terminal()],
+      connections: { 进件: { main: [[{ node: '撰稿', type: 'main', index: 0 }]] }, 撰稿: { main: [[{ node: '构建', type: 'main', index: 0 }]] },
+        构建: { main: [[{ node: '完成', type: 'main', index: 0 }], [{ node: '撰稿', type: 'main', index: 1 }]] } } });
+    const ctx: ArContext = { db, repoRoot, actor: 'owner', config: readyArConfig(), run: async () => text({ message: '无改动' }) };
+    try {
+      const s = await createArSession(ctx, { goal: '带工具的线', name: 'tools' });
+      const good = await updateArSession(ctx, s.id, { action: 'save', revision: s.revision, doc: wired([script]) });
+      expect(good.issues).toEqual([]);
+      const ghost = await updateArSession(ctx, good.id, { action: 'save', revision: good.revision,
+        doc: wired([{ ...script, parameters: { ...script.parameters, command: 'ghost' } }]) });
+      expect(ghost.issues).toEqual([expect.stringContaining('没有在项目里登记')]);
+      const unknown = await updateArSession(ctx, ghost.id, { action: 'save', revision: ghost.revision,
+        doc: wired([{ ...script, type: 'hardesk.station.research' }]) });
+      expect(unknown.issues).toEqual([expect.stringContaining('引擎还不支持')]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(repoRoot, { recursive: true, force: true });
+      await db.close();
+    }
   });
 });

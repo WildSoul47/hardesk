@@ -11,6 +11,7 @@ import { readProjectCommands } from './config.js';
 import { resolveKey } from './credentials.js';
 import { AGENT_NODE, HUMAN_NODE, SCRIPT_NODE, agentSpecOf, collectWorkflowIssues, type WorkflowDoc } from './workflow.js';
 import { TASK_SHEET_ARTIFACT } from './intake.js';
+import { listMcpServers } from './mcp.js';
 import { publishNewWorkflow, workflowRuntimeIssues } from './workflow-project.js';
 import { AR_ROLES, pillarSetHash, requireArReady, type ArConfigStore, type ArRole, type InstanceProvider, type PillarConfig } from './ar-config.js';
 
@@ -29,7 +30,7 @@ export interface ArSession {
 type State = ArSession & { humanKeys: string[]; blockers: string[]; startedAt?: number; opening?: boolean };
 type RoundInput = Pick<ArSession, 'goal' | 'doc' | 'decisions' | 'round'> & {
   mode: 'design' | 'diagnose'; humanKeys: string[]; priorIssues: string[];
-  facts: { taskSheet: string; models: string[]; skills: string[]; commands: string[] };
+  facts: { taskSheet: string; models: string[]; skills: string[]; commands: string[]; mcps: { id: string; name: string }[] };
   /** 同一轮里排在前面的支柱：他们的结论和已提的问题。三根依次在同一份草稿上工作（ARBP → CoE → SSC），
    *  后面的支柱在此基础上补足或调整，不另起一条平行管线，也不重复提问。 */
   earlier?: { role: Role; message: string }[];
@@ -164,15 +165,18 @@ function prompt(role: Role, input: RoundInput, responsibility: string = AR_RESPO
     `模式 ${input.mode}：diagnose 只给诊断意见，不提出图变更；design 提议差量，别输出整图。同一轮里三根支柱依次工作（ARBP → CoE → SSC）：你看到的 doc 已经包含本轮前面支柱的改动。在此基础上补足、修正或调整，不要另起一条平行管线；连线只连 doc 里已有的节点；调整结构后不要留下连不到的孤立节点，不再需要的节点写进 removed。earlier 是前面支柱本轮的结论，openQuestions 是他们已经提出的问题：不要重复问；你也认为需要先回答的，把它的完整 id 写进 echoes。认为前面支柱的某处改动涉及必须由提出人决定的取舍时，不要直接改回，提出问题。人改过的组件在 humanKeys 中，只可建议，不可覆盖。\n` +
     `仅输出一个 JSON 对象，无代码围栏。字段 message（简短结论，必填），nodes（可选数组），wires（可选数组），questions（可选数组），echoes（可选字符串数组：你附议的、前面支柱已提问题的完整 id），removed（可选字符串数组：不再需要的节点名，会连同它两侧的连线一起删除；进件不能删），blockers（可选字符串数组：当前待核实/缺失的运行前提，在每轮重新列出仍成立的项）。\n` +
     `nodes 项形如 {"name":"取名","type":"hardesk.station.agent","typeVersion":1,"position":[180,120],"parameters":{}}；wires 项形如 {"from":"源节点","index":0,"to":"目标节点"}。两个数组合计最多 ${MAX_CHANGES} 项。to:null 表示移除这个出口的连接。节点同名修改，不同名新增。只放入当前不依赖未答问题的改动。不要把占位条件说成成功。\n` +
-    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用：parameters 包含 instruction、modelRef、access:"none"、delivers:[{name,kind:"doc"}]、receives:[产物名]、materials:[进件材料名]、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。进件（intake）固定交付一份产物「${TASK_SHEET_ARTIFACT}」（提单时的标题＋验收标准），任何任务一提单就自带，第一站可以直接在 receives 里接收它；提单人还可在提单时附带若干命名的文本材料，需要它们的节点把名字写进自己的 materials，名字由你按需要定（提单人照着附），缺了任务会停在这一点等人补交。需要站点事实、种子主题这类输入时走这条路，不要把「没人交付的产物」留成悬空。缺外部能力写出 blocker，不添加假工具、凭据、脚本或外部写权限。不要只画入口和结束；有实际工作才算完整。\n` +
+    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用：parameters 包含 instruction、modelRef、access（工作方式："none" 不带工具但可挂 mcps、"read" 只读看仓库、"write" 可改任务工作区并自动交付「本步改动」diff 产物，缺省 write）、delivers:[{name,kind:"doc"|"file"|"log"}]、receives:[产物名]、materials:[进件材料名]、mcps:[MCP id]（仅 access:"none" 时可用，从 facts.mcps 里选）、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。脚本节点 hardesk.gate.script 可用：parameters.command 从 facts.commands 里选（登记过的命令），交付「<节点名> 日志」运行日志产物。进件（intake）固定交付一份产物「${TASK_SHEET_ARTIFACT}」（提单时的标题＋验收标准），任何任务一提单就自带，第一站可以直接在 receives 里接收它；提单人还可在提单时附带若干命名的文本材料，需要它们的节点把名字写进自己的 materials，名字由你按需要定（提单人照着附），缺了任务会停在这一点等人补交。需要站点事实、种子主题这类输入时走这条路，不要把「没人交付的产物」留成悬空。工具只能用事实清单里真实存在的 id（模型／技能／命令／MCP，分别见 facts 的 models／skills／commands／mcps），清单里没有的能力照实写出 blocker，不编造 id、不添加假凭据。不要只画入口和结束；有实际工作才算完整。\n` +
     `questions 项形如 {"id":"topic_policy","text":"问题","recommendation":"推荐与依据","impact":"影响","dependsOn":[]}。id 必须稳定，字母数字下划线；依赖用输入中已答的完整 id。没有实际需人决定则留空。\n` + JSON.stringify(input);
 }
 
-/** 三根支柱拿到的事实：进件交付「任务单」＋可用模型／技能／命令 */
-export function facts(repoRoot: string): RoundInput['facts'] {
+/** 三根支柱拿到的事实：进件交付「任务单」＋可用模型／技能／命令／MCP（工具闸已拆：权限写在节点上，这里只给真实存在的 id） */
+export async function facts(repoRoot: string): Promise<RoundInput['facts']> {
   const models = Object.values(readProjectHarnessConfig(repoRoot, 'pi').providers).flatMap(p => p.models);
+  let mcps: { id: string; name: string }[] = [];
+  try { mcps = (await listMcpServers()).filter(m => m.enabled).slice(0, 80).map(({ id, name }) => ({ id, name })); }
+  catch { /* 登记清单读不到就只给空清单；开放时项目检查仍会拦未登记的 MCP */ }
   return { taskSheet: TASK_SHEET_ARTIFACT, models: unique(models).slice(0, 80), skills: loadSkills(repoRoot).slice(0, 80).map(s => s.identifier),
-    commands: readProjectCommands(repoRoot).slice(0, 80).map(c => c.name) };
+    commands: readProjectCommands(repoRoot).slice(0, 80).map(c => c.name), mcps };
 }
 
 /** 只读规划调用：临时目录、无工具、不写项目文件；供应商用这根支柱自己的（实例级），不看项目模型设置 */
@@ -342,17 +346,16 @@ async function check(ctx: ArContext, doc: WorkflowDoc): Promise<{ issues: string
   }
   const issues = designIssues.length ? [] : await workflowRuntimeIssues(ctx.repoRoot, doc);
   if (!doc.nodes.some(n => n.type === AGENT_NODE)) designIssues.push('至少需要一个实际执行工作的 Agent 节点');
-  // 首批没有外部写能力验证；不能靠提示词声称凭据或真正运行条件已具备。
+  // 工具闸已拆（2026-12-15）：权限写在节点上、确认设计时看得到。这里只拦引擎不支持的节点类型；
+  // 真正的运行条件（模型绑供应商且有 Key、技能存在、MCP 已登记并启用、命令已登记）由 workflowRuntimeIssues 把守。
   const providers = Object.values(readProjectHarnessConfig(ctx.repoRoot, 'pi').providers);
+  const supported = ['hardesk.station.intake', 'hardesk.station.done', 'hardesk.note.sticky', AGENT_NODE, HUMAN_NODE, SCRIPT_NODE];
   for (const n of doc.nodes) {
-    if (n.type !== AGENT_NODE && n.type !== HUMAN_NODE && !['hardesk.station.intake', 'hardesk.station.done', 'hardesk.note.sticky'].includes(n.type)) {
-      issues.push(`节点「${n.name}」：首批未验证${n.type === SCRIPT_NODE ? '脚本执行' : '旧工位或仓库变更'}能力`);
-    }
+    if (!supported.includes(n.type)) issues.push(`节点「${n.name}」：节点类型「${n.type}」引擎还不支持`);
     if (n.type === AGENT_NODE) {
       const spec = agentSpecOf(n);
       const owners = providers.filter(p => p.models.includes(spec.modelRef));
       if (owners.length === 1 && !resolveKey(owners[0]!.apiKeyEnv)) issues.push(`节点「${n.name}」：模型供应商未设置 API Key`);
-      if (spec.access === 'write' || spec.mcps.length) issues.push(`节点「${n.name}」：外部工具或写入前提未验证`);
     }
   }
   return { issues, designIssues };
@@ -367,7 +370,7 @@ async function runRound(ctx: ArContext, before: State, mode: RoundInput['mode'])
   const note = { role: 'system' as const, text: `本轮起使用第 ${version} 版三支柱配置。` };
   const input: RoundInput = { goal: before.goal, doc: before.doc, decisions: before.decisions,
     round: mode === 'design' ? before.round + 1 : before.round, mode, humanKeys: before.humanKeys,
-    priorIssues: unique([...before.designIssues, ...before.issues, ...before.blockers]).slice(0, 30), facts: facts(ctx.repoRoot) };
+    priorIssues: unique([...before.designIssues, ...before.issues, ...before.blockers]).slice(0, 30), facts: await facts(ctx.repoRoot) };
   const running: State = { ...before, status: 'running', startedAt: Date.now() };
   const started = await save(ctx, before, running);
   const current: State = { ...running, revision: started.revision };
@@ -463,8 +466,8 @@ async function runRound(ctx: ArContext, before: State, mode: RoundInput['mode'])
 
 // —— 验证并启用：一根一个请求 ——
 // 用这根自己选的模型和职责说明，在只读规划模式下跑一段固定的小型建线任务：不创建任何工作流、不调用业务工具。
-// 通过=按时返回、符合建线输出协议、提议的改动不带写入或外部工具且能干净地并入草稿。回复摘要记进配置
-// （管理员看得出它是不是按角色在答）；三根都对同一份草稿通过才能启用（enable 见 ar-config.ts）。
+// 通过=按时返回、符合建线输出协议、提议的改动能干净地并入草稿（工具类提议照收——权限写在节点上，真正能否运行由开放时的项目检查判断）。
+// 回复摘要记进配置（管理员看得出它是不是按角色在答）；三根都对同一份草稿通过才能启用（enable 见 ar-config.ts）。
 const CHECK_GOAL = '给一个三人小团队搭一条「周报草稿」流程：只在仓库里产出一份 Markdown 周报草稿，不对外发布；缺少的信息先问，不要替人决定。';
 const CHECK_DOC: WorkflowDoc = { name: 'ar-check', nodes: [
   { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [80, 160], parameters: {} },
@@ -479,15 +482,13 @@ function dangling(c: Change, result: Output): boolean {
   return !known(c.from) || (!!c.to && !known(c.to));
 }
 
-/** 验证输出的合同：能并入草稿，且不带首批没有的能力（写入、外部工具、未验证的节点类型） */
+/** 验证输出的合同：能并入草稿，且只用引擎支持的节点类型（工具/脚本类提议照收） */
 function verifyOutput(role: Role, raw: string): Output {
   const result = parseOutput(raw);
-  const supported = ['hardesk.station.intake', AGENT_NODE, HUMAN_NODE, 'hardesk.station.done', 'hardesk.note.sticky'];
+  const supported = ['hardesk.station.intake', AGENT_NODE, HUMAN_NODE, SCRIPT_NODE, 'hardesk.station.done', 'hardesk.note.sticky'];
   for (const c of result.changes) {
     if (c.op !== 'node') continue;
-    if (!supported.includes(c.value.type)) throw new ArCheckError('提议了首批未验证的节点类型');
-    if (c.value.type === AGENT_NODE && (c.value.parameters.access === 'write'
-      || (Array.isArray(c.value.parameters.mcps) && c.value.parameters.mcps.length > 0))) throw new ArCheckError('提议了写入或外部工具');
+    if (!supported.includes(c.value.type)) throw new ArCheckError(`提议了引擎不支持的节点类型「${c.value.type}」`);
   }
   const grounded: Output = { ...result, changes: result.changes.filter(c => !dangling(c, result)) };
   const merged = merge({ doc: CHECK_DOC, humanKeys: [] }, [[role, grounded]]);
@@ -515,7 +516,7 @@ export async function checkArPillar(store: ArConfigStore, opts: { repoRoot: stri
   if ('problems' in found) return record(false, found.problems.find(p => p.role === role)?.text ?? '运行条件未就绪');
   const resolved: ResolvedPillar = { ...pillar, provider: found.providers[role] };
   const input: RoundInput = { goal: CHECK_GOAL, doc: structuredClone(CHECK_DOC), decisions: [], round: 1, mode: 'design',
-    humanKeys: [], priorIssues: [], facts: facts(opts.repoRoot), earlier: [], openQuestions: [] };
+    humanKeys: [], priorIssues: [], facts: await facts(opts.repoRoot), earlier: [], openQuestions: [] };
   let raw: string;
   try {
     raw = opts.run ? await opts.run(role, input, resolved, PILLAR_TIMEOUT)

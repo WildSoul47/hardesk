@@ -115,9 +115,9 @@ describe('节点怎么接进件产物', () => {
     expect(collectWorkflowIssues(d).some(i => i.includes('的重名'))).toBe(true);
   });
 
-  it('AR 的事实里有「进件交付任务单」', () => {
+  it('AR 的事实里有「进件交付任务单」', async () => {
     const dir = repo({});
-    expect(facts(dir).taskSheet).toBe(TASK_SHEET_ARTIFACT);
+    expect((await facts(dir)).taskSheet).toBe(TASK_SHEET_ARTIFACT);
   });
 });
 

@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { request as nodeRequest, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeIdentity } from '../auth.js';
@@ -167,7 +167,24 @@ it('requires the structural contract, exactly one intake, and existing project r
       nodes: [...starter.nodes, { name: 'Smoke test', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0], parameters: { command: 'unregistered-ar-smoke', outputs: ['flow:Pass', 'reject:Fail'] } }],
     };
     expect(await workflowRuntimeIssues(root, script)).toEqual([expect.stringContaining('unregistered-ar-smoke')]);
+    // 工具闸已拆（2026-12-15）：带权限的 Agent 与登记过的脚本命令不再是运行条件问题；未登记的引用照旧拦
+    writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({
+      commands: [{ name: 'ar-smoke-build', command: 'echo built' }],
+      harnesses: { pi: { providers: { main: { apiKeyEnv: 'AR_HTTP_TEST_KEY', baseURL: 'http://127.0.0.1:9', models: ['m'] } } } },
+    }));
+    vi.stubEnv('AR_HTTP_TEST_KEY', 'fixture-key');
+    const writer = { name: 'Writer', type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0] as [number, number],
+      parameters: { instruction: 'Write', modelRef: 'm', access: 'write' as const, delivers: [{ name: 'Draft', kind: 'doc' as const }] } };
+    const build = { name: 'Build', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0] as [number, number],
+      parameters: { command: 'ar-smoke-build', outputs: ['flow:Pass', 'reject:Fail'] } };
+    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, writer, build] })).toEqual([]);
+    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, writer, { ...build, parameters: { ...build.parameters, command: 'still-unregistered' } }] }))
+      .toEqual([expect.stringContaining('still-unregistered')]);
+    const mcpAgent = { ...writer, parameters: { ...writer.parameters, access: 'none', mcps: ['ghost-ar-mcp'] } };
+    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, mcpAgent] }))
+      .toEqual([expect.stringContaining('ghost-ar-mcp')]);
   } finally {
+    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   }
 });
