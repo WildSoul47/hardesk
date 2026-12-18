@@ -87,13 +87,13 @@ function parseOutlet(entry: string): { kind: string; label: string | null } {
   return m ? { kind: m[1], label: m[2] || null } : { kind: entry, label: null }; // "flow:" 等于没起名字
 }
 
-/** 已声明的出口（类型＋名字）；没声明或声明形状不对 = null。认不出的类型按传递算（校验器另有指路） */
+/** 已声明的出口（类型＋名字）；没声明或声明形状不对 = null。只认已接线的四种，没接线或认不出的按传递算（校验器另有指路） */
 function declaredOutlets(node: WorkflowNode): OutletInfo[] | null {
   const out = node.parameters?.outputs;
   if (!Array.isArray(out) || !out.every(x => typeof x === 'string')) return null;
   return out.map(x => {
     const p = parseOutlet(x as string);
-    return { kind: ((EDGE_KINDS as readonly string[]).includes(p.kind) ? p.kind : 'flow') as EdgeKind, label: p.label };
+    return { kind: ((WIRED_KINDS as readonly string[]).includes(p.kind) ? p.kind : 'flow') as EdgeKind, label: p.label };
   });
 }
 

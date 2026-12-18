@@ -957,11 +957,11 @@ function FlowEdge(props: EdgeProps<Edge<FlowEdgeData>>) {
               </div>
               <dl className="edge-info-facts">
                 <dt>{t('page.flow.edgeInfoDesc')}</dt>
-                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind]}Desc`)}</dd>
+                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind] ?? 'kindFlow'}Desc`)}</dd>
                 <dt>{t('page.flow.edgeInfoRule')}</dt>
-                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind]}Rule`)}</dd>
+                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind] ?? 'kindFlow'}Rule`)}</dd>
                 <dt>{t('page.flow.edgeInfoPayload')}</dt>
-                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind]}Payload`)}</dd>
+                <dd>{t(`page.flow.${KIND_NAME_KEY[data.kind] ?? 'kindFlow'}Payload`)}</dd>
               </dl>
               {/* 批 D 起出口声明可编辑：连线类型由源出口决定，这里直接跳到源工位抽屉的对应出口行 */}
               {openDrawerAt && (

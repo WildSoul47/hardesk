@@ -28,7 +28,7 @@ jobs:
           node-version: 24
       - run: corepack enable
       # 仓库根就是引擎代码根（backend/、frontend/、docker/ 在顶层），各步都在检出目录里跑
-      - name: Engine install + typecheck + tests (223)
+      - name: Engine install + typecheck + tests
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck
@@ -39,9 +39,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec tsc -b
           pnpm build
-        env:
-          # 类型桥（backend/trpc 声明工程）在 frontend 构建前须先编
-          HARDESK_TYPES_PREBUILD: "1"
       - name: Docker image builds
         run: docker build -t hardesk-engine:ci .
       - name: Smoke test Compose first deployment
