@@ -1,41 +1,16 @@
-// 身份数据面（原生认证批）：/api/identity JSON 契约 + Better Auth 标准登录/登出。
-// 契约（与 backend/auth.ts makeIdentity 对齐；后端接线前的既定假设）：
-//   GET  /api/identity/me                   → { user:{id,name,email,isAdmin}, projects:Record<alias,{read,approve}> }
-//   GET  /api/identity/members?project=alias → { users:[{id,name,email,role:'member'|'approver'|null}] }
-//   PUT  /api/identity/members              ← { project,userId,role:'member'|'approver'|null }（null=移出本项目）
-//   POST /api/identity/invite               ← { project,email,role } → { token }
-//   POST /api/identity/accept               ← { token,name,password }
-// 登录/登出走 Better Auth 标准端点（错误体 {code,message}，与 identity 的 {error} 不同形——独立解析）。
-import { ApiError, j } from './api';
+// 身份数据面：身份接口走 tRPC（identityMe / identityMembers / identitySetRole / identityInvite / identityAccept）；
+// 登录/登出仍走 Better Auth 标准端点（/api/auth/sign-in/email、/api/auth/sign-out；错误体 {code,message} 独立解析）。
+// 错误统一经 toApiError 转成 ApiError（401 触发硬跳登录、status 供 AuthGate 判 isUnauthorized）。
+import { ApiError, toApiError } from './api';
+import { trpc, type Outputs } from './trpc';
 
 export type ProjectRole = 'member' | 'approver';
 
-export interface Viewer {
-  id: string;
-  name: string;
-  email: string;
-  isAdmin: boolean;
-}
-
-/** 单个项目的能力位（read=可见/提单，approve=签本项目的单）；真相源在服务端 /me */
-export interface ProjectCaps {
-  read: boolean;
-  approve: boolean;
-}
-
-export interface Me {
-  user: Viewer;
-  multi: boolean;
-  /** 键=路由别名（单项目模式为 default）；服务端已按身份算好，前端只读不推断 */
-  projects: Record<string, ProjectCaps>;
-}
-
-export interface Member {
-  id: string;
-  name: string;
-  email: string;
-  role: ProjectRole | null;
-}
+export type Me = Outputs['identityMe'];
+export type Viewer = Me['user'];
+/** 单个项目的能力位（read=可见/提单，approve=签本项目的单）；真相源在服务端 identityMe */
+export type ProjectCaps = Me['projects'][string];
+export type Member = Outputs['identityMembers']['users'][number];
 
 /** 本会话内生成过的一次性邀请（token 只在生成时可见——留在内存里供重复复制，不落盘） */
 export interface IssuedInvite {
@@ -45,28 +20,45 @@ export interface IssuedInvite {
   at: number;
 }
 
-export const getMe = () => j<Me>('/api/identity/me');
+export const getMe = async (): Promise<Me> => {
+  try {
+    return await trpc.identityMe.query();
+  } catch (e) {
+    throw toApiError(e);
+  }
+};
 
-export const listMembers = (project: string) =>
-  j<{ users: Member[] }>(`/api/identity/members?project=${encodeURIComponent(project)}`);
+export const listMembers = async (project: string) => {
+  try {
+    return await trpc.identityMembers.query({ project });
+  } catch (e) {
+    throw toApiError(e);
+  }
+};
 
-export const setMemberRole = (project: string, userId: string, role: ProjectRole | null) =>
-  j('/api/identity/members', {
-    method: 'PUT',
-    body: JSON.stringify({ project, userId, role }),
-  });
+export const setMemberRole = async (project: string, userId: string, role: ProjectRole | null): Promise<void> => {
+  try {
+    await trpc.identitySetRole.mutate({ project, userId, role });
+  } catch (e) {
+    throw toApiError(e);
+  }
+};
 
-export const createInvite = (project: string, email: string, role: ProjectRole) =>
-  j<{ token: string }>('/api/identity/invite', {
-    method: 'POST',
-    body: JSON.stringify({ project, email, role }),
-  });
+export const createInvite = async (project: string, email: string, role: ProjectRole) => {
+  try {
+    return await trpc.identityInvite.mutate({ project, email, role });
+  } catch (e) {
+    throw toApiError(e);
+  }
+};
 
-export const acceptInvite = (token: string, name: string, password: string) =>
-  j('/api/identity/accept', {
-    method: 'POST',
-    body: JSON.stringify({ token, name, password }),
-  });
+export const acceptInvite = async (token: string, name: string, password: string): Promise<void> => {
+  try {
+    await trpc.identityAccept.mutate({ token, name, password });
+  } catch (e) {
+    throw toApiError(e);
+  }
+};
 
 /** 一次性邀请链接：同源 /invite?token=…——受邀人在本站自有门面激活，不依赖外部站点 */
 export const inviteLink = (token: string) =>

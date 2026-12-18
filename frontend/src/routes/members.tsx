@@ -17,7 +17,8 @@ import {
 } from '@/components/ui/select'
 import { InviteDialog } from '@/components/invite-dialog'
 import { useAuth } from '@/lib/auth'
-import { listMembers, setMemberRole, type IssuedInvite, type Member, type ProjectRole } from '@/lib/identity'
+import { useTRPC } from '@/lib/trpc'
+import { setMemberRole, type IssuedInvite, type Member, type ProjectRole } from '@/lib/identity'
 
 export const Route = createFileRoute('/members')({
   component: () => <MembersPage />,
@@ -28,15 +29,15 @@ function MembersPage() {
   const auth = useAuth()
   const project = auth.current
   const queryClient = useQueryClient()
+  const api = useTRPC()
   const [inviteOpen, setInviteOpen] = useState(false)
   const [issued, setIssued] = useState<IssuedInvite[]>([])
   const issuedInputRef = useRef<HTMLDivElement>(null)
 
-  const membersQuery = useQuery({
-    queryKey: ['members', project],
-    queryFn: () => listMembers(project!),
-    enabled: auth.isAdmin && !!project,
-  })
+  const membersQuery = useQuery(api.identityMembers.queryOptions(
+    { project: project ?? '' },
+    { enabled: auth.isAdmin && !!project },
+  ))
 
   const roleMutation = useMutation({
     mutationFn: (v: { userId: string; role: ProjectRole | null }) =>
@@ -48,7 +49,7 @@ function MembersPage() {
           ? t('page.auth.members.removedToast', { name: who })
           : t('page.auth.members.roleUpdated', { name: who }),
       )
-      void queryClient.invalidateQueries({ queryKey: ['members', project] })
+      void queryClient.invalidateQueries(api.identityMembers.pathFilter())
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
   })
