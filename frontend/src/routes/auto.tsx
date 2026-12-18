@@ -17,84 +17,50 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC } from '@/lib/trpc'
 
 export const Route = createFileRoute('/auto')({
   component: () => <AutoPage />,
 })
 
-interface ProposerStatus {
-  paused: boolean
-  reason: string | null
-  dryRounds: number
-  failedTasks: number
-  todayCount: number
-}
-
-interface Proposal {
-  id: string
-  round: number
-  title: string
-  verdict: 'pass' | 'reject' | 'pending'
-  reason: string | null
-  task_id: string | null
-  created_at: string
-}
-
 function AutoPage() {
   const { t } = useTranslation()
   const vt = useVt()
   const queryClient = useQueryClient()
+  const api = useTRPC()
 
-  const invalidate = (key: string) => {
-    void queryClient.invalidateQueries({ queryKey: [key] })
-  }
-
-  const status = useQuery({
-    queryKey: ['proposer'],
-    queryFn: () => j<ProposerStatus>('/api/proposer'),
-    refetchInterval: 10_000,
-  })
-  const proposals = useQuery({
-    queryKey: ['proposals'],
-    queryFn: () => j<{ entries: Proposal[] }>('/api/proposals'),
-    refetchInterval: 10_000,
-  })
+  const status = useQuery(api.proposer.queryOptions(undefined, { refetchInterval: 10_000 }))
+  const proposals = useQuery(api.proposals.queryOptions(undefined, { refetchInterval: 10_000 }))
   // 循环心跳与整树停（首跑事故修刀）：心跳龄显示循环活性
-  const stats = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => j<{ heartbeat: string | null }>('/api/stats'),
-    refetchInterval: 10_000,
-  })
+  const stats = useQuery(api.stats.queryOptions(undefined, { refetchInterval: 10_000 }))
 
   const pause = async () => {
     try {
-      await j<ProposerStatus>('/api/proposer/pause', { method: 'POST' })
+      await trpc.proposerPause.mutate()
       toast.success(t('page.auto.pausedToast'))
-      invalidate('proposer')
+      void queryClient.invalidateQueries(api.proposer.pathFilter())
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
   }
   const resume = async () => {
     try {
-      await j<ProposerStatus>('/api/proposer/resume', { method: 'POST' })
+      await trpc.proposerResume.mutate()
       toast.success(t('page.auto.resumedToast'))
-      invalidate('proposer')
+      void queryClient.invalidateQueries(api.proposer.pathFilter())
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
   }
   // 停=杀穿进程树（含在途施工）
   const stopLoop = async () => {
     try {
-      const r = await j<{ stopped: boolean; detail: string }>('/api/loop/stop', {
-        method: 'POST',
-      })
+      const r = await trpc.loopStop.mutate()
       toast.success(r.detail)
-      invalidate('stats')
+      void queryClient.invalidateQueries(api.stats.pathFilter())
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
   }
 
