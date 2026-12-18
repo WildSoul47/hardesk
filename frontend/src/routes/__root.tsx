@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AuthProvider, useAuth, useSignOut } from '@/lib/auth'
 import { setApiProject } from '@/lib/api'
+import { setTrpcProject } from '@/lib/trpc'
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: RootLayout,
@@ -95,6 +96,7 @@ function AppShell() {
   const projectKey = JSON.stringify([multi, current])
   useLayoutEffect(() => {
     setApiProject(current, multi)
+    setTrpcProject(current, multi)
     setReadyProject(projectKey)
   }, [current, multi, projectKey])
   const roleLabel = user.isAdmin

@@ -1,5 +1,6 @@
 // 引擎 API fetch 封装（同源 /api——dev 期 Vite 代理到 4319 serve）。
 // 批 4 tRPC 上线后逐步退役，但表单类/文件类请求仍走 REST。
+import { TRPCClientError } from '@trpc/client'
 
 /** 引擎 API 的错误：message=后端的 error 字段（人话）；errors=校验类接口一次回的全部问题（没有则为空）；
  * status=HTTP 状态码（原生认证批起携带——401 判定「未登录」用）；
@@ -54,6 +55,21 @@ export async function j<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
   return body as T;
+}
+
+/** tRPC 错误 → 现有 ApiError（批 1）：status 取 data.httpStatus；errors / reason 来自服务端
+ *  errorFormatter 合并的附加数据（固定键名）；401 与 REST 同一条硬跳登录。页面代码继续只认 ApiError。 */
+export function toApiError(err: unknown): ApiError {
+  if (err instanceof ApiError) return err;
+  if (err instanceof TRPCClientError) {
+    const data = (err.data ?? {}) as { httpStatus?: unknown; errors?: unknown; reason?: unknown };
+    const status = typeof data.httpStatus === 'number' ? data.httpStatus : 0;
+    if (status === 401) redirectToLogin();
+    const errors = Array.isArray(data.errors) ? data.errors.filter((x): x is string => typeof x === 'string') : [];
+    const code = typeof data.reason === 'string' ? data.reason : undefined;
+    return new ApiError(err.message, errors, status, code);
+  }
+  return new ApiError(err instanceof Error ? err.message : String(err));
 }
 
 export interface McpServer {

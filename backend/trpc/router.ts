@@ -76,9 +76,29 @@ function bad(message: string): never {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
 
+/** 错误附加数据（批 1）：随 TRPCError 的 cause 带到客户端，由 errorFormatter 合并进 error.data。
+ *  errors=校验类一次回全的逐条人话；reason=机器可读原因（如 ar_not_ready）；problems=结构化问题表。 */
+export interface FailData {
+  errors?: string[];
+  reason?: string;
+  problems?: unknown;
+}
+export class FailCause extends Error {
+  constructor(public readonly payload: FailData) { super('hardesk-fail'); }
+}
+/** 统一抛错辅助：code 决定 HTTP 状态，data 走 errorFormatter 合并（前端 toApiError 按固定键读） */
+export function fail(code: TRPCError['code'], message: string, data?: FailData): never {
+  throw new TRPCError({ code, message, cause: data ? new FailCause(data) : undefined });
+}
+
 export function buildAppRouter(deps: TrpcDeps) {
   const { projects, multi, registry, identity } = deps;
-  const t = initTRPC.context<{ viewer: Viewer | null }>().create();
+  const t = initTRPC.context<{ viewer: Viewer | null }>().create({
+    errorFormatter({ shape, error }) {
+      const extra = error.cause instanceof FailCause ? error.cause.payload : undefined;
+      return extra ? { ...shape, data: { ...shape.data, ...extra } } : shape;
+    },
+  });
 
   async function requireAccess(viewer: Viewer | null, action: AccessAction, schema?: string): Promise<Viewer> {
     try {

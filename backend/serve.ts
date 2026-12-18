@@ -1265,7 +1265,17 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     for (const pcx of projects.values()) { try { pcx.db.close().catch(() => { /* 已关 */ }); } catch { /* 已关 */ } }
     return rawClose(callback);
   }) as typeof server.close;
+  // 测试入口（批 1）：把 router 挂到返回的 server 上，供测试用 createCaller 直接调 procedure（仅测试环境）
+  if (process.env.NODE_ENV === 'test') {
+    (server as TestServer).appRouter = appRouter;
+  }
   return server;
+}
+
+/** 测试专用：挂在 server 上的 appRouter（非测试环境恒 undefined） */
+export type TestServer = Server & { appRouter?: ReturnType<typeof buildAppRouter> };
+export function testAppRouterOf(server: Server): ReturnType<typeof buildAppRouter> | undefined {
+  return (server as TestServer).appRouter;
 }
 
 /** cli serve 入口：起服并保持进程；有工作区注册表自动进多项目聚合模式 */
