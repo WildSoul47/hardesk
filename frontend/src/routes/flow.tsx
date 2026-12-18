@@ -95,41 +95,28 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { AgentEditorForm } from '@/components/legion/agent-editor'
 import { saveAgentCard } from '@/components/legion/save-agent'
-import type {
-  AgentCard, AgentEditPayload, ConfigResponse, SkillsResponse,
-} from '@/components/legion/types'
-import type { HarnessListResponse, RegisteredCommand } from '@/components/settings/types'
+import type { AgentEditPayload } from '@/components/legion/types'
+import type { RegisteredCommand } from '@/components/settings/types'
 import { useVt } from '@/components/task-action-modal'
 import { MaterialsEditor, TASK_SHEET_ARTIFACT, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
-import { ApiError, j, mcpRegistryQuery, type McpServer } from '@/lib/api'
-import { arConfigQuery, type ArConfigResponse } from '@/lib/ar-config'
+import { ApiError, toApiError } from '@/lib/api'
+import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { ArPanel } from '@/components/ar-panel'
 import { ArConfigDialog } from '@/components/ar-config-dialog'
 import { useAuth } from '@/lib/auth'
-import { actOnArSession, createArSession, getArSessions, type ArAction, type ArCreate, type ArSession, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
+import { actOnArSession, createArSession, type ArAction, type ArCreate, type ArSession, type ConnTarget, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
 
 export const Route = createFileRoute('/flow')({
   component: () => <FlowPage />,
 })
 
 // —— 数据面（与 serve 的 n8n 同构文档对齐） ——
-interface BoardTask {
-  id: string
-  title: string
-  status: string
-  gates?: Record<string, 'pass' | 'fail' | 'pending'>
-  station?: string | null
-  workflow?: string | null
-  archivedAt?: string | null
-}
+type BoardTask = Outputs['board'][number]
+type McpServer = Outputs['mcp']['servers'][number]
 
 /** 收官的单不再点亮节点：已合并／已废弃／已完成（不经合并走到终点），归档的也不算 */
 const isSettled = (task: BoardTask) =>
   task.status === 'merged' || task.status === 'abandoned' || task.status === 'completed' || !!task.archivedAt
-
-interface LegionDoc {
-  relations: { type: string; from: string; to: string }[]
-}
 
 // —— 工位色板/图标（批 D：emoji → SVG，lucide 单色线性图标随主题色） ——
 const STATION_KIND: Record<string, { color: string; icon: LucideIcon }> = {
@@ -244,7 +231,7 @@ function outletsOf(doc: WorkflowDoc, nodeName: string, nodeType: string, overlay
       return Object.keys(table)
         .map(Number)
         .sort((a, b) => a - b)
-        .map((oi) => ({ oi, kind: table[oi].kind, label: table[oi].label }))
+        .map((oi) => ({ oi, kind: table[oi].kind as EdgeKind, label: table[oi].label }))
     }
   }
   if (declared) {
@@ -402,7 +389,6 @@ type FlowEdgeData = {
   bad?: boolean
   inspect?: boolean // 正在看这条线的信息卡
 }
-type ConnTarget = { node: string; type?: string; index?: number }
 const edgeId = (src: string, dst: string, oi: number) => `e-${src}-${dst}-${oi}`
 
 /** 删工位：节点出列 + 它作为源的连接键整删 + 所有目标引用剔除。出口下标是语义（oi↔parameters.outputs），
@@ -547,9 +533,6 @@ function toBody(doc: WorkflowDoc) {
     ...(doc.settings ? { settings: doc.settings } : {}),
   }
 }
-
-/** 取某工作流的 GET 地址（dev 走缺省路径；与后端 GET /api/workflow 的 name 参数对齐） */
-const wfUrl = (name: string) => (name && name !== 'dev' ? `/api/workflow?name=${encodeURIComponent(name)}` : '/api/workflow')
 
 /** 两份文档的可保存内容是否相同（GET 联表附带的 resolvedCard 不算） */
 const sameDoc = (a: WorkflowDoc, b: WorkflowDoc) => JSON.stringify(toBody(a)) === JSON.stringify(toBody(b))
@@ -1424,6 +1407,7 @@ function StationDrawer(p: StationDrawerProps) {
   const { t } = useTranslation()
   const vt = useVt()
   const qc = useQueryClient()
+  const api = useTRPC()
   const node = p.name ? p.doc.nodes.find((n) => n.name === p.name) ?? null : null
   const open = !!node
   const parts = node ? node.type.split('.') : []
@@ -1503,11 +1487,7 @@ function StationDrawer(p: StationDrawerProps) {
     },
     [p.onAgentDirty],
   )
-  const agentsRes = useQuery({
-    queryKey: ['agents'],
-    queryFn: () => j<AgentCard[]>('/api/agents'),
-    enabled: open && !!node && SLOT_STATION_TYPES.has(node.type),
-  })
+  const agentsRes = useQuery(api.agents.queryOptions(undefined, { enabled: open && !!node && SLOT_STATION_TYPES.has(node.type) }))
   const agents = agentsRes.data ?? []
   const bindCard = (next: string | null) => {
     if (!node) return
@@ -1553,11 +1533,7 @@ function StationDrawer(p: StationDrawerProps) {
   // —— 工位技能：引擎当前只读规划/施工/评审，其余角色只读说明；Agent 节点的技能写在自己身上（见专用配置） ——
   const skillsStation = node ? SKILL_STATION_TYPES.has(node.type) : false
   const agentNodeOpen = node?.type === AGENT_NODE
-  const skillsRes = useQuery({
-    queryKey: ['skills'],
-    queryFn: () => j<SkillsResponse>('/api/skills'),
-    enabled: open && (skillsStation || slotStation || agentNodeOpen),
-  })
+  const skillsRes = useQuery(api.skills.queryOptions(undefined, { enabled: open && (skillsStation || slotStation || agentNodeOpen) }))
   const boundSkills = new Set(
     Array.isArray(node?.parameters.skills) ? node!.parameters.skills.filter((s): s is string => typeof s === 'string') : [],
   )
@@ -1571,12 +1547,8 @@ function StationDrawer(p: StationDrawerProps) {
 
   // —— Agent 定义：嵌军团页同一份编辑表单，同一条 saveAgentCard 产道（GET+PUT /api/config）。
   //    非挂卡角色（PM/规划/施工/评审）的挂卡选择只读，但生效卡（全局配置槽解析出的那张）仍可在此编辑 ——
-  const configRes = useQuery({
-    queryKey: ['config'],
-    queryFn: () => j<ConfigResponse>('/api/config'),
-    // 共享卡编辑面（有生效卡槽的工位）＋手搭管线节点（Agent 选模型、脚本选命令）都要读项目配置
-    enabled: open && (slotStation || agentNodeOpen || node?.type === SCRIPT_NODE),
-  })
+  // 共享卡编辑面（有生效卡槽的工位）＋手搭管线节点（Agent 选模型、脚本选命令）都要读项目配置
+  const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && (slotStation || agentNodeOpen || node?.type === SCRIPT_NODE) }))
   const effective = node ? effectiveCardOf(node.type, cardSlug, configRes.data?.config) : null
   const card = effective ? agents.find((a) => a.slug === effective.slug) ?? null : null
   const sharing =
@@ -1593,14 +1565,12 @@ function StationDrawer(p: StationDrawerProps) {
           })
           .map((n) => n.name)
       : []
-  const harnessRes = useQuery({
-    queryKey: ['harness-list'],
-    queryFn: () => j<HarnessListResponse>('/api/harness/list'),
-    enabled: open && !!card,
-  })
+  const harnessRes = useQuery(api.harnessList.queryOptions(undefined, { enabled: open && !!card }))
   const modelOptions = useMemo(() => {
     const models = new Set<string>()
-    const harnesses = configRes.data?.config?.harnesses
+    const harnesses = configRes.data?.config?.harnesses as
+      | Record<string, { providers?: Record<string, { models?: string[] }> }>
+      | undefined
     if (harnesses) {
       for (const h of Object.values(harnesses)) {
         for (const prov of Object.values(h?.providers ?? {})) {
@@ -1623,7 +1593,7 @@ function StationDrawer(p: StationDrawerProps) {
   //    脚本节点的命令取项目登记的 commands；MCP 取全局登记里启用的（只有不带工具的 Agent 用得上） ——
   const nodeModelOptions = useMemo(
     () =>
-      Object.entries(configRes.data?.config?.harnesses?.pi?.providers ?? {}).flatMap(([provider, pc]) =>
+      Object.entries((configRes.data?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[] }>).flatMap(([provider, pc]) =>
         (pc?.models ?? []).map((m) => ({ value: m, label: `${m}（${provider}）` })),
       ),
     [configRes.data],
@@ -1635,18 +1605,18 @@ function StationDrawer(p: StationDrawerProps) {
   ]), [harnessRes.data, configRes.data])
   const registeredCommands = (configRes.data?.config as { commands?: RegisteredCommand[] } | undefined)?.commands
   const nodeMcpEnabled = open && agentNodeOpen && !!node && agentAccessOf(node) === 'none'
-  const mcpRes = useQuery({ ...mcpRegistryQuery, enabled: nodeMcpEnabled })
+  const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: nodeMcpEnabled }))
   const saveCard = useMutation({
     mutationFn: (payload: AgentEditPayload) => saveAgentCard(payload, vt('page.legion.toast.notFound', { slug: payload.slug })),
     onSuccess: (res) => {
       if (Array.isArray(res.warnings) && res.warnings.length) toast.warning(res.warnings.join('；'))
       if (res.restartRequired) toast.warning(t('page.legion.toast.savedRestart', { slug: cardSlug ?? '' }))
       else toast.success(t('page.legion.toast.savedNoRestart', { slug: cardSlug ?? '' }))
-      void qc.invalidateQueries({ queryKey: ['agents'] })
-      void qc.invalidateQueries({ queryKey: ['config'] })
-      void qc.invalidateQueries({ queryKey: ['skills'] })
+      void qc.invalidateQueries(api.agents.pathFilter())
+      void qc.invalidateQueries(api.config.pathFilter())
+      void qc.invalidateQueries(api.skills.pathFilter())
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: (e) => toast.error(toApiError(e).message),
   })
   const saveAgent = (payload: AgentEditPayload) => {
     setConfirmAsk({
@@ -2046,7 +2016,8 @@ function FlowBridge({ onReady }: { onReady: (api: FlowBridgeApi) => void }) {
 function FlowPage() {
   const { t } = useTranslation()
   const vt = useVt()
-  const { current: project, me, isAdmin: canManageAr } = useAuth()
+  const { current: project, isAdmin: canManageAr } = useAuth()
+  const api = useTRPC()
   const [activeWf, setActiveWf] = useState('dev')
   const [arMode, setArMode] = useState(false)
   const [arId, setArId] = useState<string | null>(null)
@@ -2156,31 +2127,18 @@ function FlowPage() {
     empty: t('page.components.intake.rowEmpty'),
   })
 
-  const wfList = useQuery({
-    queryKey: ['workflows'],
-    queryFn: () =>
-      j<{ workflows: { file: string; name: string; description: string; broken?: boolean }[] }>('/api/workflows'),
-  })
+  const wfList = useQuery(api.workflows.queryOptions())
   const queryClient = useQueryClient()
-  const arKey = ['ar-sessions', me?.user.id, me?.multi, project] as const
-  const arList = useQuery({
-    queryKey: arKey,
-    queryFn: ({ signal }) => getArSessions(signal),
-    enabled: arMode,
-    retry: false,
-  })
+  const arListKey = api.arList.queryKey(undefined)
+  const arList = useQuery(api.arList.queryOptions(undefined, { enabled: arMode, retry: false }))
   const arSessions = arList.data?.sessions ?? []
   const arSession = arSessions.find((session) => session.id === arId)
   // 就绪与否每次按服务器现状现算：删了供应商或 Key，这边下一次重拉就会跟上
-  const arConfig = useQuery({ ...arConfigQuery, enabled: canManageAr, retry: false })
+  const arConfig = useQuery(api.arConfig.queryOptions(undefined, { enabled: canManageAr, retry: false }))
   const arReady = arConfig.data?.readiness.ready === true
   const arNotReady = arConfig.data && !arConfig.data.readiness.ready ? arConfig.data.readiness.problems.map((problem) => problem.text) : []
   const arOutOfDate = !!(arSession && baseDoc && !sameDoc(baseDoc, arSession.doc))
-  const wfQuery = useQuery({
-    queryKey: ['workflow', activeWf],
-    queryFn: () => j<WorkflowDoc>(wfUrl(activeWf)),
-    enabled: !newWf && !arMode,
-  })
+  const wfQuery = useQuery(api.workflow.queryOptions({ name: activeWf }, { enabled: !newWf && !arMode }))
   // 服务器文档只在「没有未保存改动」时采纳（初载、切换工作流、空闲时的重拉）。脏时重拉回来的数据不动本地——
   // 否则断网重连一次，手上的改动就静默没了。与服务器是否分叉另算（serverChanged），交人裁决。
   useEffect(() => {
@@ -2265,7 +2223,7 @@ function FlowPage() {
   }
   const selectArSession = async (id: string) => {
     if (!arMode || arRequest.current) return false
-    const session = queryClient.getQueryData<{ sessions: ArSession[] }>(arKey)?.sessions.find((item) => item.id === id)
+    const session = queryClient.getQueryData(arListKey)?.sessions.find((item) => item.id === id)
     if (!session) return false
     if ((dirty || agentCardDirty) && !(await askLeave(session.name))) return false
     setArId(id)
@@ -2278,8 +2236,8 @@ function FlowPage() {
     setOpenedArWorkflow(name)
     setActiveWf(name)
     replaceCanvas(null)
-    void queryClient.invalidateQueries({ queryKey: ['workflow', name], exact: true })
-    void queryClient.invalidateQueries({ queryKey: ['workflows'] })
+    void queryClient.invalidateQueries({ queryKey: api.workflow.queryKey({ name }) })
+    void queryClient.invalidateQueries(api.workflows.pathFilter())
   }
   const goToOpenedWorkflow = async (name: string) => {
     if (arRequest.current) return
@@ -2295,7 +2253,7 @@ function FlowPage() {
   }, [doc, dirty, arMode, arId, project])
   useLayoutEffect(() => () => { arRequest.current = null }, [])
   const cacheArSession = (session: ArSession) => {
-    queryClient.setQueryData<{ sessions: ArSession[] }>(arKey, (previous) => {
+    queryClient.setQueryData(arListKey, (previous) => {
       const sessions = previous?.sessions ?? []
       if (sessions.some((item) => item.id === session.id && item.revision > session.revision)) return previous
       return { sessions: [session, ...sessions.filter((item) => item.id !== session.id)] }
@@ -2315,14 +2273,14 @@ function FlowPage() {
     setArError(null)
     try {
       // Cancel older GETs started before this write; an explicit refresh after a conflict is safe.
-      await queryClient.cancelQueries({ queryKey: arKey, exact: true })
+      await queryClient.cancelQueries({ queryKey: arListKey, exact: true })
       if (!stillCurrent()) return false
       const { session } = await request()
       if (!stillCurrent()) return false
-      await queryClient.cancelQueries({ queryKey: arKey, exact: true })
+      await queryClient.cancelQueries({ queryKey: arListKey, exact: true })
       if (!stillCurrent()) return false
       cacheArSession(session)
-      const latest = queryClient.getQueryData<{ sessions: ArSession[] }>(arKey)?.sessions.find((item) => item.id === session.id)
+      const latest = queryClient.getQueryData(arListKey)?.sessions.find((item) => item.id === session.id)
       if (latest?.revision !== session.revision) return false
       apply(session)
       return true
@@ -2331,7 +2289,7 @@ function FlowPage() {
         setArError(error instanceof Error ? error.message : String(error))
         void arList.refetch()
         // 三支柱在讨论途中失去了运行条件：重拉就绪状态，面板会给出提示和去处
-        if (error instanceof ApiError && error.code === 'ar_not_ready') void queryClient.invalidateQueries({ queryKey: ['ar-config'] })
+        if (error instanceof ApiError && error.code === 'ar_not_ready') void queryClient.invalidateQueries(api.arConfig.pathFilter())
       }
       return false
     } finally {
@@ -2447,18 +2405,15 @@ function FlowPage() {
     setFiling(true)
     try {
       const materials = filledMaterials(fileMaterials)
-      const r = await j<{ filed: string; title: string }>('/api/tasks', {
-        method: 'POST',
-        body: JSON.stringify({ title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf, ...(materials.length ? { materials } : {}) }),
-      })
+      const r = await trpc.fileTask.mutate({ title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf, ...(materials.length ? { materials } : {}) })
       toast.success(vt('page.flow.filedToast', { id: r.filed.slice(0, 8), title: r.title, name: activeWf }))
       setFileAsk(false)
       setFileTitle('')
       setFileAccept('')
       setFileMaterials([emptyMaterial()])
-      void queryClient.invalidateQueries({ queryKey: ['board'] })
+      void queryClient.invalidateQueries(api.board.pathFilter())
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     } finally {
       setFiling(false)
     }
@@ -2493,12 +2448,13 @@ function FlowPage() {
     }
     const timer = setTimeout(async () => {
       try {
-        await j('/api/workflow/validate', { method: 'POST', body: JSON.stringify(toBody(doc)) })
+        await trpc.validateWorkflow.mutate({ doc: toBody(doc) })
         settle('ok')
       } catch (e) {
-        if (e instanceof TypeError) return settle('unknown') // fetch 断网
+        const err = toApiError(e)
+        if (err.status === 0) return settle('unknown') // 网络失败/无响应：不冒充校验结论
         // 后端一次回全部问题（errors 数组）；只拿到一句或只有状态码时按一条处理
-        const list = e instanceof ApiError && e.errors.length ? e.errors : [e instanceof Error ? e.message : String(e)]
+        const list = err.errors.length ? err.errors : [err.message]
         if (list.length === 1 && /^\d+$/.test(list[0])) return settle('unknown') // 只拿到状态码=后端没给人话
         settle('bad', list.map((message) => locateIssue(message, doc)))
       }
@@ -2537,20 +2493,10 @@ function FlowPage() {
   }, [verdict, fresh])
 
   // 工位活体计数（Slice 6 精确版）：按任务 station 字段（DAG 节点名）计数，5s 轮询
-  const board = useQuery({
-    queryKey: ['board'],
-    queryFn: () => j<BoardTask[]>('/api/board'),
-    refetchInterval: 5_000,
-  })
+  const board = useQuery(api.board.queryOptions(undefined, { refetchInterval: 5_000 }))
 
   // 组织关系图层（叠加，默认关；端点 404/异常则整功能隐去）
-  const legion = useQuery({
-    queryKey: ['legion-org'],
-    queryFn: () => j<LegionDoc>('/api/legion'),
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchInterval: 60_000,
-  })
+  const legion = useQuery(api.legion.queryOptions(undefined, { retry: false, refetchOnWindowFocus: false, refetchInterval: 60_000 }))
 
   // 每个节点上的在途单拆两份：正在跑的（绿灯转圈）和停在「等人」的（黄灯静止）
   const stationTasks = useMemo(() => {
@@ -2714,15 +2660,15 @@ function FlowPage() {
       // 保存前核对服务器现况：工作流文件没有版本号、后写者赢——有人在我们改动期间写过就不硬覆盖，
       // 把现况写进缓存让 serverChanged 成立，提示条交人裁决。核不到（网络）就照常走 PUT，由 PUT 报错。
       if (!overwrite && baseDoc) {
-        const latest = await j<WorkflowDoc>(wfUrl(activeWf)).catch(() => null)
+        const latest = await trpc.workflow.query({ name: activeWf }).catch(() => null)
         if (latest && !sameDoc(latest, baseDoc)) {
-          queryClient.setQueryData(['workflow', activeWf], latest)
+          queryClient.setQueryData(api.workflow.queryKey({ name: activeWf }), latest)
           return
         }
       }
-      await j('/api/workflow', { method: 'PUT', body: JSON.stringify(toBody(doc)) })
+      await trpc.putWorkflow.mutate({ doc: toBody(doc) })
       // 顺序不能反：缓存先同步成本地这份，再摘脏标——不脏时采纳到的才是刚保存的这份，不是陈旧缓存
-      queryClient.setQueryData(['workflow', activeWf], doc)
+      queryClient.setQueryData(api.workflow.queryKey({ name: activeWf }), doc as Outputs['workflow'])
       setBaseDoc(doc)
       saveRev.current++
       toast.success(born ? vt('page.flow.workflowCreated', { name: born }) : t('page.flow.savedToast'))
@@ -2731,8 +2677,8 @@ function FlowPage() {
       if (born) {
         // 新流程的第一下保存：先把这一条补进清单缓存，再摘「未保存」页签。清单要等下面的重拉才带上新文件，
         // 中间那一帧里当前流程「不在清单、也不脏」，「缺省页签」会把人切到清单第一条去。
-        queryClient.setQueryData<{ workflows: { file: string; name: string; description: string; broken?: boolean }[] }>(
-          ['workflows'],
+        queryClient.setQueryData(
+          api.workflows.queryKey(undefined),
           (old) => (old && !old.workflows.some((w) => w.file === born)
             ? { ...old, workflows: [...old.workflows, { file: born, name: doc.name, description: doc.description ?? '' }] }
             : old),
@@ -2740,23 +2686,24 @@ function FlowPage() {
         setNewWf(null)
       }
       // 清单重拉：新流程进页签；修好的坏流程摘掉「有问题」、提单恢复
-      void queryClient.invalidateQueries({ queryKey: ['workflows'] })
+      void queryClient.invalidateQueries(api.workflows.pathFilter())
     } catch (e) {
+      const err = toApiError(e)
       // 三支柱在编辑期间失去了运行条件：新流程这一下存不进去，给出配置的去处（已有流程不受影响）
-      if (e instanceof ApiError && e.code === 'ar_not_ready') {
-        toast.error(e.message)
-        void queryClient.invalidateQueries({ queryKey: ['ar-config'] })
+      if (err.code === 'ar_not_ready') {
+        toast.error(err.message)
+        void queryClient.invalidateQueries(api.arConfig.pathFilter())
         setPendingCreate(null)
         setArConfigOpen(true)
         return
       }
       // 校验不过时后端一次回全部问题：逐条列出（只有一句就照旧）
-      const list = e instanceof ApiError && e.errors.length > 1 ? e.errors : []
+      const list = err.errors.length > 1 ? err.errors : []
       toast.error(
         list.length ? (
           <span className="whitespace-pre-line">{list.map((m) => `• ${m}`).join('\n')}</span>
         ) : (
-          e instanceof Error ? e.message : String(e)
+          err.message
         ),
       )
     } finally {
@@ -3132,8 +3079,8 @@ function FlowPage() {
       position = [position[0] + 48, position[1] + 72]
     }
     // Agent 节点的起始模型：项目配置已在缓存里（开过抽屉/设置页）就取 Pi 供应商登记的第一个模型，省一步；抽屉里可换
-    const cachedConfig = preset.type === AGENT_NODE ? queryClient.getQueryData<ConfigResponse>(['config']) : undefined
-    const firstModel = Object.values(cachedConfig?.config?.harnesses?.pi?.providers ?? {}).flatMap((p) => p?.models ?? [])[0]
+    const cachedConfig = preset.type === AGENT_NODE ? queryClient.getQueryData(api.config.queryKey(undefined)) : undefined
+    const firstModel = Object.values((cachedConfig?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[] }>).flatMap((p) => p?.models ?? [])[0]
     const params = preset.params ? preset.params(t, name) : preset.card ? { card: preset.card } : {}
     if (arMode && preset.type === AGENT_NODE) Object.assign(params, { access: 'none' })
     setAddAsk(false)
@@ -3586,10 +3533,10 @@ function FlowPage() {
             if (next) return
             const mode = pendingCreate
             setPendingCreate(null)
-            const ready = queryClient.getQueryData<ArConfigResponse>(['ar-config'])?.readiness.ready
+            const ready = queryClient.getQueryData(api.arConfig.queryKey(undefined))?.readiness.ready
             if (mode && ready) beginCreate(mode)
           }}
-          onEnabled={() => void queryClient.invalidateQueries({ queryKey: ['ar-config'] })}
+          onEnabled={() => void queryClient.invalidateQueries(api.arConfig.pathFilter())}
         />
       )}
       {/* 新建流程：起个名字就是一份「进件→完成」的草稿，保存才落成文件 */}

@@ -17,8 +17,9 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ThinkingSelect } from '@/components/thinking-select'
 import { thinkingChoices } from '@/lib/thinking'
 import { ApiError } from '@/lib/api'
+import { useTRPC } from '@/lib/trpc'
 import {
-  AR_CONFIG_ROLES, arConfigQuery, checkArPillar, deleteArProvider, enableArConfig, probeArProvider, saveArDraft, saveArProvider,
+  AR_CONFIG_ROLES, checkArPillar, deleteArProvider, enableArConfig, probeArProvider, saveArDraft, saveArProvider,
   type ArConfigResponse, type ArConfigRole, type ArPillarConfig, type ArPillarSet, type ArProviderView, type ArProbeResult,
 } from '@/lib/ar-config'
 
@@ -40,7 +41,8 @@ const sameList = (a: string[], b: string[]) => JSON.stringify([...a].sort()) ===
 
 export function ArConfigDialog({ open, onOpenChange, onEnabled }: ArConfigDialogProps) {
   const { t } = useTranslation()
-  const config = useQuery({ ...arConfigQuery, enabled: open })
+  const api = useTRPC()
+  const config = useQuery(api.arConfig.queryOptions(undefined, { enabled: open }))
   // 验证进行中不许关窗：请求已经发出，关掉并不等于取消，启用会照常完成。
   const [busy, setBusy] = useState(false)
   // 草稿被人抢先改过时换一个种子键：内层按服务器现状重新起表单，不带旧输入。
@@ -99,6 +101,7 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
   const defaults = data.responsibilities
   const [form, setForm] = useState<ArPillarSet>(() => data.state.draft ?? {
     arbp: { harness: 'pi', modelRef: '' }, coe: { harness: 'pi', modelRef: '' }, services: { harness: 'pi', modelRef: '' },
@@ -141,7 +144,7 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
 
   const readiness = data.readiness
   const replace = (state: ArConfigResponse['state'], next?: ArConfigResponse['readiness']) =>
-    qc.setQueryData<ArConfigResponse>(['ar-config'], (old) => (old ? { ...old, state, ...(next ? { readiness: next } : {}) } : old))
+    qc.setQueryData(api.arConfig.queryKey(undefined), (old) => (old ? { ...old, state, ...(next ? { readiness: next } : {}) } : old))
 
   const saveDraft = () => run('save', async () => {
     const { state } = await saveArDraft(normalized, data.state.revision)
@@ -162,7 +165,7 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
       setRunning(role)
       const result = await checkArPillar(role)
       revision = result.revision
-      qc.setQueryData<ArConfigResponse>(['ar-config'], (old) => (old ? { ...old, state: { ...old.state, revision,
+      qc.setQueryData(api.arConfig.queryKey(undefined), (old) => (old ? { ...old, state: { ...old.state, revision,
         checks: { ...old.state.checks, [role]: { hash: '', at: new Date().toISOString(), by: '', ok: result.ok, message: result.message } } } } : old))
       if (!result.ok) allOk = false
     }
@@ -220,7 +223,7 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
                     value={form[role].thinking ?? ''}
                     choices={thinkingChoices({}, form[role].modelRef, form[role].thinking)}
                     disabled={busy}
-                    onValueChange={(v) => patch(role, { thinking: v || undefined })}
+                    onValueChange={(v) => patch(role, { thinking: (v || undefined) as ArPillarConfig['thinking'] })}
                   />
                 </Field>
               </div>
@@ -257,7 +260,7 @@ function ArConfigForm({ data, onBusyChange, onClose, onStale, onEnabled }: {
           {providersOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
           {t('page.flow.arConfig.providers')}
         </button>
-        {providersOpen && <Providers data={data} busy={busy} onChange={() => void qc.invalidateQueries({ queryKey: ['ar-config'] })} />}
+        {providersOpen && <Providers data={data} busy={busy} onChange={() => void qc.invalidateQueries(api.arConfig.pathFilter())} />}
       </section>
 
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}

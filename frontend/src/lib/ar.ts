@@ -1,52 +1,23 @@
-import { j } from '@/lib/api'
+// AR 三支柱会话的数据面（tRPC：arList / arCreate / arAct）。错误经 toApiError 转成 ApiError（保留 code/status）。
+import { toApiError } from '@/lib/api'
+import { trpc, type Outputs } from '@/lib/trpc'
 
-export interface WorkflowNodeDoc {
-  name: string
-  type: string
-  typeVersion: number
-  position: [number, number]
-  parameters: Record<string, unknown>
-  resolvedCard?: { slug: string; model_ref: string } | null
-}
+/** 连线目标（本地草稿允许缺 type/index——引擎与校验器按 main/0 补齐） */
+export type ConnTarget = { node: string; type?: string; index?: number }
 
-export type EdgeKind = 'flow' | 'reject' | 'approve' | 'trigger'
-
-export interface WorkflowDoc {
-  name: string
-  description?: string
-  nodes: WorkflowNodeDoc[]
-  connections: Record<string, Record<string, ({ node: string; type?: string; index?: number }[] | null)[]>>
-  settings?: Record<string, unknown>
-  // Derived by the workflow GET endpoint; not persisted in either document.
-  edgeKinds?: Record<string, Record<string, { kind: EdgeKind; label: string | null }>>
+type WorkflowApi = Outputs['workflow']
+/** 工作流文档（GET 派生字段 edgeKinds/issues 不在文件里——新建草稿没有，故为可选；connections 用宽松的 ConnTarget） */
+export type WorkflowDoc = Omit<WorkflowApi, 'edgeKinds' | 'issues' | 'connections'> & {
+  connections: Record<string, Record<string, (ConnTarget[] | null)[]>>
+  edgeKinds?: WorkflowApi['edgeKinds']
   issues?: string[]
 }
+export type WorkflowNodeDoc = WorkflowDoc['nodes'][number]
 
-type ArPillar = 'arbp' | 'coe' | 'services'
-type ArRole = ArPillar | 'human' | 'system'
-type ArNote = { role: ArRole; text: string }
+/** 前端只认已接线的四种边类型（escalate/delegate 未接线；后端派生表已把未接线/未知类型按传递回退） */
+export type EdgeKind = 'flow' | 'reject' | 'approve' | 'trigger'
 
-export interface ArSession {
-  id: string
-  goal: string
-  name: string
-  /** 这一轮用的三支柱配置版本（每轮开始时取当前启用的版本） */
-  configVersion: number
-  revision: number
-  version: number
-  confirmedVersion: number | null
-  status: 'idle' | 'running' | 'waiting' | 'ready' | 'failed' | 'opened'
-  round: number
-  doc: WorkflowDoc
-  messages: ArNote[]
-  /** raisedBy：哪几根支柱都提过这个问题（第一个是提出者）；旧会话没有这个字段 */
-  questions: { id: string; text: string; recommendation: string; impact: string; role: ArPillar; dependsOn: string[]; raisedBy?: ArPillar[] }[]
-  decisions: { id: string; text: string; answer: string; role: ArRole; round: number }[]
-  issues: string[]
-  designIssues?: string[]
-  diagnosis: ArNote[]
-  opened: string | null
-}
+export type ArSession = Outputs['arList']['sessions'][number]
 
 /** 开一场建线讨论只说目标：三支柱用实例里已启用的配置，不再由会话选模型 */
 export type ArCreate = Pick<ArSession, 'goal' | 'name'>
@@ -56,14 +27,26 @@ export type ArAction =
   | { action: 'save'; doc: WorkflowDoc }
   | { action: 'reopen'; questionId: string }
 
-export const getArSessions = (signal?: AbortSignal) => j<{ sessions: ArSession[] }>('/api/ar', { signal })
+export const getArSessions = async (signal?: AbortSignal) => {
+  try {
+    return await trpc.arList.query(undefined, { signal })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
-export const createArSession = (input: ArCreate) => j<{ session: ArSession }>('/api/ar', {
-  method: 'POST',
-  body: JSON.stringify(input),
-})
+export const createArSession = async (input: ArCreate) => {
+  try {
+    return await trpc.arCreate.mutate({ input })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
-export const actOnArSession = (session: ArSession, payload: ArAction) => j<{ session: ArSession }>(`/api/ar/${encodeURIComponent(session.id)}`, {
-  method: 'POST',
-  body: JSON.stringify({ ...payload, revision: session.revision }),
-})
+export const actOnArSession = async (session: ArSession, payload: ArAction) => {
+  try {
+    return await trpc.arAct.mutate({ id: session.id, input: { ...payload, revision: session.revision } })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}

@@ -1,86 +1,69 @@
-// AR 三支柱的实例级配置：整个 Hardesk 实例一套，所有项目共用（后端 backend/ar-config.ts 的前端形状）。
-import { j } from '@/lib/api'
+// AR 三支柱的实例级配置（tRPC：arConfig / arConfigDraft / arConfigCheck / arConfigEnable / arProvider*）。
+// 形状从路由器推导（Outputs），不再手抄后端接口；错误经 toApiError 转 ApiError（保留 status/code）。
+import { toApiError } from '@/lib/api'
+import { trpc, type Outputs } from '@/lib/trpc'
 
 export type ArConfigRole = 'arbp' | 'coe' | 'services'
 export const AR_CONFIG_ROLES: ArConfigRole[] = ['arbp', 'coe', 'services']
 
-/** 每根支柱：执行器（首版只有 Pi）+ 模型 + 可选的职责说明（缺省用内置文案） */
-export interface ArPillarConfig {
-  harness: 'pi'
-  modelRef: string
-  responsibility?: string
-  /** 思考档位（如 'low'）：这根支柱自己选的；没有＝执行器缺省 */
-  thinking?: string
-}
-export type ArPillarSet = Record<ArConfigRole, ArPillarConfig>
-export interface ArEnabled {
-  version: number
-  pillars: ArPillarSet
-  verifiedAt: string
-  verifiedBy: string
-}
-/** 一次验证的结果；hash 绑定被验证的那份草稿 */
-export interface ArPillarCheck {
-  hash: string
-  at: string
-  by: string
-  ok: boolean
-  message: string
-}
-export interface ArConfigState {
-  revision: number
-  draft: ArPillarSet | null
-  enabled: ArEnabled | null
-  checks: Partial<Record<ArConfigRole, ArPillarCheck>>
-}
-export interface ArProviderView {
-  name: string
-  baseURL: string
-  models: string[]
-  apiKeyEnv: string
-  keyConfigured: boolean
-  keySource: 'file' | 'env' | 'none'
-  keyMasked: string | null
-}
-export interface ArProblem {
-  role?: ArConfigRole
-  text: string
-}
-export type ArReadiness = { ready: true; version: number } | { ready: false; problems: ArProblem[] }
-export interface ArConfigResponse {
-  state: ArConfigState
-  providers: ArProviderView[]
-  /** 内置的职责说明：界面据此预填，并提供「恢复默认」 */
-  responsibilities: Record<ArConfigRole, string>
-  readiness: ArReadiness
-}
-export interface ArProbeResult {
-  status: 'connected' | 'auth_error' | 'unreachable'
-  models?: string[]
-  detail?: string
-}
+type ArConfigApi = Outputs['arConfig']
+export type ArConfigResponse = ArConfigApi
+export type ArConfigState = ArConfigApi['state']
+export type ArPillarSet = NonNullable<ArConfigState['draft']>
+export type ArPillarConfig = ArPillarSet[ArConfigRole]
+export type ArEnabled = NonNullable<ArConfigState['enabled']>
+export type ArPillarCheck = NonNullable<ArConfigState['checks'][ArConfigRole]>
+export type ArProviderView = ArConfigApi['providers'][number]
+export type ArReadiness = ArConfigApi['readiness']
+export type ArProblem = Extract<ArReadiness, { ready: false }>['problems'][number]
+export type ArProbeResult = Outputs['arProviderProbe']
 export type ArProviderInput = { name: string; baseURL: string; models: string[]; apiKey?: string }
 
-export const arConfigQuery = {
-  queryKey: ['ar-config'] as const,
-  queryFn: ({ signal }: { signal: AbortSignal }) => j<ArConfigResponse>('/api/ar-config', { signal }),
+export const saveArDraft = async (config: ArPillarSet, revision: number) => {
+  try {
+    return await trpc.arConfigDraft.mutate({ config, revision })
+  } catch (e) {
+    throw toApiError(e)
+  }
 }
 
-export const saveArDraft = (config: ArPillarSet, revision: number) =>
-  j<{ state: ArConfigState }>('/api/ar-config/draft', { method: 'PUT', body: JSON.stringify({ config, revision }) })
+export const checkArPillar = async (role: ArConfigRole) => {
+  try {
+    return await trpc.arConfigCheck.mutate({ role })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
-export const checkArPillar = (role: ArConfigRole) =>
-  j<{ ok: boolean; message: string; revision: number }>('/api/ar-config/check', { method: 'POST', body: JSON.stringify({ role }) })
+export const enableArConfig = async (revision: number) => {
+  try {
+    return await trpc.arConfigEnable.mutate({ revision })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
-export const enableArConfig = (revision: number) =>
-  j<{ state: ArConfigState; readiness: ArReadiness }>('/api/ar-config/enable', { method: 'POST', body: JSON.stringify({ revision }) })
+export const saveArProvider = async (input: ArProviderInput) => {
+  try {
+    return await trpc.arProviderUpsert.mutate({ body: input })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
-export const saveArProvider = (input: ArProviderInput) =>
-  j<{ provider: ArProviderView }>('/api/ar-providers', { method: 'POST', body: JSON.stringify(input) })
-
-export const deleteArProvider = (name: string) =>
-  j<{ ok: true }>(`/api/ar-providers/${encodeURIComponent(name)}`, { method: 'DELETE' })
+export const deleteArProvider = async (name: string) => {
+  try {
+    return await trpc.arProviderDelete.mutate({ name })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
 
 /** 先测后存：未保存的供应商须同时给地址与明文 key；已存的只给名字=用已存的 key 测已存的地址 */
-export const probeArProvider = (input: { name?: string; baseURL?: string; apiKey?: string }) =>
-  j<ArProbeResult>('/api/ar-providers/probe', { method: 'POST', body: JSON.stringify(input) })
+export const probeArProvider = async (input: { name?: string; baseURL?: string; apiKey?: string }) => {
+  try {
+    return await trpc.arProviderProbe.mutate({ body: input })
+  } catch (e) {
+    throw toApiError(e)
+  }
+}
