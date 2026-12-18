@@ -29,44 +29,27 @@ import {
 } from '@/components/ui/dialog'
 import { useVt } from '@/components/task-action-modal'
 import { MaterialsEditor, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/ask')({
   component: () => <AskPage />,
 })
 
-interface AgentCard {
-  slug: string
-  name: string
-  role: string
-  skills?: (string | { identifier: string; mode?: string })[] | null
-  mode?: 'auto' | 'plan' | 'ask' | 'implement' | null
-}
+type AgentCard = Outputs['agents'][number]
 
 interface ChatMsg {
   role: 'user' | 'agent'
   text: string
 }
 
-/** GET /api/workflows → workflows[]（file=去 .json 的文件名；name/description 人话） */
-interface WorkflowInfo {
-  file: string
-  name: string
-  description: string
-}
-
 function AskPage() {
   const { t } = useTranslation()
   const vt = useVt()
-  const agents = useQuery({
-    queryKey: ['agents'],
-    queryFn: () => j<AgentCard[]>('/api/agents'),
-  })
-  // 进件可选工作流（后端手搭管线列表；['workflows'] 键供其他页复用缓存）
-  const workflows = useQuery({
-    queryKey: ['workflows'],
-    queryFn: () => j<{ workflows: WorkflowInfo[]; default: string }>('/api/workflows'),
-  })
+  const api = useTRPC()
+  const agents = useQuery(api.agents.queryOptions())
+  // 进件可选工作流（后端手搭管线列表）
+  const workflows = useQuery(api.workflows.queryOptions())
 
   const cards = agents.data ?? []
   const [slug, setSlug] = useState<string | null>(null)
@@ -118,10 +101,7 @@ function AskPage() {
     setLoading(true)
     const card = cards.find((c) => c.slug === slug)
     try {
-      const r = await j<{ answer: string }>('/api/ask', {
-        method: 'POST',
-        body: JSON.stringify({ q: question, slug }),
-      })
+      const r = await trpc.ask.mutate({ q: question, slug })
       setMessages((prev) => [
         ...prev,
         {
@@ -132,7 +112,7 @@ function AskPage() {
     } catch (e) {
       setMessages((prev) => [
         ...prev,
-        { role: 'agent', text: `⚠ ${e instanceof Error ? e.message : String(e)}` },
+        { role: 'agent', text: `⚠ ${toApiError(e).message}` },
       ])
     }
     setLoading(false)
@@ -143,15 +123,12 @@ function AskPage() {
     setFiling(true)
     try {
       const materials = filledMaterials(fileMaterials)
-      const r = await j<{ filed: string; title: string }>('/api/tasks', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: fileTitle.trim(),
-          acceptanceCriteria: fileAccept.trim(),
-          // 选了手搭管线才带 workflow；空串=默认开发线（不带字段）
-          ...(fileWorkflow ? { workflow: fileWorkflow } : {}),
-          ...(materials.length ? { materials } : {}),
-        }),
+      const r = await trpc.fileTask.mutate({
+        title: fileTitle.trim(),
+        acceptanceCriteria: fileAccept.trim(),
+        // 选了手搭管线才带 workflow；空串=默认开发线（不带字段）
+        ...(fileWorkflow ? { workflow: fileWorkflow } : {}),
+        ...(materials.length ? { materials } : {}),
       })
       const wfName = selectedWorkflow?.name
       toast.success(
@@ -166,7 +143,7 @@ function AskPage() {
       setFileWorkflow('')
       setFileMaterials([emptyMaterial()])
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
     setFiling(false)
   }

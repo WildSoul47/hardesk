@@ -9,7 +9,7 @@ import { Bot, ChartColumn, Cog, HeartPulse, Plug, Puzzle, Search, Terminal, Wren
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
-import { j, mcpRegistryQuery } from '@/lib/api'
+import { useTRPC } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { cn } from 'cn'
 import { GeneralSection } from '@/components/settings/general-section'
@@ -20,9 +20,6 @@ import { McpSection } from '@/components/settings/mcp-section'
 import { CommandsSection, readCommands } from '@/components/settings/commands-section'
 import { HarnessSection } from '@/components/settings/harness-section'
 import { UsageSection } from '@/components/settings/usage-section'
-import type {
-  AgentHarnessRef, ConfigResponse, HarnessListResponse, InsightsResponse, SkillsResponse, StatsInfo,
-} from '@/components/settings/types'
 
 export const Route = createFileRoute('/settings')({
   component: () => <SettingsPage />,
@@ -41,17 +38,18 @@ interface NavItem {
 function SettingsPage() {
   const { t } = useTranslation()
   const { isAdmin } = useAuth()
+  const api = useTRPC()
   const [active, setActive] = useState<SectionKey>('general')
   const [navQuery, setNavQuery] = useState('')
 
-  // 数据面（本地轻量 GET，与 Vue 版一致并行全量；react-query 缓存 + 失效复用）
-  const harnessList = useQuery({ queryKey: ['harness-list'], queryFn: () => j<HarnessListResponse>('/api/harness/list') })
-  const skillsRes = useQuery({ queryKey: ['skills'], queryFn: () => j<SkillsResponse>('/api/skills') })
-  const mcpRes = useQuery({ ...mcpRegistryQuery, enabled: isAdmin })
-  const statsRes = useQuery({ queryKey: ['stats'], queryFn: () => j<StatsInfo>('/api/stats') })
-  const insightsRes = useQuery({ queryKey: ['insights'], queryFn: () => j<InsightsResponse>('/api/ops/insights') })
-  const agentsRes = useQuery({ queryKey: ['agents'], queryFn: () => j<AgentHarnessRef[]>('/api/agents') })
-  const configRes = useQuery({ queryKey: ['config'], queryFn: () => j<ConfigResponse>('/api/config') })
+  // 数据面（与 Vue 版一致并行全量；react-query 缓存 + 失效复用）
+  const harnessList = useQuery(api.harnessList.queryOptions())
+  const skillsRes = useQuery(api.skills.queryOptions())
+  const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin }))
+  const statsRes = useQuery(api.stats.queryOptions())
+  const insightsRes = useQuery(api.opsInsights.queryOptions())
+  const agentsRes = useQuery(api.agents.queryOptions())
+  const configRes = useQuery(api.config.queryOptions())
 
   const navGroups: { titleKey: string; items: NavItem[] }[] = [
     {

@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC } from '@/lib/trpc'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -30,6 +31,7 @@ interface CommandDraft {
 export function CommandsSection({ config }: { config: ConfigResponse['config'] | undefined }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
   const commands = readCommands(config)
   const [draft, setDraft] = useState<CommandDraft | null>(null)
 
@@ -37,7 +39,7 @@ export function CommandsSection({ config }: { config: ConfigResponse['config'] |
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!draft) throw new Error('no draft')
-      const { config: conf } = await j<ConfigResponse>('/api/config')
+      const { config: conf } = await trpc.config.query()
       const row: RegisteredCommand = {
         name: draft.name.trim(),
         command: draft.command.trim(),
@@ -47,27 +49,27 @@ export function CommandsSection({ config }: { config: ConfigResponse['config'] |
       if (draft.index != null && draft.index < next.length) next[draft.index] = row
       else next.push(row)
       conf.commands = next
-      return j<{ saved: boolean; warnings: string[] }>('/api/config', { method: 'PUT', body: JSON.stringify(conf) })
+      return trpc.putConfig.mutate({ config: conf })
     },
     onSuccess: () => {
       setDraft(null)
       toast.success(t('page.settings.commands.savedToast'))
-      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries(api.config.pathFilter())
     },
-    onError: e => toast.error(t('page.settings.commands.saveFailed', { msg: e instanceof Error ? e.message : String(e) })),
+    onError: e => toast.error(t('page.settings.commands.saveFailed', { msg: toApiError(e).message })),
   })
 
   const deleteMutation = useMutation({
     mutationFn: async (index: number) => {
-      const { config: conf } = await j<ConfigResponse>('/api/config')
+      const { config: conf } = await trpc.config.query()
       conf.commands = readCommands(conf).filter((_, i) => i !== index)
-      return j<{ saved: boolean; warnings: string[] }>('/api/config', { method: 'PUT', body: JSON.stringify(conf) })
+      return trpc.putConfig.mutate({ config: conf })
     },
     onSuccess: () => {
       toast.success(t('page.settings.commands.deletedToast'))
-      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries(api.config.pathFilter())
     },
-    onError: e => toast.error(t('page.settings.commands.saveFailed', { msg: e instanceof Error ? e.message : String(e) })),
+    onError: e => toast.error(t('page.settings.commands.saveFailed', { msg: toApiError(e).message })),
   })
 
   const busy = saveMutation.isPending || deleteMutation.isPending

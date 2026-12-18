@@ -5,14 +5,14 @@ import { useTranslation } from 'react-i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC } from '@/lib/trpc'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
-import type { ConfigResponse } from './types'
 
 interface GeneralForm {
   autoMerge: boolean
@@ -31,6 +31,7 @@ function readGeneral(config: Record<string, unknown> | undefined): GeneralForm {
 export function GeneralSection({ config }: { config: Record<string, unknown> | undefined }) {
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
 
   const origin = JSON.stringify(readGeneral(config))
   const [form, setForm] = useState<GeneralForm>(() => readGeneral(config))
@@ -48,19 +49,19 @@ export function GeneralSection({ config }: { config: Record<string, unknown> | u
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const { config: conf } = await j<ConfigResponse>('/api/config')
+      const { config: conf } = await trpc.config.query()
       conf.autoMerge = form.autoMerge
       if (form.maxAutoDiffChars == null) delete conf.maxAutoDiffChars
       else conf.maxAutoDiffChars = form.maxAutoDiffChars
       if (form.checkDir.trim()) conf.checkDir = form.checkDir.trim()
       else delete conf.checkDir
-      return j<{ saved: boolean; warnings: string[] }>('/api/config', { method: 'PUT', body: JSON.stringify(conf) })
+      return trpc.putConfig.mutate({ config: conf })
     },
     onSuccess: () => {
       toast.success(t('page.settings.general.savedToast'))
-      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries(api.config.pathFilter())
     },
-    onError: e => toast.error(t('page.settings.general.saveFailed', { msg: e instanceof Error ? e.message : String(e) })),
+    onError: e => toast.error(t('page.settings.general.saveFailed', { msg: toApiError(e).message })),
   })
 
   const discard = () => {

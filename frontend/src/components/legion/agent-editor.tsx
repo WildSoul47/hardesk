@@ -14,7 +14,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from 'cn'
-import { mcpRegistryQuery } from '@/lib/api'
+import { useTRPC } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { thinkingChoices, type ModelThinking } from '@/lib/thinking'
 import { ThinkingSelect } from '@/components/thinking-select'
@@ -89,7 +89,8 @@ export interface AgentEditorFormProps {
 export function AgentEditorForm(p: AgentEditorFormProps) {
   const { t } = useTranslation()
   const { isAdmin } = useAuth()
-  const registry = useQuery({ ...mcpRegistryQuery, enabled: isAdmin && p.card !== null })
+  const api = useTRPC()
+  const registry = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin && p.card !== null }))
   const [form, setForm] = useState<EditForm>(() => formOf(p.card))
 
   // 换卡（或保存后缓存刷新带来新对象）时重置表单

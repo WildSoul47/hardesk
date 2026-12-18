@@ -8,11 +8,12 @@ import { useTranslation } from 'react-i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus } from 'lucide-react'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC } from '@/lib/trpc'
 import { ProviderCard } from './provider-card'
 import { SectionHeader } from './setting-row'
 import { cn } from 'cn'
-import type { ConfigResponse, HarnessInfo, ProviderDraft, ProviderRow, ProbeResult } from './types'
+import type { HarnessInfo, ProviderDraft, ProviderRow, ProbeResult } from './types'
 import { THINKING_LEVELS, type ModelThinking, type ThinkingLevel } from '@/lib/thinking'
 
 /** 新建供应商落到哪个 harness（Pi 直连 OpenAI 兼容端点） */
@@ -48,6 +49,7 @@ const declaredThinking = (d: ProviderDraft): ModelThinking | undefined => {
 export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
 
   const providerLabels: Record<string, string> = useMemo(
     () => ({ zhipu: t('page.settings.models.zhipuLabel'), deepseek: 'DeepSeek' }),
@@ -197,14 +199,11 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
         if (err) throw new Error(err)
       }
       // 先测后存：探测用表单里的值（key 留空=用已存的）
-      return j<ProbeResult>('/api/harness/probe', {
-        method: 'POST',
-        body: JSON.stringify({
-          harness: p.harnessName,
-          provider: p.name,
-          baseURL: d.baseURL,
-          ...(apiKey ? { apiKey } : {}),
-        }),
+      return trpc.harnessProbe.mutate({
+        harness: p.harnessName,
+        provider: p.name,
+        baseURL: d.baseURL,
+        ...(apiKey ? { apiKey } : {}),
       })
     },
     onMutate: p => setProbing(p.key),
@@ -213,7 +212,7 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       if (res.status === 'connected') toast.success(t('page.settings.models.probeOkToast', { label: p.displayLabel, n: res.models?.length ?? 0 }))
       else toast.warning(t('page.settings.models.probeFailToast', { label: p.displayLabel, detail: res.detail ?? res.status }))
     },
-    onError: e => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: e => toast.error(toApiError(e).message),
     onSettled: () => setProbing(null),
   })
 
@@ -224,25 +223,25 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       if (d.models.length === 0) throw new Error(t('page.settings.models.oneModel'))
       // ① key（输入非空才写——空=保持已存）
       if (d.apiKeyInput.trim()) {
-        await j('/api/harness/key', { method: 'PUT', body: JSON.stringify({ env: p.apiKeyEnv, value: d.apiKeyInput.trim() }) })
+        await trpc.harnessKeyPut.mutate({ env: p.apiKeyEnv, value: d.apiKeyInput.trim() })
       }
       // ② baseURL / models → hardesk.json harnesses 节（写后全链校验，坏配置自动回滚）
-      const { config } = await j<ConfigResponse>('/api/config')
+      const { config } = await trpc.config.query()
       const hs = (config.harnesses ?? {}) as Record<string, Record<string, unknown>>
       const h = (hs[p.harnessName] ??= {})
       const provs = ((h.providers as Record<string, Record<string, unknown>>) ??= {})
       provs[p.name] = { ...(provs[p.name] ?? {}), baseURL: d.baseURL.trim(), models: [...d.models], thinking: declaredThinking(d) }
       config.harnesses = hs
-      return j<{ saved: boolean; warnings: string[] }>('/api/config', { method: 'PUT', body: JSON.stringify(config) })
+      return trpc.putConfig.mutate({ config })
     },
     onMutate: p => setSavingKey(p.key),
     onSuccess: (res, p) => {
       if (Array.isArray(res.warnings) && res.warnings.length) toast.warning(res.warnings.join('；'))
       patchDraft(p.key, { apiKeyInput: '' })
       toast.success(t('page.settings.models.savedToast', { label: p.displayLabel }))
-      void qc.invalidateQueries({ queryKey: ['harness-list'] })
+      void qc.invalidateQueries(api.harnessList.pathFilter())
     },
-    onError: e => toast.error(t('page.settings.models.saveFailed', { msg: e instanceof Error ? e.message : String(e) })),
+    onError: e => toast.error(t('page.settings.models.saveFailed', { msg: toApiError(e).message })),
     onSettled: () => setSavingKey(null),
   })
 
@@ -251,14 +250,13 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
     mutationFn: async () => {
       const err = validateNew('create')
       if (err) throw new Error(err)
-      const r = await j<{ warnings?: unknown; restartRequired?: unknown }>('/api/harness/providers', {
-        method: 'POST',
-        body: JSON.stringify({ name: newRow.name, baseURL: newDraft.baseURL.trim(), models: [...newDraft.models], apiKey: newDraft.apiKeyInput.trim(), thinking: declaredThinking(newDraft) }),
+      const r = await trpc.harnessProvidersSave.mutate({
+        body: { name: newRow.name, baseURL: newDraft.baseURL.trim(), models: [...newDraft.models], apiKey: newDraft.apiKeyInput.trim(), thinking: declaredThinking(newDraft) },
       })
       // 只留 warnings/restartRequired——回包其余字段（provider 行等）不进 react-query 的 mutation 结果
       return {
-        warnings: Array.isArray(r?.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [],
-        restartRequired: r?.restartRequired === true,
+        warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [],
+        restartRequired: r.restartRequired === true,
       }
     },
     onMutate: () => setSavingKey(NEW_PROVIDER_KEY),
@@ -271,26 +269,26 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       setNewName('')
       setCreating(false)
       toast.success(t('page.settings.models.createdToast', { label: name }))
-      // 列表重拉（新行进 rail）+ agent/config 缓存失效（编制页的 modelRef 候选、PUT /api/config 全量校验都按新 provider 重算）
-      await qc.invalidateQueries({ queryKey: ['harness-list'] })
-      void qc.invalidateQueries({ queryKey: ['config'] })
-      void qc.invalidateQueries({ queryKey: ['agents'] })
+      // 列表重拉（新行进 rail）+ agent/config 缓存失效（编制页的 modelRef 候选、putConfig 全量校验都按新 provider 重算）
+      await qc.invalidateQueries(api.harnessList.pathFilter())
+      void qc.invalidateQueries(api.config.pathFilter())
+      void qc.invalidateQueries(api.agents.pathFilter())
       setSelected(`${NEW_PROVIDER_HARNESS}/${name}`)
     },
-    onError: e => toast.error(t('page.settings.models.saveFailed', { msg: e instanceof Error ? e.message : String(e) })),
+    onError: e => toast.error(t('page.settings.models.saveFailed', { msg: toApiError(e).message })),
     onSettled: () => setSavingKey(null),
   })
 
   const deleteKeyMutation = useMutation({
     mutationFn: async (p: ProviderRow) => {
-      await j('/api/harness/key', { method: 'DELETE', body: JSON.stringify({ env: p.apiKeyEnv }) })
+      await trpc.harnessKeyDelete.mutate({ env: p.apiKeyEnv })
       return p
     },
     onSuccess: p => {
       toast.success(t('page.settings.models.keyDeletedToast', { label: p.displayLabel }))
-      void qc.invalidateQueries({ queryKey: ['harness-list'] })
+      void qc.invalidateQueries(api.harnessList.pathFilter())
     },
-    onError: e => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: e => toast.error(toApiError(e).message),
   })
 
   const sel = providers.find(p => p.key === selected) ?? null

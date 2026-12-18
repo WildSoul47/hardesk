@@ -8,9 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { j, mcpRegistryQuery, type McpServer } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
 
+type McpServer = Outputs['mcp']['servers'][number]
 type McpDraft = Pick<McpServer, 'id' | 'name' | 'url' | 'enabled'>
 type McpUpdate = { create: boolean; server: McpDraft }
 type DiscoveredTool = { name: string; description?: string; inputSchema: object; fingerprint: string; approved: boolean }
@@ -24,16 +26,18 @@ export function McpSection({ servers, loading, failed, onRetry }: {
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
   const [draft, setDraft] = useState<McpUpdate | null>(null)
   const [discovered, setDiscovered] = useState<{ id: string; tools: DiscoveredTool[] } | null>(null)
   const [confirm, setConfirm] = useState<McpAction | null>(null)
   const toolAction = useMutation({
     mutationFn: async (request: McpAction) => {
-      const base = `/api/mcp/${encodeURIComponent(request.id)}`
-      if (request.action === 'discover') return j<{ tools: DiscoveredTool[] }>(`${base}/discover`, { method: 'POST' })
-      await j(`${base}/${request.action}`, { method: 'POST', ...(request.action === 'approve' ? {
-        body: JSON.stringify({ name: request.tool.name, fingerprint: request.tool.fingerprint, verifiedReadOnly: true }),
-      } : {}) })
+      if (request.action === 'discover') return trpc.mcpDiscover.mutate({ id: request.id })
+      if (request.action === 'approve') {
+        await trpc.mcpApprove.mutate({ id: request.id, body: { name: request.tool.name, fingerprint: request.tool.fingerprint, verifiedReadOnly: true } })
+      } else {
+        await trpc.mcpEmergencyDisable.mutate({ id: request.id })
+      }
       return null
     },
     onSuccess: async (result, request) => {
@@ -45,26 +49,26 @@ export function McpSection({ servers, loading, failed, onRetry }: {
         toast.success(t('page.settings.mcp.toolApproved'))
       } else {
         setDiscovered(current => current?.id === request.id ? null : current)
-        await qc.invalidateQueries({ queryKey: mcpRegistryQuery.queryKey })
+        await qc.invalidateQueries(api.mcp.pathFilter())
         toast.success(t('page.settings.mcp.emergencyDone'))
       }
     },
-    onError: e => toast.error(t('page.settings.mcp.saveFailed', { msg: e.message })),
+    onError: e => toast.error(t('page.settings.mcp.saveFailed', { msg: toApiError(e).message })),
   })
   const update = useMutation({
     mutationFn: ({ create, server }: McpUpdate) => {
       const { id, name, url, enabled } = server
       const fields = { name: name.trim(), url: url.trim(), enabled }
       return create
-        ? j('/api/mcp', { method: 'POST', body: JSON.stringify({ id: id.trim(), ...fields }) })
-        : j(`/api/mcp/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(fields) })
+        ? trpc.mcpCreate.mutate({ body: { id: id.trim(), ...fields } })
+        : trpc.mcpUpdate.mutate({ id, body: fields })
     },
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: mcpRegistryQuery.queryKey })
+      await qc.invalidateQueries(api.mcp.pathFilter())
       setDraft(null)
       toast.success(t('page.settings.mcp.saved'))
     },
-    onError: e => toast.error(t('page.settings.mcp.saveFailed', { msg: e.message })),
+    onError: e => toast.error(t('page.settings.mcp.saveFailed', { msg: toApiError(e).message })),
   })
 
   return (

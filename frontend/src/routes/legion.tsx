@@ -10,17 +10,14 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC } from '@/lib/trpc'
 import { modelThinkingOf } from '@/lib/thinking'
 import { AgentGridCard } from '@/components/legion/agent-grid-card'
 import { AgentEditDialog } from '@/components/legion/agent-edit-dialog'
 import { HrProposals } from '@/components/legion/hr-proposals'
 import { saveAgentCard } from '@/components/legion/save-agent'
-import type {
-  AgentCard, AgentEditPayload, ConfigResponse, HrAnalyzeResponse,
-  HrProposalsResponse, SkillsResponse,
-} from '@/components/legion/types'
-import type { HarnessListResponse } from '@/components/settings/types'
+import type { AgentCard, AgentEditPayload } from '@/components/legion/types'
 
 export const Route = createFileRoute('/legion')({
   component: () => <LegionPage />,
@@ -29,12 +26,13 @@ export const Route = createFileRoute('/legion')({
 function LegionPage() {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const api = useTRPC()
 
-  const agentsRes = useQuery({ queryKey: ['agents'], queryFn: () => j<AgentCard[]>('/api/agents') })
-  const skillsRes = useQuery({ queryKey: ['skills'], queryFn: () => j<SkillsResponse>('/api/skills') })
-  const configRes = useQuery({ queryKey: ['config'], queryFn: () => j<ConfigResponse>('/api/config') })
-  const hrRes = useQuery({ queryKey: ['hr-proposals'], queryFn: () => j<HrProposalsResponse>('/api/hr/proposals') })
-  const harnessRes = useQuery({ queryKey: ['harness-list'], queryFn: () => j<HarnessListResponse>('/api/harness/list') })
+  const agentsRes = useQuery(api.agents.queryOptions())
+  const skillsRes = useQuery(api.skills.queryOptions())
+  const configRes = useQuery(api.config.queryOptions())
+  const hrRes = useQuery(api.hrProposals.queryOptions())
+  const harnessRes = useQuery(api.harnessList.queryOptions())
 
   const cards = agentsRes.data ?? []
   const loading = agentsRes.isPending
@@ -42,7 +40,9 @@ function LegionPage() {
   // 模型选项：harness 配置声明的模型 ∪ 现有卡片的 modelRef（兜底）
   const modelOptions = useMemo(() => {
     const models = new Set<string>()
-    const harnesses = configRes.data?.config?.harnesses
+    const harnesses = configRes.data?.config?.harnesses as
+      | Record<string, { providers?: Record<string, { models?: string[] }> }>
+      | undefined
     if (harnesses) {
       for (const h of Object.values(harnesses)) {
         for (const p of Object.values(h?.providers ?? {})) {
@@ -76,7 +76,7 @@ function LegionPage() {
   }
 
   const saveMutation = useMutation({
-    // 批 D 起与画布抽屉共用同一条保存产道（GET /api/config → 改 agents[slug] → PUT /api/config）
+    // 批 D 起与画布抽屉共用同一条保存产道（读 config → 改 agents[slug] → putConfig）
     mutationFn: (payload: AgentEditPayload) =>
       saveAgentCard(payload, t('page.legion.toast.notFound', { slug: payload.slug })),
     onSuccess: res => {
@@ -85,40 +85,37 @@ function LegionPage() {
       if (res.restartRequired) toast.warning(t('page.legion.toast.savedRestart', { slug: editing?.slug ?? '' }))
       else toast.success(t('page.legion.toast.savedNoRestart', { slug: editing?.slug ?? '' }))
       setEditOpen(false)
-      void qc.invalidateQueries({ queryKey: ['agents'] })
-      void qc.invalidateQueries({ queryKey: ['config'] })
-      void qc.invalidateQueries({ queryKey: ['skills'] })
+      void qc.invalidateQueries(api.agents.pathFilter())
+      void qc.invalidateQueries(api.config.pathFilter())
+      void qc.invalidateQueries(api.skills.pathFilter())
     },
-    onError: e => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: e => toast.error(toApiError(e).message),
   })
 
   // ===== HR =====
   const analyzeMutation = useMutation({
-    mutationFn: () => j<HrAnalyzeResponse>('/api/hr/analyze', { method: 'POST' }),
+    mutationFn: () => trpc.hrAnalyze.mutate(),
     onSuccess: r => {
       if (r.eventId) toast.success(t('page.legion.toast.analyzeDone', { n: r.proposalCount }))
       else toast.info(r.analysis.slice(0, 200))
-      void qc.invalidateQueries({ queryKey: ['hr-proposals'] })
-      void qc.invalidateQueries({ queryKey: ['agents'] })
-      void qc.invalidateQueries({ queryKey: ['config'] })
+      void qc.invalidateQueries(api.hrProposals.pathFilter())
+      void qc.invalidateQueries(api.agents.pathFilter())
+      void qc.invalidateQueries(api.config.pathFilter())
     },
-    onError: e => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: e => toast.error(toApiError(e).message),
   })
 
   const resolveMutation = useMutation({
     mutationFn: (v: { eventId: number; action: 'approve' | 'reject' }) =>
-      j<{ resolved: number; applied: number; restartRequired: boolean }>(`/api/hr/proposal/${v.eventId}/resolve`, {
-        method: 'POST',
-        body: JSON.stringify({ action: v.action }),
-      }),
+      trpc.hrResolve.mutate({ id: v.eventId, action: v.action }),
     onSuccess: (r, v) => {
       toast.success(v.action === 'approve' ? t('page.legion.toast.approved') : t('page.legion.toast.rejected'))
-      if (v.action === 'approve' && r.restartRequired) toast.warning(t('page.legion.toast.savedRestart', { slug: '' }))
-      void qc.invalidateQueries({ queryKey: ['hr-proposals'] })
-      void qc.invalidateQueries({ queryKey: ['agents'] })
-      void qc.invalidateQueries({ queryKey: ['config'] })
+      if (v.action === 'approve' && 'restartRequired' in r && r.restartRequired) toast.warning(t('page.legion.toast.savedRestart', { slug: '' }))
+      void qc.invalidateQueries(api.hrProposals.pathFilter())
+      void qc.invalidateQueries(api.agents.pathFilter())
+      void qc.invalidateQueries(api.config.pathFilter())
     },
-    onError: e => toast.error(e instanceof Error ? e.message : String(e)),
+    onError: e => toast.error(toApiError(e).message),
   })
 
   const hrEntries = hrRes.data?.entries ?? []
