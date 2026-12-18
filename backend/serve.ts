@@ -51,6 +51,16 @@ import { assembleHrMaterial, hrAnalysisPrompt, recordHrProposal, latestHrProposa
 let portsCache: { at: number; body: unknown } | null = null;
 import { decidePort, snapshotListeners, registerLivePort, unregisterLivePort, DEFAULT_SERVE_PORT, loadLedger, classifyPort } from './ports.js';
 
+/** tRPC ports 用的机器级快照缓存（3s TTL，与 REST 全局 /api/ports 的 portsCache 同思路）：缓存只存与项目
+ *  无关的原始数据（ledger + listeners），分类按调用方 repoRoot 现算。批 2 语义合并后 REST 与 tRPC 共用此源。 */
+let portsSnapshotCache: { at: number; ledger: ReturnType<typeof loadLedger>; listeners: ReturnType<typeof snapshotListeners> } | null = null;
+export function portsSnapshot(): { ledger: ReturnType<typeof loadLedger>; listeners: ReturnType<typeof snapshotListeners> } {
+  if (!portsSnapshotCache || Date.now() - portsSnapshotCache.at > 3000) {
+    portsSnapshotCache = { at: Date.now(), ledger: loadLedger(), listeners: snapshotListeners() };
+  }
+  return portsSnapshotCache;
+}
+
 // 常驻口常量已上移 src/ports.ts（M9 四层防线 owning）
 
 // —— 任务合线图（M6）：git 拓扑 + 任务映射 ——————————————
@@ -188,7 +198,7 @@ async function readBody(c: Context): Promise<any> {
 }
 
 // AR drafts include a canvas document; bound both declared and streamed bytes before JSON parsing.
-const AR_MAX_BODY_BYTES = 1024 * 1024;
+export const AR_MAX_BODY_BYTES = 1024 * 1024;
 async function readArBody(c: Context): Promise<{ input: unknown } | { denial: Response }> {
   const tooLarge = () => jres(c, 413, { error: 'AR 请求体过大（上限 1 MiB）' });
   if (Number(c.req.header('content-length')) > AR_MAX_BODY_BYTES) return { denial: tooLarge() };
@@ -1226,7 +1236,7 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   //    批 7：createContext 验同一 identity 的会话（REST/tRPC 同源权限）；GET 查询不卡 same-site，
   //    非 GET（httpBatchLink 查询+变更混装轨）按 same-site 校验拒跨站——无 Origin 的 curl/CLI 不受影响。
   //    注册铁律：先于下方 catch-all（否则会被静态托管吞掉）、后于 auth 路由。
-  const appRouter = buildAppRouter({ projects, multi, registry, identity, arConfig });
+  const appRouter = buildAppRouter({ projects, multi, registry, identity, arConfig, rootRepo: opts.cfg.repoRoot, arCheckRun });
   app.use('/trpc/*', trpcServer({
     router: appRouter,
     endpoint: '/trpc',
