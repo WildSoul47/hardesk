@@ -15,45 +15,14 @@ import {
   EngineBadge, TaskActionModal, useIssueLabel, useTaskIssue, useTaskStatusLabel, useVt,
 } from '@/components/task-action-modal'
 import { DecomposeDrawer } from '@/components/decompose-drawer'
-import { j } from '@/lib/api'
+import { useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/')({
   component: () => <Board />,
 })
 
-interface BoardTask {
-  id: string
-  title: string
-  status: string
-  parent: string | null
-  gates: Record<string, 'pass' | 'fail' | 'pending'>
-  escalation: string[]
-  skills?: string[]
-  integration?: { strategy: string; intents: { base: string; branch: string }; safety: string; verification: string; resolution?: string } | null
-  archivedAt?: string | null
-  /** 板面 updatedAt：事件流缓存 key 的一部分——行有变化才重拉「最近问题」 */
-  updatedAt: string
-  /** 合并瞬态（2026-11-13 案）：服务端合并租约活着→ since 锚点；不在合并→ null */
-  merging?: { since: string } | null
-}
-
-interface Stats {
-  merged: number
-  autoMerged: number
-  signed: number
-  awaiting: number
-  escalated: number
-  autoOff: boolean
-  agentCards: number
-  workflow: string
-  openUrgent?: number
-  projectName?: string
-  /** 引擎心跳（ISO）与循环在跑标志（loopRunning 缺省的旧 serve → engineState 按心跳计龄兜底） */
-  heartbeat?: string | null
-  loopRunning?: boolean
-  /** 生效的自动合并开关（policy.autoMerge 的实际值；缺省的旧 serve 视同开——与熔断 autoOff 分开显示） */
-  autoMerge?: boolean
-}
+type BoardTask = Outputs['board'][number]
+type Stats = Outputs['stats']
 
 const TERMINAL = ['merged', 'completed', 'abandoned']
 
@@ -158,17 +127,10 @@ function Board() {
   const vt = useVt()
   const statusLabel = useTaskStatusLabel()
   const queryClient = useQueryClient()
+  const trpc = useTRPC()
 
-  const board = useQuery({
-    queryKey: ['board'],
-    queryFn: () => j<BoardTask[]>('/api/board'),
-    refetchInterval: 5_000,
-  })
-  const stats = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => j<Stats>('/api/stats'),
-    refetchInterval: 5_000,
-  })
+  const board = useQuery(trpc.board.queryOptions(undefined, { refetchInterval: 5_000 }))
+  const stats = useQuery(trpc.stats.queryOptions(undefined, { refetchInterval: 5_000 }))
 
   const tasks = useMemo(
     () => (board.data ?? []).filter((x) => !x.archivedAt),
@@ -203,8 +165,8 @@ function Board() {
   }
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['board'] })
-    void queryClient.invalidateQueries({ queryKey: ['stats'] })
+    void queryClient.invalidateQueries(trpc.board.pathFilter())
+    void queryClient.invalidateQueries(trpc.stats.pathFilter())
   }
 
   const urgent = stats.data?.openUrgent ?? 0

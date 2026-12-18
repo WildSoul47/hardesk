@@ -15,27 +15,11 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useVt } from '@/components/task-action-modal'
-import { j } from '@/lib/api'
+import { useTRPC } from '@/lib/trpc'
 
 export const Route = createFileRoute('/ports')({
   component: () => <PortsPage />,
 })
-
-interface PortListener {
-  port: number
-  pid: number
-  process: string
-  cmdline: string
-  cls: string
-  owner?: string
-  note?: string
-}
-interface PortData {
-  listeners: PortListener[]
-  claims: { project: string; ports: number[] }[]
-  forbidden: { port: number; process: string; note: string }[]
-  warning?: string
-}
 
 // 分类标签（naive-ui tag type → shadcn badge 近似映射）
 function useClsTag(): Record<
@@ -56,10 +40,8 @@ function PortsPage() {
   const { t } = useTranslation()
   const vt = useVt()
   const clsTag = useClsTag()
-  const ports = useQuery({
-    queryKey: ['ports'],
-    queryFn: () => j<PortData>('/api/ports'),
-  })
+  const trpc = useTRPC()
+  const ports = useQuery(trpc.ports.queryOptions())
 
   const listeners = ports.data?.listeners ?? []
   const countOf = (cls: string) => listeners.filter((l) => l.cls === cls).length

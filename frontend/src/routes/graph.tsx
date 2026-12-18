@@ -22,26 +22,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { TaskActionModal, useVt, type TaskActionTarget } from '@/components/task-action-modal'
-import { j } from '@/lib/api'
+import { useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/graph')({
   component: () => <GraphPage />,
 })
 
-interface GraphCommit {
-  sha: string
-  short: string
-  parents: string[]
-  author: string
-  ts: number
-  subject: string
-  taskId?: string
-  isMerge: boolean
-}
-interface GitGraph {
-  commits: GraphCommit[]
-  tasks: Record<string, { title: string; status: string }>
-}
+type GraphCommit = Outputs['gitgraph']['commits'][number]
 
 // Vue 版泳道调色板（原封）
 const PALETTE = [
@@ -60,12 +47,10 @@ function GraphPage() {
   const { t } = useTranslation()
   const vt = useVt()
   const queryClient = useQueryClient()
+  const trpc = useTRPC()
   const [limit, setLimit] = useState(200)
 
-  const graph = useQuery({
-    queryKey: ['gitgraph', limit],
-    queryFn: () => j<GitGraph>(`/api/gitgraph?limit=${limit}`),
-  })
+  const graph = useQuery(trpc.gitgraph.queryOptions({ limit }))
 
   // M12b：点 commit 弹任务台（有 taskId）或轻量 commit 详情（无）
   const [showTask, setShowTask] = useState(false)
@@ -89,7 +74,7 @@ function GraphPage() {
   }
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ['gitgraph'] })
+    void queryClient.invalidateQueries(trpc.gitgraph.pathFilter())
   }
 
   // —— 泳道布局（与 Vue layout computed 同构） ——

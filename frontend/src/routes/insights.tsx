@@ -15,29 +15,11 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useVt } from '@/components/task-action-modal'
-import { j } from '@/lib/api'
+import { useTRPC } from '@/lib/trpc'
 
 export const Route = createFileRoute('/insights')({
   component: () => <InsightsPage />,
 })
-
-interface InsightsRow {
-  stage: string
-  model: string
-  n: number
-  inTokens: number
-  outTokens: number
-  credits: number
-  avgMs: number | null
-  okRate: number | null
-  avgScore: number | null
-}
-
-interface InsightsResponse {
-  rows: InsightsRow[]
-  creditsTotal: number
-  byWorkflow: { workflow: string; c: number }[]
-}
 
 function fmt(n: number): string {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
@@ -48,14 +30,9 @@ function fmt(n: number): string {
 function InsightsPage() {
   const { t } = useTranslation()
   const vt = useVt()
-  const insights = useQuery({
-    queryKey: ['ops-insights'],
-    queryFn: () => j<InsightsResponse>('/api/ops/insights'),
-  })
-  const stats = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => j<{ credits24h?: number; ops24h?: number }>('/api/stats'),
-  })
+  const trpc = useTRPC()
+  const insights = useQuery(trpc.opsInsights.queryOptions())
+  const stats = useQuery(trpc.stats.queryOptions())
 
   const rows = insights.data?.rows ?? []
 

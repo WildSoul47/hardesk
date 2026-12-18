@@ -4,7 +4,7 @@
 // （/api/events/:id 按需取——不轮询，看板只给带故障标记的行拉）。
 // 2026-12 再增补（手搓流水线）：等人单（awaiting_human + hold 事件）出「在等什么」，签字（/api/signoff）
 // 与继续（/api/resume）；产物列表（/api/tasks/:id/artifacts）无产物整段不渲染，展开才懒拉内容。
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, Loader2, Lock } from 'lucide-react'
@@ -20,7 +20,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { SubmitMaterials, type IntakeMaterial } from '@/components/intake-materials'
 
@@ -30,13 +31,6 @@ export interface TaskActionTarget {
   status: string
   /** 看板行带（板面 updatedAt）：事件流缓存 key 的一部分——行有变化即换 key 重拉 */
   updatedAt?: string
-}
-
-/** 看板缓存行最小形状（乐观点亮 merging 徽章用；完整形状见 routes/index.tsx BoardTask） */
-interface BoardCacheRow {
-  id: string
-  merging?: { since: string } | null
-  [k: string]: unknown
 }
 
 // vue-i18n 风格插值桥：词条文件平移自 Vue 仓（单花括号 {n} 占位），而 i18next 默认 {{n}}——
@@ -55,10 +49,7 @@ export function useVt() {
 // —— 引擎运行/空闲（看板顶条 + 任务台共用）——
 /** GET /api/stats 里判定引擎在不在跑的字段。loopRunning 由服务端综合 stop/心跳过期给出；
  *  旧 serve 没有该字段 → 缺省时按 heartbeat（ISO）计龄兜底，两种形状都认。 */
-export interface EngineStats {
-  heartbeat?: string | null
-  loopRunning?: boolean
-}
+export type EngineStats = Pick<Outputs['stats'], 'heartbeat' | 'loopRunning'>
 /** 与后端 watchdog 的 6 分钟宽限同口径（backend/loop.ts DEFAULT_GRACE_MS）：心跳距今超此 = 循环已停/冻结 */
 const HEARTBEAT_GRACE_MS = 360_000
 export type EngineState = 'running' | 'idle' | 'unknown'
@@ -136,13 +127,8 @@ export function useTaskStatusLabel(): (status: string) => string {
 
 // —— 任务事件摘要（GET /api/events/:id）——
 /** 事件行（后端 EventRow 形状，payload 已解析）。kind 放宽为 string：库里另有 human_decision 等字面量写入的种类 */
-export interface TaskEvent {
-  id: number
-  task_id: string
-  kind: string
-  payload: Record<string, unknown>
-  created_at: string
-}
+type EventApiRow = Outputs['events'][number]
+export type TaskEvent = Omit<EventApiRow, 'kind'> & { kind: string }
 
 /** 「故障类」事件：升级 / 闸未过 / 评审无结论 / 合并失败或冲突 / 拍超时 / 转阻塞·升级的备注 */
 export type TaskIssue =
@@ -223,13 +209,17 @@ function summarizeTaskEvents(events: TaskEvent[] | undefined): TaskEventSummary 
 export function useTaskEvents(task: { id: string; updatedAt?: string } | null, staleTime = 30_000) {
   const id = task?.id
   const updatedAt = task?.updatedAt ?? ''
-  return useQuery({
-    queryKey: ['task-events', id, updatedAt],
-    queryFn: () => j<TaskEvent[]>(`/api/events/${encodeURIComponent(id ?? '')}`),
-    enabled: Boolean(id),
-    staleTime,
-    retry: 0,
-  })
+  const api = useTRPC()
+  const queryClient = useQueryClient()
+  const res = useQuery(api.events.queryOptions({ id: id ?? '' }, { enabled: Boolean(id), staleTime, retry: 0 }))
+  // 行有变化（updatedAt 变）→ 失效重拉：等价旧实现把 updatedAt 并进缓存 key 的「换 key 才重拉」语义
+  const prev = useRef({ id, updatedAt })
+  useEffect(() => {
+    const p = prev.current
+    if (id && p.id === id && p.updatedAt !== updatedAt) void queryClient.invalidateQueries({ queryKey: api.events.queryKey({ id }) })
+    prev.current = { id, updatedAt }
+  }, [id, updatedAt, api, queryClient])
+  return res
 }
 
 /** 只要「最近问题」的看板行用：包一层摘要（取数策略同 useTaskEvents） */
@@ -257,50 +247,33 @@ export function useIssueLabel(): (issue: TaskIssue) => string {
 }
 
 // —— 任务产物（手搓流水线：/api/tasks/:id/artifacts，无内容纯元数据）——
-export interface ArtifactMeta {
-  id: number
-  task_id: string
-  name: string
-  kind: 'doc' | 'file' | 'log' | 'diff'
-  producer: string | null
-  version: number
-  files: string[] | null
-  size: number
-  created_at: string
-}
-
-/** 单个产物详情（/api/artifacts/:id）：列表行不带内容，展开时才拉 */
-interface ArtifactDetail extends ArtifactMeta {
-  content: string | null
-}
+export type ArtifactMeta = Outputs['artifacts']['artifacts'][number]
 
 /** GET /api/tasks/:id/artifacts——取数策略同 useTaskEvents（开弹窗取一次、动作成功后主动失效）；
- *  无产物时调用方整段不渲染。看板行把 updatedAt 并进 key（行有变化才换 key 重拉）。 */
+ *  无产物时调用方整段不渲染。行有变化（updatedAt）→ 失效重拉。 */
 export function useTaskArtifacts(task: { id: string; updatedAt?: string } | null, staleTime = 30_000) {
   const id = task?.id
   const updatedAt = task?.updatedAt ?? ''
-  return useQuery({
-    queryKey: ['task-artifacts', id, updatedAt],
-    queryFn: () => j<{ artifacts: ArtifactMeta[] }>(`/api/tasks/${encodeURIComponent(id ?? '')}/artifacts`),
-    enabled: Boolean(id),
-    staleTime,
-    retry: 0,
-  })
+  const api = useTRPC()
+  const queryClient = useQueryClient()
+  const res = useQuery(api.artifacts.queryOptions({ id: id ?? '' }, { enabled: Boolean(id), staleTime, retry: 0 }))
+  const prev = useRef({ id, updatedAt })
+  useEffect(() => {
+    const p = prev.current
+    if (id && p.id === id && p.updatedAt !== updatedAt) void queryClient.invalidateQueries({ queryKey: api.artifacts.queryKey({ id }) })
+    prev.current = { id, updatedAt }
+  }, [id, updatedAt, api, queryClient])
+  return res
 }
 
-/** 产物行：原生 <details>，展开才懒拉内容（doc/log/diff 走 /api/artifacts/:id——内容不可变 staleTime
+/** 产物行：原生 <details>，展开才懒拉内容（doc/log/diff 走 artifact procedure——内容不可变 staleTime
  *  Infinity；file 只列清单不请求）。无内容/读取失败都给一行人话，不出空盒子。 */
 function ArtifactRow({ artifact }: { artifact: ArtifactMeta }) {
   const { t, i18n } = useTranslation()
+  const api = useTRPC()
   const [open, setOpen] = useState(false)
   const wantsContent = artifact.kind !== 'file'
-  const detail = useQuery({
-    queryKey: ['artifact', artifact.id],
-    queryFn: () => j<ArtifactDetail>(`/api/artifacts/${artifact.id}`),
-    enabled: open && wantsContent,
-    staleTime: Infinity,
-    retry: 0,
-  })
+  const detail = useQuery(api.artifact.queryOptions({ id: artifact.id }, { enabled: open && wantsContent, staleTime: Infinity, retry: 0 }))
   const kindKey = `page.components.taskArtifacts.kind.${artifact.kind}`
   return (
     <li>
@@ -427,6 +400,7 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const { t, i18n } = useTranslation()
   const vt = useVt()
   const queryClient = useQueryClient()
+  const api = useTRPC()
   const auth = useAuth()
   const statusLabel = useTaskStatusLabel()
   const issueLabel = useIssueLabel()
@@ -441,13 +415,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   // 补交材料：停在「缺进件材料」的任务，展开后为每份缺的材料出一行
   const [submitOpen, setSubmitOpen] = useState(false)
 
-  // 引擎状态：复用看板同一份 ['stats'] 缓存，只在弹窗打开时取（关着不请求、不轮询）
-  const statsRes = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => j<EngineStats>('/api/stats'),
-    enabled: open && !!task,
-    staleTime: 10_000,
-  })
+  // 引擎状态：复用看板同一份 stats 缓存，只在弹窗打开时取（关着不请求、不轮询）
+  const statsRes = useQuery(api.stats.queryOptions(undefined, { enabled: open && !!task, staleTime: 10_000 }))
   // 事件流（最近问题 / 合并提交 / 备注）：开弹窗取一次；动作成功后主动失效，下次打开即新
   const eventsRes = useTaskEvents(open && task ? task : null)
   const summary = useMemo(() => summarizeTaskEvents(eventsRes.data), [eventsRes.data])
@@ -490,8 +459,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
 
   // 任一动作落库 → 该任务事件流与产物列表失效（备注/升级原因/产物下次打开即新；只有开着的观察者会重拉）
   const touchTask = () => {
-    void queryClient.invalidateQueries({ queryKey: ['task-events', task.id] })
-    void queryClient.invalidateQueries({ queryKey: ['task-artifacts', task.id] })
+    void queryClient.invalidateQueries({ queryKey: api.events.queryKey({ id: task.id }) })
+    void queryClient.invalidateQueries({ queryKey: api.artifacts.queryKey({ id: task.id }) })
   }
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
@@ -504,7 +473,7 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
       onOpenChange(false)
       onDone()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
     setBusy(false)
   }
@@ -515,79 +484,71 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
     if (busy || merging) return
     setMerging(true)
     // 乐观点亮看板行「合并中」0 延迟；5s 内服务端 merging 字段（稳定源）接管
-    queryClient.setQueryData<BoardCacheRow[]>(['board'], old =>
+    queryClient.setQueryData(api.board.queryKey(undefined), old =>
       (old ?? []).map(x => (x.id === task.id ? { ...x, merging: { since: new Date().toISOString() } } : x)),
     )
     try {
-      const r = await j<{ merged: string; mergeCommit: string }>(`/api/merge/${task.id}`, { method: 'POST' })
+      const r = await trpc.merge.mutate({ id: task.id })
       toast.success(vt('page.components.taskAction.mergedToast', { id: task.id.slice(0, 8), sha: r.mergeCommit.slice(0, 12) }))
       touchTask()
       onOpenChange(false)
       onDone()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
-      void queryClient.invalidateQueries({ queryKey: ['board'] }) // 失败/409：刷回服务端真相（对方在合则徽章仍在）
+      toast.error(toApiError(e).message)
+      void queryClient.invalidateQueries(api.board.pathFilter()) // 失败/409：刷回服务端真相（对方在合则徽章仍在）
     }
     setMerging(false)
   }
   // 「重试合并」：合并失败升级单（或待签单）环境处置后重跑合并闭环——≠ resume（resume=定向重做施工）
   const onRetryMerge = () =>
     run(vt('page.components.taskAction.retryMergedToast', { id: task.id.slice(0, 8) }), () =>
-      j(`/api/retry-merge/${task.id}`, { method: 'POST' }))
+      trpc.mergeRetry.mutate({ id: task.id }))
   const onResume = () => {
     if (!note.trim()) {
       toast.warning(t('page.components.taskAction.noteRequired'))
       return
     }
     run(t('page.components.taskAction.resumedToast'), () =>
-      j(`/api/resume/${task.id}`, { method: 'POST', body: JSON.stringify({ note: note.trim() }) }))
+      trpc.resume.mutate({ id: task.id, note: note.trim() }))
   }
   const onRevert = () =>
     run(t('page.components.taskAction.revertedToast'), () =>
-      j(`/api/revert/${task.id}`, { method: 'POST' }))
+      trpc.revert.mutate({ id: task.id }))
   // 废单出口（首跑事故修刀）：毙单=军团永不再碰；与「打回重做」严格区分——打回是返工不是否决
   const onAbandon = () =>
     run(vt('page.components.taskAction.abandonedToast', { id: task.id.slice(0, 8) }), () =>
-      j(`/api/abandon/${task.id}`, {
-        method: 'POST',
-        body: JSON.stringify(note.trim() ? { note: note.trim() } : {}),
-      }))
-  // 终态归档（后端 /api/archive 早已就绪，前端首接）：不可逆，仅终态单可见
+      trpc.abandon.mutate({ id: task.id, ...(note.trim() ? { note: note.trim() } : {}) }))
+  // 终态归档（后端早已就绪，前端首接）：不可逆，仅终态单可见
   const onArchive = () =>
     run(vt('page.components.taskAction.archivedToast', { id: task.id.slice(0, 8) }), () =>
-      j(`/api/archive/${task.id}`, { method: 'POST' }))
+      trpc.archive.mutate({ id: task.id }))
   // —— 等人单（awaiting_human + hold 事件）——
-  // 签字放行：/api/signoff（需签字权，按钮与锁提示双闸）；打回意见必填——反馈线生效的关键，与旧打回同一纪律
+  // 签字放行：signoff procedure（需签字权，按钮与锁提示双闸）；打回意见必填——反馈线生效的关键，与旧打回同一纪律
   const onSignoffApprove = () =>
     run(t('page.components.taskEvents.signoffApprovedToast'), () =>
-      j(`/api/signoff/${task.id}`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) }))
+      trpc.signoff.mutate({ id: task.id, action: 'approve' }))
   const onSignoffReject = () =>
     run(t('page.components.taskEvents.signoffRejectedToast'), () =>
-      j(`/api/signoff/${task.id}`, { method: 'POST', body: JSON.stringify({ action: 'reject', note: rejectNote.trim() }) }))
+      trpc.signoff.mutate({ id: task.id, action: 'reject', note: rejectNote.trim() }))
   // 继续（其余 hold 种类）：说明可选，填了就交给停着的那个节点
   const onResumeHold = () =>
     run(t('page.components.taskEvents.resumedToast'), () =>
-      j(`/api/resume/${task.id}`, {
-        method: 'POST',
-        body: JSON.stringify(resumeNote.trim() ? { note: resumeNote.trim() } : {}),
-      }))
+      trpc.resume.mutate({ id: task.id, ...(resumeNote.trim() ? { note: resumeNote.trim() } : {}) }))
   // 补交材料：缺的都齐了后端直接让任务从停下的节点继续（回包 resumed）。不走 run——提示语按是否继续分两种
   const onSubmitMaterials = async (materials: IntakeMaterial[]) => {
     if (busy) return
     setBusy(true)
     try {
-      const r = await j<{ added: string[]; resumed: boolean }>(`/api/tasks/${task.id}/materials`, {
-        method: 'POST', body: JSON.stringify({ materials }),
-      })
+      const r = await trpc.addMaterials.mutate({ id: task.id, materials })
       toast.success(r.resumed
         ? t('page.components.intake.submitResumedToast')
         : vt('page.components.intake.submitAddedToast', { names: r.added.join('、') }))
       touchTask()
-      void queryClient.invalidateQueries({ queryKey: ['board'] })
+      void queryClient.invalidateQueries(api.board.pathFilter())
       onOpenChange(false)
       onDone()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
     setBusy(false)
   }

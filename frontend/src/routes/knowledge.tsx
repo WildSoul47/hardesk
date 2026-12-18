@@ -10,19 +10,13 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useVt } from '@/components/task-action-modal'
-import { j } from '@/lib/api'
+import { useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/knowledge')({
   component: () => <KnowledgePage />,
 })
 
-interface KnowledgeEntry {
-  id: string
-  file: 'decisions' | 'pitfalls' | 'conventions'
-  date: string
-  title: string
-  body: string
-}
+type KnowledgeEntry = Outputs['knowledge']['entries'][number]
 
 const TABS: { key: KnowledgeEntry['file']; variant: 'secondary' | 'outline' | 'default' }[] = [
   { key: 'decisions', variant: 'secondary' },
@@ -33,6 +27,7 @@ const TABS: { key: KnowledgeEntry['file']; variant: 'secondary' | 'outline' | 'd
 function KnowledgePage() {
   const { t } = useTranslation()
   const vt = useVt()
+  const trpc = useTRPC()
   const [q, setQ] = useState('')
   // 输入防抖 250ms 再打服务端（?q=）
   const [dq, setDq] = useState('')
@@ -41,13 +36,7 @@ function KnowledgePage() {
     return () => clearTimeout(timer)
   }, [q])
 
-  const knowledge = useQuery({
-    queryKey: ['knowledge', dq],
-    queryFn: () =>
-      j<{ entries: KnowledgeEntry[] }>(
-        dq ? `/api/knowledge?q=${encodeURIComponent(dq)}` : '/api/knowledge',
-      ),
-  })
+  const knowledge = useQuery(trpc.knowledge.queryOptions(dq ? { q: dq } : undefined))
 
   const entries = knowledge.data?.entries ?? []
   const of = (file: KnowledgeEntry['file']) => entries.filter((e) => e.file === file)

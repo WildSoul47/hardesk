@@ -10,41 +10,14 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { useVt } from '@/components/task-action-modal'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/daily')({
   component: () => <DailyPage />,
 })
 
-interface Brief {
-  id: number
-  task_id: string | null
-  type: 'decision' | 'result' | 'insight' | 'error'
-  priority: 'urgent' | 'normal' | 'info'
-  title: string
-  summary: string
-  actions: string | null
-  created_at: string
-}
-
-interface Digest {
-  merged24h: { auto: number; signed: number }
-  autoTitles: { id: string; title: string }[]
-  awaiting: { id: string; title: string }[]
-  report: { header: string; alerts: string[] }
-}
-
-interface Stats {
-  reverted: number
-  rejects: number
-  ops24h?: number
-  tokens24h?: { input: number; output: number }
-}
-
-interface BoardTask {
-  id: string
-  skills?: string[]
-}
+type Brief = Outputs['briefs']['entries'][number]
 
 // naive-ui tag type → shadcn badge 近似映射
 const TYPE_VARIANT: Record<Brief['type'], 'outline' | 'default' | 'secondary' | 'destructive'> = {
@@ -70,42 +43,28 @@ function DailyPage() {
   const { t } = useTranslation()
   const vt = useVt()
   const queryClient = useQueryClient()
+  const api = useTRPC()
   const [resolving, setResolving] = useState<number | null>(null)
 
-  const briefs = useQuery({
-    queryKey: ['briefs', 'open'],
-    queryFn: () => j<{ entries: Brief[]; openUrgent: number }>('/api/briefs?status=open'),
-  })
-  const digest = useQuery({
-    queryKey: ['digest'],
-    queryFn: () => j<Digest>('/api/digest'),
-  })
-  const stats = useQuery({
-    queryKey: ['stats'],
-    queryFn: () => j<Stats>('/api/stats'),
-  })
+  const briefs = useQuery(api.briefs.queryOptions({ status: 'open' }))
+  const digest = useQuery(api.digest.queryOptions())
+  const stats = useQuery(api.stats.queryOptions())
   // Slice 3.5：技能徽章数据源（任务→最近工位技能）
-  const board = useQuery({
-    queryKey: ['board'],
-    queryFn: () => j<BoardTask[]>('/api/board'),
-  })
+  const board = useQuery(api.board.queryOptions())
 
   const skillsByTask: Record<string, string[]> = {}
   for (const task of board.data ?? []) {
-    if ((task.skills?.length ?? 0) > 0) skillsByTask[task.id] = task.skills as string[]
+    if (task.skills.length > 0) skillsByTask[task.id] = task.skills
   }
 
   const resolve = async (id: number, action: 'ack' | 'done') => {
     setResolving(id)
     try {
-      await j<{ openUrgent: number }>(`/api/briefs/${id}/resolve`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      })
-      await queryClient.invalidateQueries({ queryKey: ['briefs'] })
+      await trpc.resolveBrief.mutate({ id, action })
+      await queryClient.invalidateQueries(api.briefs.pathFilter())
       toast.success(action === 'ack' ? t('page.daily.ackToast') : t('page.daily.doneToast'))
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toApiError(e).message)
     }
     setResolving(null)
   }

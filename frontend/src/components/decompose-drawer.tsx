@@ -16,17 +16,13 @@ import { useVt } from '@/components/task-action-modal'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { j } from '@/lib/api'
+import { toApiError } from '@/lib/api'
+import { trpc } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 
 interface SubtaskDraft {
   title: string
   acceptanceCriteria: string
-}
-
-interface DecomposeResponse {
-  task: { id: string; title: string; status: string }
-  draft: { reason: string; subtasks: SubtaskDraft[] } | null
 }
 
 interface DecomposeDrawerProps {
@@ -56,16 +52,16 @@ export function DecomposeDrawer({ open, onOpenChange, taskId, onDone }: Decompos
     setTaskTitle('')
     let alive = true
     setLoading(true)
-    j<DecomposeResponse>(`/api/decompose/${taskId}`)
+    trpc.decompose.query({ id: taskId })
       .then((r) => {
         if (!alive) return
-        setTaskTitle(r.task.title)
+        setTaskTitle(r.task?.title ?? '')
         setReason(r.draft?.reason ?? '')
         setSubtasks((r.draft?.subtasks ?? []).map((s) => ({ ...s })))
         if ((r.draft?.subtasks ?? []).length === 0) setErr(t('page.components.decompose.noDraft'))
       })
       .catch((e: unknown) => {
-        if (alive) setErr(e instanceof Error ? e.message : String(e))
+        if (alive) setErr(toApiError(e).message)
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -99,20 +95,18 @@ export function DecomposeDrawer({ open, onOpenChange, taskId, onDone }: Decompos
       setBusy(true)
       setErr('')
       try {
-        await j(`/api/decompose/${taskId}`, {
-          method: 'POST',
-          body: JSON.stringify({
-            action,
-            subtasks: valid.map((s) => ({
-              title: s.title.trim(),
-              acceptanceCriteria: s.acceptanceCriteria.trim(),
-            })),
-          }),
+        await trpc.resolveDecompose.mutate({
+          id: taskId,
+          action,
+          subtasks: valid.map((s) => ({
+            title: s.title.trim(),
+            acceptanceCriteria: s.acceptanceCriteria.trim(),
+          })),
         })
         onOpenChange(false)
         onDone()
       } catch (e) {
-        setErr(e instanceof Error ? e.message : String(e))
+        setErr(toApiError(e).message)
       } finally {
         setBusy(false)
       }
@@ -122,11 +116,11 @@ export function DecomposeDrawer({ open, onOpenChange, taskId, onDone }: Decompos
     setBusy(true)
     setErr('')
     try {
-      await j(`/api/decompose/${taskId}`, { method: 'POST', body: JSON.stringify({ action }) })
+      await trpc.resolveDecompose.mutate({ id: taskId, action })
       onOpenChange(false)
       onDone()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(toApiError(e).message)
     } finally {
       setBusy(false)
     }
