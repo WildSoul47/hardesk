@@ -4,6 +4,8 @@ const home = {
   statMergedVal: '{total}（{auto}/{signed}）',
   statAwaiting: '等你拍板 / 升级开口',
   statLegion: '军团卡 {n}｜{wf}',
+  workflowCustom: '自定义链',
+  workflowDefault: '默认链',
   urgentVal: '{n} 条紧急战报未决',
   fuseVal: '自动档已熔断',
   autoOffVal: '自动档关（转人工合并）',

@@ -213,7 +213,8 @@ function Board() {
             <CardTitle className="text-xs font-normal text-muted-foreground">
               {vt('page.home.statLegion', {
                 n: stats.data?.agentCards ?? 0,
-                wf: stats.data?.workflow ?? '',
+                // 服务端给的是机器值（custom / default），人话在这里翻译——以前直接拼服务端的中文，英文界面里冒出「默认链」
+                wf: stats.data?.workflow === 'custom' ? t('page.home.workflowCustom') : t('page.home.workflowDefault'),
               })}
             </CardTitle>
           </CardHeader>

@@ -6,6 +6,8 @@ const home: typeof zhHome = {
   statMergedVal: '{total} ({auto}/{signed})',
   statAwaiting: 'Awaiting you / open escalations',
   statLegion: 'Legion cards {n} ｜ {wf}',
+  workflowCustom: 'Custom chain',
+  workflowDefault: 'Default chain',
   urgentVal: '{n} urgent reports unresolved',
   fuseVal: 'Auto mode tripped',
   autoOffVal: 'Auto mode off (manual merge)',

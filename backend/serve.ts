@@ -253,7 +253,8 @@ export interface StatsJson {
   autoOff: boolean;
   autoMerge: boolean;
   agentCards: number;
-  workflow: string;
+  /** 老开发线各工位的绑定：custom＝hardesk.json 的 workflow 段声明了，default＝缺省链。给机器判别的值，人话由界面翻译 */
+  workflow: 'custom' | 'default';
   heartbeat: string | null;
   loopRunning: boolean;
   openUrgent: number;
@@ -283,7 +284,7 @@ export async function statsJson(db: DbHandle, policy?: TickPolicy, cfg?: RepoCon
     merged, autoMerged, signed: merged - autoMerged, reverted, awaiting, escalated, rejects,
     autoOff, autoMerge: Boolean(policy?.autoMerge) && !autoOff,
     agentCards: (await listAgents(db)).length,
-    workflow: policy?.workflow ? '自定义' : '默认链',
+    workflow: policy?.workflow ? 'custom' : 'default',
     ...await readLoopStatus(db),
     openUrgent,
     ops24h: ops!.c, tokens24h: { input: ops!.i, output: ops!.o }, lastOpAt: lastOp,
