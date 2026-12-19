@@ -1315,7 +1315,8 @@ async function sedimentKnowledge(db: DbHandle, adapter: EngineAdapter, cfg: { re
     ].filter(Boolean).join('\n\n');
     if (!material.trim()) return;
     const profile = await resolveSlot(db, policy?.pm ?? 'pm', cfg.repoRoot);
-    const r = await adapter.knowledgeDraft({ task: { id: taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile: { name: profile.name, role: profile.role, domain: 'general', modelRef: profile.modelRef } });
+    // 与其他工位同一处拼档案（harnessProfileOf）：卡上的运行上限、档位、人设都带上。以前这里手拼四个字段，limits 被漏掉
+    const r = await adapter.knowledgeDraft({ task: { id: taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile: harnessProfileOf(profile) });
     if (r.draft.file) {
       if (r.draft.scope === 'agent') {
         // Slice 6a：agent 个人经验→该卡的记忆文件（越用越聪明）

@@ -457,4 +457,21 @@ describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
     expect(await lastHold(db, t.id)).toEqual({ kind: 'run_failed', reason: `「${station === 'pm' ? 'PM' : '侦察'}」没有跑完：${BUDGET}` });
   });
+
+  it('合并后的知识沉淀用 PM 卡跑：卡上的运行上限也要带上（以前这一处手拼档案，漏了 limits）', async () => {
+    const repo = repoWithWorkflow({ dev: miniDoc() });
+    const db = await openDb(':memory:');
+    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash', props: { limits: { maxCredits: 50000, maxRetries: 1 } } }]);
+    const seen: unknown[] = [];
+    const adapter = fakeAdapter({
+      runDecompose: async () => ({ action: 'pass', fit: 'routed', reason: '', subtasks: [] }),
+      knowledgeBrief: () => null,
+      knowledgeDraft: async (a: { profile: unknown }) => { seen.push(a.profile); return { draft: { file: '' as const, scope: 'project' as const, title: '', body: '' }, usage: { input: 0, output: 0 } }; },
+    });
+    const t = await createTask(db, '要沉淀的单', '验收');
+    await engineTick(db, adapter, { ...autoPolicy, pm: 'pm' }, { repoRoot: repo });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'merged' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ name: 'PM', modelRef: 'glm-5.3-flash', limits: { maxCredits: 50000, maxRetries: 1 } });
+  });
 });
