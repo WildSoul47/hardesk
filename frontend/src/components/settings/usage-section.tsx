@@ -60,7 +60,7 @@ export function UsageSection({ stats, insightRows }: { stats: StatsInfo | undefi
         </div>
       )}
       <div className="pt-3.5">
-        <Button size="sm" variant="outline" render={<Link to="/insights" />}>
+        <Button size="sm" variant="outline" nativeButton={false} render={<Link to="/insights" />}>
           {t('page.settings.usage.fullReport')}
           <ArrowRight />
         </Button>

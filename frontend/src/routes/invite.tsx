@@ -67,7 +67,7 @@ function InvitePage() {
         {brandBlock}
         <h1 className="text-2xl font-semibold tracking-tight">{t('page.auth.invite.title')}</h1>
         <p className="mt-2 mb-5 text-sm text-muted-foreground">{t('page.auth.invite.missingToken')}</p>
-        <Button render={<Link to="/login" />}>{t('page.auth.invite.backLogin')} <ArrowRight /></Button>
+        <Button nativeButton={false} render={<Link to="/login" />}>{t('page.auth.invite.backLogin')} <ArrowRight /></Button>
       </main>
     )
   }
@@ -80,7 +80,7 @@ function InvitePage() {
         <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
           {t('page.auth.invite.successBody')}
         </p>
-        <Button render={<Link to="/login" />}>{t('page.auth.invite.toLogin')} <ArrowRight /></Button>
+        <Button nativeButton={false} render={<Link to="/login" />}>{t('page.auth.invite.toLogin')} <ArrowRight /></Button>
       </main>
     )
   }
