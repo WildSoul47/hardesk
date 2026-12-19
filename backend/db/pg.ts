@@ -10,19 +10,33 @@ import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import { makeProjectSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema } from './project-schema.js';
+import { makeProjectSchema, identitySchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema, type IdentitySchema } from './project-schema.js';
 
 export const DATABASE_URL = process.env.HARDESK_DATABASE_URL ?? 'postgres://hardesk:hardesk@127.0.0.1:5433/hardesk';
 
 export { schemaNameOf };
 
+/** 项目库的 Drizzle 句柄（查询构造器 + sql 片段）。根句柄与 d.transaction 回调里的句柄是同一个类型族：
+ *  PgTransaction 本就是 PgDatabase 的子类，所以 db.ts 的函数两种都能收。 */
+export type ProjectDb = PostgresJsDatabase<ProjectSchema>;
+/** 事务回调里的句柄（含嵌套事务用的 .transaction） */
+export type ProjectTx = Parameters<Parameters<ProjectDb['transaction']>[0]>[0];
+
+/** db.ts 各函数收的句柄：只用得到 d（构造器）与 t（表对象）。根句柄 PgDb 满足它；
+ *  事务里用 txHandle(db, tx) 包一个同样满足——同一条连接、同一个事务，任何 db.ts 函数原样可调。 */
+export type DbHandle = Pick<PgDb, 'd' | 't'>;
+export function txHandle(db: PgDb, tx: ProjectDb): DbHandle {
+  return { d: tx, t: db.t };
+}
+
 export interface PgDb {
   /** schema 名（proj_<project>） */
   schema: string;
-  /** postgres.js 原始客户端（以项目角色登录，search_path 服务器端已绑） */
+  /** postgres.js 原始客户端（以项目角色登录，search_path 服务器端已绑）。批 6 起业务代码不再直接用它写 SQL——
+   *  查询一律走 d；留着是给池的管理动作（end/reserve 仪表）与极少数实在表达不了的原生语句。 */
   sql: Sql;
-  /** Drizzle 实例（绑定本项目 schema 的表对象） */
-  d: PostgresJsDatabase<ProjectSchema>;
+  /** Drizzle 实例（绑定本项目 schema 的表对象）——批 6 起全部读写走它 */
+  d: ProjectDb;
   /** 表对象快捷引用（d.select().from(t.tasks) 用） */
   t: ProjectSchema;
   /** 软关闭（仅摘缓存；硬终结走 dropPg/shutdownPool） */
@@ -533,4 +547,12 @@ export async function shutdownPool(): Promise<void> {
 /** 实例级身份使用 public 中的表，不经过项目连接池。 */
 export function getIdentitySql() {
   return getAdmin();
+}
+
+export type IdentityDb = PostgresJsDatabase<IdentitySchema>;
+
+/** 实例级全局表（身份/成员/邀请、MCP 登记、AR 三支柱配置）的 Drizzle 句柄，绑 admin 池。
+ *  每次现取不缓存：admin 池会被 restartPools() 重建，缓存下来的句柄会绑在旧池上。表对象从 identitySchema 直接引。 */
+export function getIdentityDb(): IdentityDb {
+  return drizzle(getIdentitySql(), { schema: identitySchema });
 }

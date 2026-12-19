@@ -18,8 +18,8 @@ describe('PG 地基（批 0 冒烟）', () => {
     const project = `t_smoke_${Math.random().toString(36).slice(2, 10)}`;
     const db = await openPg(project);
     await db.d.insert(db.t.tasks).values({
-      id: 'smoke0001', title: '冒烟', acceptanceCriteria: '过',
-      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      id: 'smoke0001', title: '冒烟', acceptance_criteria: '过',
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     });
     const row = await db.d.select().from(db.t.tasks);
     expect(row).toHaveLength(1);
@@ -129,22 +129,26 @@ describe('PG 地基（批 0 冒烟）', () => {
     const fixtures = [[legacy, legacyLogin], [unrelated, unrelatedLogin], [crossScope, crossScopeLogin]] as const;
     try {
       await admin`CREATE DATABASE ${admin(otherDatabase)}`;
-      for (const [schema, role] of fixtures) {
-        await admin.unsafe(projectDdl(schema));
-        await admin.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
-        await admin`GRANT hardesk TO ${admin(role)}`;
-      }
-      await admin`ALTER ROLE ${admin(legacyLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(legacy)}`;
-      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(crossScope)}`;
-      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
-      await admin`INSERT INTO ${admin(legacy)}.settings VALUES ('legacy', 'preserved')`;
-      await admin`GRANT TRUNCATE ON ${admin(legacy)}.settings TO ${admin(legacyLogin)}`;
-      // public 认证表是全库共享的：并行的别的测试文件一开库，就在引导锁保护的事务里对它做 REVOKE（grantDdl）。
-      // 这里不拿同一把锁会撞出 tuple concurrently updated（2026-12-09 CI 偶发红），所以授权也排到引导锁后面。
+      // 夹具的创建与清理都排在引导锁后面（2026-12-19 修）：这套夹具和真实的历史项目长得一模一样，别的测试
+      // 文件在并行 worker 里一开库，引导流程就会扫到它、当成历史项目去迁移。不拿锁的话，迁移做到一半这里
+      // 正好清场，对方就撞上「schema does not exist」（card-edit 那次假红）。拿锁后两边串行：要么迁移先做完，
+      // 要么清场先做完、对方再扫时夹具已经不在。
       await admin.begin(async (tx) => {
         await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
+        for (const [schema, role] of fixtures) {
+          await tx.unsafe(projectDdl(schema));
+          await tx.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
+          await tx`GRANT hardesk TO ${tx(role)}`;
+        }
+        await tx`ALTER ROLE ${tx(legacyLogin)} IN DATABASE ${tx(context.database)} SET search_path TO ${tx(legacy)}`;
+        await tx`ALTER ROLE ${tx(crossScopeLogin)} IN DATABASE ${tx(context.database)} SET search_path TO ${tx(crossScope)}`;
+        await tx`INSERT INTO ${tx(legacy)}.settings VALUES ('legacy', 'preserved')`;
+        await tx`GRANT TRUNCATE ON ${tx(legacy)}.settings TO ${tx(legacyLogin)}`;
+        // public 认证表是全库共享的：并行的别的测试文件一开库，就在引导锁保护的事务里对它做 REVOKE（grantDdl）。
+        // 授权同样排到引导锁后面，否则撞出 tuple concurrently updated（2026-12-09 CI 偶发红）。
         await tx`GRANT SELECT ON public.hardesk_auth_secret TO ${tx(legacyLogin)}`;
       });
+      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
 
       await openPg(trigger); // no call to openPg(legacyProject) yet
       await expect(legacyClient`SELECT 1`).rejects.toMatchObject(wrongPassword);
@@ -164,10 +168,14 @@ describe('PG 地基（批 0 冒烟）', () => {
       await dropPg(trigger);
       await dropPg(legacyProject);
       await admin`DROP DATABASE IF EXISTS ${admin(otherDatabase)}`;
-      for (const [schema, role] of fixtures) {
-        await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`;
-        await admin`DROP ROLE IF EXISTS ${admin(role)}`;
-      }
+      // 清场同样排在引导锁后面（见创建处注释）：与别的 worker 的历史角色迁移串行
+      await admin.begin(async (tx) => {
+        await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
+        for (const [schema, role] of fixtures) {
+          await tx`DROP SCHEMA IF EXISTS ${tx(schema)} CASCADE`;
+          await tx`DROP ROLE IF EXISTS ${tx(role)}`;
+        }
+      });
       if (!legacyOwner.present) await admin`DROP ROLE hardesk`;
     }
   }, 30_000);
