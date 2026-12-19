@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb, syncAgentCards, listBriefs, getTask, listEvents } from '../db.js';
 import { patchTask } from './db-fixture.js';
-import { createTask, engineTick, resolveDecompose, resolveNovel, latestDecomposeDraft, type EngineAdapter, type TickPolicy } from '../engine.js';
+import { createTask, engineTick, resolveDecompose, resolveNovel, latestDecomposeDraft, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { shutdownPool } from '../db/pg.js';
 
 const tmps: string[] = [];
@@ -382,5 +382,79 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
+  });
+});
+
+// 2026-12-19 夜复查抓到的缺口：军团卡上的运行上限在手搭节点上生效了，但老工位线（copy / dev 这类用卡片的流程）上
+// 施工没出结果只会 throw——异常被拍级兜底记一行日志，任务原地留在工位，下一拍再跑、再撞预算，每拍重花一遍、没有尽头；
+// 规划／侦察／PM 撞了预算则按「无规划直进／空简报／pass 放行」悄悄降级。现在：没跑完就停下等人，原因带执行器原话。
+describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 停下等人', () => {
+  const BUDGET = '预算耗尽：这次调用已用 1980 credits，超过上限 1500，已终止';
+  const lastHold = async (db: Awaited<ReturnType<typeof openDb>>, id: string) => {
+    const payload = (await listEvents(db, id, 'hold')).at(-1)?.payload as { kind?: string; reason?: string } | undefined;
+    return payload ? { kind: payload.kind, reason: payload.reason } : null;
+  };
+  const cfgFor = (mode: string, doc = miniDoc()) => (mode === 'graph' ? { repoRoot: repoWithWorkflow({ dev: doc }) } : undefined);
+
+  it.each(['graph', 'legacy'])('施工没出结果：停下等人并带上原因；下一拍不重跑（%s）', async (mode) => {
+    const cfg = cfgFor(mode);
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '预算设小了', '验收');
+    let implements_ = 0;
+    const adapter = fakeAdapter({
+      runImplementer: async () => { implements_ += 1; return { finished: false, summary: BUDGET }; },
+      runReviewer: async () => { throw new Error('没跑完不该走到评审'); },
+    });
+    await engineTick(db, adapter, noAutoPolicy, cfg);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
+    expect(await lastHold(db, t.id)).toEqual({ kind: 'run_failed', reason: `「施工」没有跑完：${BUDGET}` });
+    await engineTick(db, adapter, noAutoPolicy, cfg);
+    expect(implements_).toBe(1);
+    // 人调高卡上的预算后点「继续」：回施工重跑，这回跑完了就照常往下走
+    await resumeTask(db, cfg?.repoRoot, t.id, '');
+    await engineTick(db, fakeAdapter(), noAutoPolicy, cfg);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_merge' });
+  });
+
+  it.each(['graph', 'legacy'])('规划没跑完：不再按「无规划直进」降级；继续后回规划重跑（%s）', async (mode) => {
+    const cfg = cfgFor(mode);
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '规划撞预算', '验收');
+    let plans = 0;
+    let implements_ = 0;
+    const adapter = fakeAdapter({
+      runPlanner: async () => { plans += 1; return plans === 1 ? { plan: '', summary: '规划无产出', halt: BUDGET } : { plan: '## 计划\n做', summary: '完成' }; },
+      runImplementer: async () => { implements_ += 1; return { finished: true, summary: '好了' }; },
+    });
+    await engineTick(db, adapter, noAutoPolicy, cfg);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
+    expect(await lastHold(db, t.id)).toEqual({ kind: 'run_failed', reason: `「规划」没有跑完：${BUDGET}` });
+    expect(implements_).toBe(0);
+    await resumeTask(db, cfg?.repoRoot, t.id, '');
+    await engineTick(db, adapter, noAutoPolicy, cfg);
+    expect({ plans, implements_ }).toEqual({ plans: 2, implements_: 1 }); // 续跑时规划重跑了一次，不是跳过它直进施工
+    expect((await getTask(db, t.id))!.plan).toContain('做');
+  });
+
+  it.each(['pm', 'scout'])('图上的 %s 工位没跑完：同样停下等人，不按 pass 放行／空简报降级', async (station) => {
+    const doc = miniDoc();
+    if (station === 'scout') {
+      doc.nodes.push({ name: '侦察', type: 'hardesk.station.scout', typeVersion: 1, position: [0, 0], parameters: { card: 'scout' } });
+      const wires = doc.connections as Record<string, { main: { node: string; type: string; index: number }[][] }>;
+      wires.进件.main[0][0]!.node = '侦察';
+      wires.侦察 = { main: [[{ node: 'PM', type: 'main', index: 0 }]] };
+    }
+    const repo = repoWithWorkflow({ dev: doc });
+    const db = await openDb(':memory:');
+    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }, { slug: 'scout', name: '侦察', role: 'scout', modelRef: 'glm-5.3-flash' }]);
+    const t = await createTask(db, '撞预算', '验收');
+    const adapter = fakeAdapter({
+      runDecompose: async () => ({ action: 'pass', fit: 'routed', reason: '', subtasks: [], halt: BUDGET }),
+      runScout: async () => ({ brief: '', halt: BUDGET }),
+      runPlanner: async () => { throw new Error(`${station} 没跑完不该走到规划`); },
+    });
+    await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
+    expect(await lastHold(db, t.id)).toEqual({ kind: 'run_failed', reason: `「${station === 'pm' ? 'PM' : '侦察'}」没有跑完：${BUDGET}` });
   });
 });

@@ -77,6 +77,16 @@ function usageOf(err: unknown): { input: number; output: number } {
   return { input: Number(usage?.input ?? 0), output: Number(usage?.output ?? 0) };
 }
 
+/** 执行器「该叫人」的停法：预算耗尽（limits.maxCredits），或自动重试已用完（limits.maxRetries，makePicker 在耗尽时打上 retries）。
+ *  规划、侦察、PM 这三个工位对普通失败有既定的降级（无规划直进、空简报、pass 放行）——那是给打嗝用的；
+ *  保险丝跳了不能再悄悄降级往下走，所以把原因带回去，由工位层停下等人。 */
+function haltOf(err: unknown): string | undefined {
+  const e = err as (NodeJS.ErrnoException & { retries?: number }) | null | undefined;
+  if (e?.code !== 'BUDGET_EXCEEDED' && e?.retries === undefined) return undefined;
+  return String((err as Error)?.message || err).slice(0, 400);
+}
+const withHalt = (err: unknown) => (haltOf(err) ? { halt: haltOf(err) } : {});
+
 /** 从模型输出里取首个「可解析且含语义键」的 JSON 对象。
  *  打回教训（2026-11-13）：贪心 `\{[\s\S]*\}` 遇「判定 JSON 后还跟别的 JSON 块」会拼出双文档串，
  *  JSON.parse 抛 Unexpected non-whitespace character after JSON → 好评审被误判打回。
@@ -287,7 +297,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         });
         return { plan: r.text.trim().slice(0, 8000), usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { plan: '', usage: usageOf(err), spawn: spawnMetaOf(err) };
+        return { plan: '', usage: usageOf(err), spawn: spawnMetaOf(err), ...withHalt(err) };
       }
     },
 
@@ -297,7 +307,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
       task: HarnessTaskSpec;
       profile: HarnessProfileSpec;
       repoRoot: string;
-    }): Promise<{ brief: string; usage: { input: number; output: number } }> {
+    }): Promise<{ brief: string; usage: { input: number; output: number }; halt?: string }> {
       const { task, profile, repoRoot } = params;
       try {
         const r = await run(scoutPrompt(task, profile), {
@@ -307,7 +317,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         });
         return { brief: r.text.trim().slice(0, 4000), usage: r.usage };
       } catch (err) {
-        return { brief: '', usage: usageOf(err) };
+        return { brief: '', usage: usageOf(err), ...withHalt(err) };
       }
     },
 
@@ -321,9 +331,9 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
       profile: HarnessProfileSpec;
       knowledgeBrief?: string; // M8b：拆单喂项目知识
       workflows?: { file: string; name: string; description: string }[]; // Slice 3a：可选管线清单
-    }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number } }> {
+    }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number }; halt?: string }> {
       const { task, profile, knowledgeBrief, workflows } = params;
-      const degrade = (why: string, err?: unknown) => ({ decision: { action: 'pass' as const, fit: 'routed' as const, reason: why, subtasks: [] as { title: string; acceptanceCriteria: string }[] }, usage: usageOf(err) });
+      const degrade = (why: string, err?: unknown) => ({ decision: { action: 'pass' as const, fit: 'routed' as const, reason: why, subtasks: [] as { title: string; acceptanceCriteria: string }[] }, usage: usageOf(err), ...withHalt(err) });
       try {
         const r = await run(pmPrompt(task, profile, knowledgeBrief, workflows), {
           cwd: tmpdir(),
@@ -452,10 +462,10 @@ export interface Roles {
   reviewer(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; diff: string }): Promise<ReviewerResult>;
   designer(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; diff: string; screenshotPath?: string }): Promise<ReviewerResult>;
   planner(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; scoutBrief?: string; knowledgeBrief?: string; mcp?: McpRun }): Promise<PlannerResult>;
-  scout(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; repoRoot: string }): Promise<{ brief: string; usage: { input: number; output: number } }>;
+  scout(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; repoRoot: string }): Promise<{ brief: string; usage: { input: number; output: number }; halt?: string }>;
   /** 手搭管线 Agent 节点：执行一次，返回交付结果（deliver/ask/missing/failed 四种） */
   agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; access: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
-  pm(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; knowledgeBrief?: string; workflows?: { file: string; name: string; description: string }[] }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number } }>;
+  pm(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; knowledgeBrief?: string; workflows?: { file: string; name: string; description: string }[] }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number }; halt?: string }>;
   askCard(params: { question: string; context: string; profile: HarnessProfileSpec }): Promise<{ answer: string; usage: { input: number; output: number } }>;
   knowledgeDraft(params: { task: HarnessTaskSpec; material: string; profile: HarnessProfileSpec }): Promise<{ draft: { file: 'decisions' | 'pitfalls' | 'conventions' | ''; scope: 'project' | 'global' | 'agent'; title: string; body: string }; usage: { input: number; output: number } }>;
   proposer(params: { pack: Parameters<typeof proposerPrompt>[0]; profile: HarnessProfileSpec }): Promise<{ proposals: ProposalDraft[]; usage: { input: number; output: number } }>;

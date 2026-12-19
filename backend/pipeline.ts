@@ -97,13 +97,15 @@ function toInput(a: ArtifactRow): NodeInput {
 
 // —— 停下等人 ——
 
-export async function latestHold(db: DbHandle, taskId: string): Promise<{ kind: HoldKind; reason: string; missing: string[] } | null> {
+/** 最近一次「停下等人」：种类、原因、缺的材料，以及停在哪个节点（工位上执行器没跑完时记下，「继续」据此回原工位重跑） */
+export async function latestHold(db: DbHandle, taskId: string): Promise<{ kind: HoldKind; reason: string; missing: string[]; station: string | null } | null> {
   const rows = await listEvents(db, taskId, 'hold');
   const last = rows[rows.length - 1];
   if (!last) return null;
   // missing：input_missing 停下列出的缺项（产物名＋材料名），补交材料后据此判断能不能继续
   const missing = Array.isArray(last.payload.missing) ? (last.payload.missing as string[]) : [];
-  return { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? ''), missing };
+  const station = typeof last.payload.station === 'string' ? last.payload.station : null;
+  return { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? ''), missing, station };
 }
 
 /** 任务转入「等人」并记下原因；已经在等人就只追加原因 */

@@ -202,3 +202,41 @@ describe('自动重试（limits.maxRetries）', () => {
     expect(f.calls()).toBe(2);
   });
 });
+
+describe('老工位线的规划／侦察／PM：保险丝跳了把原因带回去（halt），普通失败照旧降级', () => {
+  const task = { id: 't1', title: '写', acceptanceCriteria: '过' };
+  const profile = { name: '规划官', role: 'planner', domain: 'general', modelRef: 'm' };
+  const BUDGET = '预算耗尽：这次调用已用 1980 credits，超过上限 1500，已终止';
+  const budgetStop = () => Object.assign(new Error(BUDGET), { code: 'BUDGET_EXCEEDED', usage: { input: 1900, output: 80 } });
+  const providerDown = () => Object.assign(new Error('Pi 模型调用未完成（stopReason=error）'), { code: 'PI_STOP_REASON' });
+  const failing = (given: () => Error) => makeRoles({ pi: async () => { throw given(); } }, 'pi');
+  const three = (roles: ReturnType<typeof makeRoles>, limits?: { maxCredits?: number; maxRetries?: number }) => Promise.all([
+    roles.planner({ task, profile: { ...profile, ...(limits ? { limits } : {}) } }),
+    roles.scout({ task, profile, repoRoot: tmpdir() }),
+    roles.pm({ task, profile }),
+  ]);
+
+  it('预算耗尽：三个工位的结果都带 halt（执行器原话），规划那次的用量照记', async () => {
+    const [plan, brief, pm] = await three(failing(budgetStop));
+    expect(plan).toMatchObject({ plan: '', halt: BUDGET, usage: { input: 1900, output: 80 } });
+    expect(brief).toMatchObject({ brief: '', halt: BUDGET });
+    expect(pm).toMatchObject({ decision: { action: 'pass' }, halt: BUDGET });
+  });
+
+  it('重试耗尽同理（卡上配了重试次数、用完了）：halt 里写明重试了几次', async () => {
+    let calls = 0;
+    const roles = makeRoles({ pi: async () => { calls += 1; throw providerDown(); } }, 'pi');
+    const r = await roles.planner({ task, profile: { ...profile, limits: { maxRetries: 1 } } });
+    expect(calls).toBe(2);
+    expect(r.halt).toBe('Pi 模型调用未完成（stopReason=error）（已自动重试 1 次，重试耗尽）');
+  });
+
+  it('普通失败不带 halt：无规划直进、空简报、pass 放行这些给打嗝用的降级一条不改', async () => {
+    for (const [plan, brief, pm] of [await three(failing(providerDown)), await three(failing(() => Object.assign(new Error('Pi 超时（10 分钟）被终止'), { code: 'ETIMEDOUT' })))]) {
+      expect(plan.halt).toBeUndefined();
+      expect(brief.halt).toBeUndefined();
+      expect(pm.halt).toBeUndefined();
+      expect(pm.decision.reason).toContain('按 pass 放行');
+    }
+  });
+});

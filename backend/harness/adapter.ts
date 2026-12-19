@@ -29,24 +29,33 @@ export interface ReviewerResult extends ReviewDecision {
   spawn?: PiSpawnMeta;
 }
 
+/** 执行器「该叫人」的停法的原因：预算耗尽（limits.maxCredits）或自动重试已用完（limits.maxRetries）。
+ *  带了它的工位结果，引擎停下等人（run_failed），不走各工位对普通失败的降级。 */
+export type Halt = string;
+
 export interface PlannerResult {
   plan: string;
   usage: { input: number; output: number };
   spawn?: PiSpawnMeta;
+  halt?: Halt;
 }
 
 export interface ScoutResult {
   brief: string;
   usage: { input: number; output: number };
+  halt?: Halt;
 }
 
 export interface PmDecisionResult {
   decision: {
     action: 'pass' | 'split' | 'reject';
+    fit?: 'routed' | 'novel';
     reason: string;
     subtasks: { title: string; acceptanceCriteria: string }[];
+    workflow?: string;
   };
   usage: { input: number; output: number };
+  halt?: Halt;
 }
 
 /** 整合判定书（2026-11-13 双自愈碰撞案的执行层合同）：合并冲突后整合工位产出。

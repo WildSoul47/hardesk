@@ -37,7 +37,9 @@ export const TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   blocked: ['planning', 'implementing', 'reviewing', 'escalated', 'awaiting_human', 'abandoned'],
   escalated: ['planning', 'implementing', 'reviewing', 'awaiting_merge', 'awaiting_human', 'abandoned'],
   abandoned: [],
-  awaiting_human: ['implementing', 'escalated', 'abandoned'],
+  // planning 也是 awaiting_human 的合法去向（2026-12-19 夜）：没有流程文件的老轨上，执行器没跑完停在 PM／侦察／规划，
+  // 人点「继续」要回到规划中整段重排（resumeTask），不能直进施工。
+  awaiting_human: ['implementing', 'planning', 'escalated', 'abandoned'],
   completed: [],
 };
 

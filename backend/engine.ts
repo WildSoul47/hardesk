@@ -275,9 +275,9 @@ export async function latestRejectNote(db: DbHandle, taskId: string): Promise<st
 
 export interface EngineAdapter {
   prepareWorktree(taskId: string): Promise<string>;
-  runPlanner(args: { taskId: string; title: string; acceptanceCriteria: string; scoutBrief?: string | null; knowledgeBrief?: string | null; stationSkills?: string[]; station?: string }): Promise<{ plan: string; summary: string }>;
+  runPlanner(args: { taskId: string; title: string; acceptanceCriteria: string; scoutBrief?: string | null; knowledgeBrief?: string | null; stationSkills?: string[]; station?: string }): Promise<{ plan: string; summary: string; halt?: string }>;
   /** 侦察段（军团化 M1.5，可选）：scout 卡实地看仓产简报；profile=引擎侧已解析的工位卡 */
-  runScout?(args: { taskId: string; title: string; acceptanceCriteria: string; profile: SlotSpec }): Promise<{ brief: string }>;
+  runScout?(args: { taskId: string; title: string; acceptanceCriteria: string; profile: SlotSpec }): Promise<{ brief: string; halt?: string }>;
   /** PM 初审+拆单（军团化 M2，可选）：profile=引擎侧已解析的 PM 卡 */
   runDecompose?(args: { taskId: string; title: string; acceptanceCriteria: string; profile: SlotSpec; knowledgeBrief?: string | null; workflows?: WorkflowSummary[] }): Promise<DecomposeDecision>;
   /** 项目知识检索（M8b，可选）：给任务文本返回 KNOWLEDGE/ 相关条目摘要，无知识库/无命中返回 null */
@@ -613,6 +613,16 @@ export interface DecomposeDecision {
   reason: string;
   subtasks: { title: string; acceptanceCriteria: string }[];
   workflow?: string;
+  /** 执行器没跑完（预算耗尽、重试耗尽）：带了它就不是裁决，引擎停下等人 */
+  halt?: string;
+}
+
+/** 老工位线的工位上执行器没跑完（预算耗尽、重试耗尽，或施工没出结果）→ 停下等人，原因带执行器原话。
+ *  与手搭节点的 run_failed 是同一种停法：任务台点「继续」回原工位重跑（卡上的预算改了即时生效）。
+ *  以前这里是 throw：异常只被拍级兜底记一行日志，任务原地留在工位上，下一拍再跑一次——预算每拍重花一遍，没有尽头
+ *  （2026-12-19 夜复查抓到）。 */
+async function holdRunFailed(db: DbHandle, taskId: string, station: string, reason: string): Promise<void> {
+  await holdForHuman(db, taskId, 'run_failed', `「${station}」没有跑完：${reason.slice(0, 400)}`.slice(0, 1000), { station });
 }
 
 // —— Slice 3a：工作流=执行真相（DAG 遍历）——
@@ -763,6 +773,11 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
             knowledgeBrief: kbBrief,
             workflows: ctx.summaries, // Slice 3a：PM 读单选管线（issue 级路由）
           });
+          if (dec.halt) {
+            await holdRunFailed(db, taskId, node.name, dec.halt);
+            result.awaitingHuman += 1;
+            return;
+          }
           if (dec.fit === 'novel') {
             // 阵列分诊：清单内无适配——先于选线/拆单拦截，novel 单不硬塞现成管线
             await holdNovelForAssembly(db, result, task, doc, dec);
@@ -823,6 +838,11 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
             taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria,
             profile: await resolveSlot(db, String(scout), cfg?.repoRoot),
           });
+          if (sc.halt) {
+            await holdRunFailed(db, taskId, node.name, sc.halt);
+            result.awaitingHuman += 1;
+            return;
+          }
           scoutBrief = sc.brief.trim() ? sc.brief : null;
         }
         await advance(0);
@@ -831,6 +851,11 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
       case 'hardesk.station.planner': {
         const kbBrief = adapter.knowledgeBrief?.(`${task.title} ${task.acceptance_criteria}`) ?? null;
         const planned = await adapter.runPlanner({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, scoutBrief, knowledgeBrief: kbBrief, stationSkills: stationSkillsOf(node.parameters.skills as string[] | undefined), station: node.name });
+        if (planned.halt) {
+          await holdRunFailed(db, taskId, node.name, planned.halt);
+          result.awaitingHuman += 1;
+          return;
+        }
         if (planned.plan.trim()) {
           planText = planned.plan.slice(0, 8000);
           await updateTask(db, taskId, { plan: planText });
@@ -862,7 +887,11 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
           taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria,
           worktreePath, feedback, plan: planText, stationSkills: stationSkillsOf(node.parameters.skills as string[] | undefined),
         });
-        if (!impl.finished) throw new Error(`实现者未完成：${impl.summary.slice(0, 200)}`);
+        if (!impl.finished) {
+          await holdRunFailed(db, taskId, node.name, impl.summary);
+          result.awaitingHuman += 1;
+          return;
+        }
         await adapter.commitWorktree(taskId);
         // 自检若为独立节点则交给闸；否则内联跑（无 gate.selfcheck 节点的简图）
         const selfNode = nextStation(doc, node.name, 0);
@@ -1453,6 +1482,11 @@ async function doEngineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickP
             profile: await resolveSlot(db, policy.pm, cfg?.repoRoot),
             knowledgeBrief: kbBrief, // M8b：PM 拆单喂项目知识（防违背既有拍板）
           });
+          if (dec.halt) {
+            await holdRunFailed(db, task.id, 'PM 初审', dec.halt);
+            result.awaitingHuman += 1;
+            continue;
+          }
           if (dec.action === 'reject') {
             await escalateTask(db, task.id, 'P1', `PM 初审打回：${dec.reason.slice(0, 500)}`);
             result.escalated += 1;
@@ -1497,12 +1531,22 @@ async function doEngineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickP
               acceptanceCriteria: fresh.acceptance_criteria,
               profile: await resolveSlot(db, wf.scout, cfg?.repoRoot),
             });
+            if (sc.halt) {
+              await holdRunFailed(db, task.id, '侦察', sc.halt);
+              result.awaitingHuman += 1;
+              continue;
+            }
             scoutBrief = sc.brief.trim() ? sc.brief : null;
           } else {
             result.log.push(`#${task.id.slice(0, 8)} 声明 scout 段但 adapter 不支持，跳过侦察直进规划`);
           }
         }
         const planned = await adapter.runPlanner({ taskId: task.id, title: fresh.title, acceptanceCriteria: fresh.acceptance_criteria, scoutBrief, knowledgeBrief: kbBrief });
+        if (planned.halt) {
+          await holdRunFailed(db, task.id, '规划', planned.halt);
+          result.awaitingHuman += 1;
+          continue;
+        }
         if (planned.plan.trim()) {
           planText = planned.plan.slice(0, 8000);
           await updateTask(db, task.id, { plan: planText });
@@ -1528,7 +1572,9 @@ async function doEngineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickP
           plan: planText,
         });
         if (!impl.finished) {
-          throw new Error(`实现者未完成：${impl.summary.slice(0, 200)}`);
+          await holdRunFailed(db, task.id, '施工', impl.summary);
+          result.awaitingHuman += 1;
+          continue;
         }
         await adapter.commitWorktree(task.id);
         const selfCheck = await adapter.runSelfCheck(worktreePath);
@@ -1790,19 +1836,19 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const r = await roles.planner({ task: { id: taskId, title, acceptanceCriteria }, profile: spec(p), scoutBrief: scoutBrief ?? undefined, knowledgeBrief: knowledgeBrief ?? undefined, mcp });
       await insertEvent(db, taskId, 'pi_spawn', { role: 'planner', ...r.spawn });
       await rec(taskId, 'plan', r.usage, { modelRef: p.modelRef, durationMs: Date.now() - t0, summary: r.plan.slice(0, 500), skills: normalizeBindings((await profileOf(task.planner_profile_id))?.skills).map(b => b.identifier) });
-      return { plan: r.plan, summary: r.plan.slice(0, 200) || '规划无产出' };
+      return { plan: r.plan, summary: r.plan.slice(0, 200) || '规划无产出', ...(r.halt ? { halt: r.halt } : {}) };
     },
     async runScout({ taskId, title, acceptanceCriteria, profile }) {
       const t0 = Date.now();
       const r = await roles.scout({ task: { id: taskId, title, acceptanceCriteria }, profile: spec(profile), repoRoot: cfg.repoRoot });
-      await rec(taskId, 'scout', r.usage, { durationMs: Date.now() - t0, summary: r.brief.slice(0, 500) });
-      return { brief: r.brief };
+      await rec(taskId, 'scout', r.usage, { durationMs: Date.now() - t0, summary: r.halt ?? r.brief.slice(0, 500) });
+      return { brief: r.brief, ...(r.halt ? { halt: r.halt } : {}) };
     },
     async runDecompose({ taskId, title, acceptanceCriteria, profile, knowledgeBrief, workflows }) {
       const t0 = Date.now();
       const r = await roles.pm({ task: { id: taskId, title, acceptanceCriteria }, profile: spec(profile), knowledgeBrief: knowledgeBrief ?? undefined, workflows });
-      await rec(taskId, 'pm', r.usage, { durationMs: Date.now() - t0, summary: `${r.decision.action}：${r.decision.reason.slice(0, 300)}` });
-      return r.decision;
+      await rec(taskId, 'pm', r.usage, { durationMs: Date.now() - t0, ok: r.halt ? false : undefined, summary: r.halt ?? `${r.decision.action}：${r.decision.reason.slice(0, 300)}` });
+      return { ...r.decision, ...(r.halt ? { halt: r.halt } : {}) };
     },
     async runImplementer({ taskId, title, acceptanceCriteria, worktreePath, feedback, plan, stationSkills }) {
       const task = (await getTask(db, taskId))!;
@@ -2055,16 +2101,26 @@ export async function createTask(db: DbHandle, title: string, acceptanceCriteria
 // ---------------------------------------------------------------------------
 
 /** 「继续」：等人/升级的单回到执行中。停在 Agent/脚本等通用节点上的留在原节点（说明交给它）；
- *  老开发线的单照旧回施工节点。note 非空才落《人工说明》（缺省提示语不算说明）。 */
+ *  老开发线的单照旧回施工节点——除非是工位上执行器没跑完停下的（预算耗尽、重试耗尽）：那种留在原工位重跑，
+ *  卡上的预算改了即时生效，不用从头再来。note 非空才落《人工说明》（缺省提示语不算说明）。 */
 export async function resumeTask(db: DbHandle, repoRoot: string | undefined, taskId: string, note: string, actor?: HumanActor): Promise<TaskRow> {
   const task = await getTask(db, taskId);
   if (!task) throw new Error(`task ${taskId} not found`);
   const doc = repoRoot ? loadWorkflowDoc(repoRoot, task.workflow ?? 'dev') : null;
   const node = doc ? nodeIn(doc, task.station) : null;
   const generic = Boolean(node && GENERIC_NODES.has(node.type));
-  const moved = await transitionTask(db, taskId, 'implementing', note.trim() || (generic ? '人工继续' : '人工打回重做'), actor);
+  const hold = await latestHold(db, taskId);
+  const stoppedAt = hold?.kind === 'run_failed' ? hold.station : null;
+  // 没有流程文件的老轨：PM、侦察、规划是一拍里顺序走的，停在它们任一上就回到「规划中」整段重排（不是直进施工）
+  if (!doc && stoppedAt && stoppedAt !== '施工') {
+    const back = await transitionTask(db, taskId, 'planning', note.trim() || '人工继续：重新规划', actor);
+    await insertEvent(db, taskId, 'loop_reset', { reason: '人工决定后回退次数重新计数' });
+    return back;
+  }
+  const rerun = stoppedAt !== null && node ? node : null;
+  const moved = await transitionTask(db, taskId, 'implementing', note.trim() || (generic || rerun ? '人工继续' : '人工打回重做'), actor);
   await insertEvent(db, taskId, 'loop_reset', { reason: '人工决定后回退次数重新计数' });
-  if (!generic) {
+  if (!generic && !rerun) {
     await syncStation(db, repoRoot, taskId, 'implementer');
     return moved;
   }
