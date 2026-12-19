@@ -109,6 +109,12 @@ describe('PG 地基（批 0 冒烟）', () => {
   it('hardens verified legacy roles before their projects open and leaves an unrelated lookalike alone', async () => {
     const admin = getIdentitySql();
     const [context] = await admin`SELECT current_database() AS database, current_user AS owner`;
+    // 夹具角色是集群级的：上一轮被掐断（用例超时、进程被杀）时 finally 跑不到，残留会一直留在集群里。
+    // 开跑前清掉同前缀的残留（2026-12-19 收尾时清出两个）。
+    for (const stale of await admin`SELECT rolname FROM pg_roles WHERE rolname LIKE 'usr\\_proj\\_legacy\\_%'`) {
+      await admin`REVOKE ALL FROM ${admin(stale.rolname)}`;
+      await admin`DROP ROLE IF EXISTS ${admin(stale.rolname)}`;
+    }
     // The historical implementation granted the hardesk role irrespective of the admin login.
     const [legacyOwner] = await admin`SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hardesk') AS present`;
     if (!legacyOwner.present) await admin`CREATE ROLE hardesk NOLOGIN`;
