@@ -370,8 +370,8 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
               <Input
                 id="agent-credits"
                 type="number"
-                min={1000}
-                step={10000}
+                min={1}
+                step={1}
                 value={form.maxCredits}
                 onChange={e => setForm(f => ({ ...f, maxCredits: e.target.value }))}
               />

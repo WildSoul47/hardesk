@@ -1194,7 +1194,7 @@ function AgentNodeSection(
               id="agent-node-credits"
               type="number"
               min={1}
-              step={10000}
+              step={1}
               value={limitText('maxCredits')}
               onChange={(e) => setLimit('maxCredits', e.target.value)}
             />
