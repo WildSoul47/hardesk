@@ -9,6 +9,7 @@ import dc from 'node:diagnostics_channel';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { makeProjectSchema, identitySchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema, type IdentitySchema } from './project-schema.js';
 
@@ -25,8 +26,17 @@ export type ProjectTx = Parameters<Parameters<ProjectDb['transaction']>[0]>[0];
 /** db.ts 各函数收的句柄：只用得到 d（构造器）与 t（表对象）。根句柄 PgDb 满足它；
  *  事务里用 txHandle(db, tx) 包一个同样满足——同一条连接、同一个事务，任何 db.ts 函数原样可调。 */
 export type DbHandle = Pick<PgDb, 'd' | 't'>;
-export function txHandle(db: PgDb, tx: ProjectDb): DbHandle {
+export function txHandle(db: Pick<PgDb, 't'>, tx: ProjectDb): DbHandle {
   return { d: tx, t: db.t };
+}
+
+/** 调用方看到的数据库错误 = 驱动原始错误（与手写 SQL 时代逐字相同）。
+ *  Drizzle 会把驱动错误包成 DrizzleQueryError：消息是「失败的 SQL 全文 + 全部参数值」，原始错误码（如
+ *  QUEUE_TIMEOUT、23505）只在 cause 上；0.45 没有关闭开关。本项目会把错误消息写进升级单/事件/界面提示，
+ *  参数值（任务内容等）不能跟着外泄，按码判断的地方也不能断——所以在各进程边界（tRPC 错误格式化器、HTTP 全局
+ *  错误处理、CLI 顶层出口、引擎落升级单处）统一用它还原。 */
+export function dbError(err: unknown): unknown {
+  return err instanceof DrizzleQueryError && err.cause !== undefined ? err.cause : err;
 }
 
 export interface PgDb {

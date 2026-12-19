@@ -16,6 +16,32 @@ export function schemaNameOf(project: string): string {
   return `proj_${clean || 'default'}`;
 }
 
+// —— TEXT 列里存的枚举（批 6）：运行时仍是文本、零迁移；类型经 $type 由表定义给出——行类型由此推导，
+//    db.ts 不再手写行接口，读的地方也不用断言。状态机的 TRANSITIONS 等常量仍在 db.ts，值域以这里为准。——
+export const TASK_STATUSES = [
+  'intake', 'planning', 'awaiting_decompose', 'implementing', 'reviewing', 'awaiting_merge',
+  'merged', 'blocked', 'escalated', 'abandoned',
+  // 手搭管线（2026-12-04）：等人=任务停住等人决定（人工节点签收、连续退回达上限、交付不齐、Agent 提问、流程坏了）；
+  // 已完成=不经合并的终点（流程里没有合并节点、也没有未合并改动）
+  'awaiting_human', 'completed',
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+/** 事件种类（自由 TEXT 的事实值域；消费方按已知 kind 过滤） */
+export type EventKind = 'state_change' | 'gate_result' | 'tool_call' | 'cost' | 'escalation' | 'transition_note' | 'watchdog_restart' | 'pi_spawn' | 'decompose_draft' | 'hr_proposal' | 'hr_proposal_resolve' | 'agent_config_updated' | 'merge_started' | 'merge_finished' | 'merge_conflict' | 'integration_verdict' | 'review_execution_failed' | 'pg_lease_overheld' | 'engine_tick_timeout' | 'harness_provider_updated' | 'mcp_call' | 'artifact' | 'hold' | 'node_result' | 'node_input' | 'loop_reset' | 'human_decision';
+export type EscalationSeverity = 'P0' | 'P1' | 'P2';
+export type EscalationStatus = 'open' | 'acked' | 'resolved';
+export type BriefType = 'decision' | 'result' | 'insight' | 'error';
+export type BriefPriority = 'urgent' | 'normal' | 'info';
+export type BriefStatus = 'open' | 'resolved';
+export type ProposalVerdict = 'pending' | 'pass' | 'reject';
+/** 卡片执行模式档（hub agencyConfig 对位） */
+export type AgentMode = 'auto' | 'plan' | 'ask' | 'implement';
+export type AgentSource = 'declared' | 'local';
+export type AgentStatus = 'active' | 'retired';
+export type ProfileRole = 'planner' | 'implementer' | 'reviewer';
+export type ProfileStatus = 'draft' | 'active' | 'archived';
+export type ArtifactKind = 'doc' | 'file' | 'log' | 'diff';
+
 /** 单项目十一表的 Drizzle 表对象（schema 限定）——列名/类型/可空/索引与 projectDdl 一一对应 */
 export function makeProjectSchema(schema: string) {
   const s = pgSchema(schema);
@@ -24,7 +50,7 @@ export function makeProjectSchema(schema: string) {
       id: text('id').primaryKey(),
       title: text('title').notNull(),
       acceptance_criteria: text('acceptance_criteria').notNull(),
-      status: text('status').notNull().default('intake'),
+      status: text('status').notNull().default('intake').$type<TaskStatus>(),
       plan: text('plan'),
       planner_profile_id: text('planner_profile_id'),
       implementer_profile_id: text('implementer_profile_id'),
@@ -45,28 +71,28 @@ export function makeProjectSchema(schema: string) {
       index('idx_tasks_external').on(t.external_ref),
     ]),
     events: s.table('events', {
-      id: integer('id').primaryKey(),
+      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
       task_id: text('task_id').notNull(),
-      kind: text('kind').notNull(),
-      payload: text('payload').notNull(),
+      kind: text('kind').notNull().$type<EventKind>(),
+      payload: text('payload').notNull(), // JSON 文本（读出时由 listEvents 解析）
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_events_task').on(t.task_id, t.id)]),
     profiles: s.table('profiles', {
       id: text('id').primaryKey(),
       name: text('name'),
-      role: text('role'),
+      role: text('role').$type<ProfileRole>(),
       domain: text('domain').default('general'),
       harness: text('harness').default('pi'),
       model_ref: text('model_ref'),
-      status: text('status').default('active'),
+      status: text('status').default('active').$type<ProfileStatus>(),
       notes: text('notes'),
       created_at: text('created_at').notNull(),
     }),
     escalations: s.table('escalations', {
-      id: integer('id').primaryKey(),
+      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
       task_id: text('task_id').notNull(),
-      severity: text('severity').notNull(),
-      status: text('status').notNull().default('open'),
+      severity: text('severity').notNull().$type<EscalationSeverity>(),
+      status: text('status').notNull().default('open').$type<EscalationStatus>(),
       reason: text('reason').notNull(),
       created_at: text('created_at').notNull(),
       resolved_at: text('resolved_at'),
@@ -87,7 +113,7 @@ export function makeProjectSchema(schema: string) {
       round: integer('round').notNull(),
       title: text('title'),
       acceptance: text('acceptance'),
-      verdict: text('verdict').default('pending'),
+      verdict: text('verdict').default('pending').$type<ProposalVerdict>(),
       reason: text('reason'),
       task_id: text('task_id'),
       created_at: text('created_at').notNull(),
@@ -99,32 +125,32 @@ export function makeProjectSchema(schema: string) {
       description: text('description'),
       model_ref: text('model_ref'),
       harness: text('harness').default('pi'),
-      props: text('props'),
-      mcps: text('mcps'),
-      skills: text('skills'),
-      source: text('source').default('declared'),
-      status: text('status').default('active'),
+      props: text('props'), // JSON 文本（AgentProps；读出时由 listAgents/getAgent 解析）
+      mcps: text('mcps'), // JSON 文本（string[]）
+      skills: text('skills'), // JSON 文本（SkillBinding[]）
+      source: text('source').default('declared').$type<AgentSource>(),
+      status: text('status').default('active').$type<AgentStatus>(),
       created_at: text('created_at').notNull(),
       updated_at: text('updated_at').notNull(),
-      mode: text('mode'),
+      mode: text('mode').$type<AgentMode>(),
     }),
     briefs: s.table('briefs', {
-      id: integer('id').primaryKey(),
+      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
       task_id: text('task_id'),
-      type: text('type'),
-      priority: text('priority'),
+      type: text('type').$type<BriefType>(),
+      priority: text('priority').$type<BriefPriority>(),
       title: text('title'),
       summary: text('summary').default(''),
-      artifacts: text('artifacts'),
-      actions: text('actions'),
+      artifacts: text('artifacts'), // JSON 文本（产出物指针）
+      actions: text('actions'), // JSON 文本（可执行动作建议）
       source: text('source').default('engine'),
-      status: text('status').default('open'),
+      status: text('status').default('open').$type<BriefStatus>(),
       resolved_at: text('resolved_at'),
       resolved_action: text('resolved_action'),
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_briefs_status').on(t.status, t.id)]),
     operations: s.table('operations', {
-      id: integer('id').primaryKey(),
+      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
       task_id: text('task_id'),
       stage: text('stage'),
       model_ref: text('model_ref'),
@@ -139,14 +165,14 @@ export function makeProjectSchema(schema: string) {
     }, (t) => [index('idx_operations_created').on(t.created_at)]),
     // 产物（手搭管线，2026-12-04）：按「任务 × 名称 × 版本」留存；正文存 content，file 类存 files（JSON 数组文本）
     artifacts: s.table('artifacts', {
-      id: integer('id').primaryKey(),
+      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
       task_id: text('task_id').notNull(),
       name: text('name').notNull(),
-      kind: text('kind').notNull(),
+      kind: text('kind').notNull().$type<ArtifactKind>(),
       producer: text('producer'),
       version: integer('version').notNull(),
       content: text('content'),
-      files: text('files'),
+      files: text('files'), // JSON 文本（file 类的仓库内相对路径）
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_artifacts_task').on(t.task_id, t.name, t.version)]),
   };

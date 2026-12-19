@@ -34,6 +34,7 @@ import { createHarness, type HarnessAdapter, type HarnessKind } from './harness/
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
+import { dbError } from './db/pg.js';
 import { ContractError } from './contract-error.js';
 import { createArConfigStore, pgArConfigPort, type ArConfigStore } from './ar-config.js';
 import type { ArRun } from './ar.js';
@@ -441,7 +442,9 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/trpc/')) c.res.headers.set('Cache-Control', 'no-store');
   });
   // 身份路径的错误不输出原始异常（数据库错误可能附带参数）。
-  app.onError((err, c) => {
+  app.onError((thrown, c) => {
+    // 驱动错误还原成原始错误（Drizzle 的包装消息带 SQL 全文与参数值；见 pg.ts dbError）
+    const err = (dbError(thrown) ?? thrown) as Error;
     const p = c.req.path;
     if (p === '/api/auth' || p.startsWith('/api/auth/')) {
       console.error('[identity] 未处理异常：', err.name);

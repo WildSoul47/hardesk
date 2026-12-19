@@ -7,8 +7,9 @@
 //   Agent 跑完不等于交付；同一个出口连续退回同一个节点达到上限就停；任何人工决定之后重新计数。
 import {
   getTask, updateTask, insertEvent, listEvents, latestArtifact, getArtifact, insertArtifact, insertBrief, openBriefExists,
-  ARTIFACT_MAX_CHARS, type DB, type TaskRow, type ArtifactRow, type ArtifactKind,
+  ARTIFACT_MAX_CHARS, type TaskRow, type ArtifactRow, type ArtifactKind,
 } from './db.js';
+import type { DbHandle } from './db/pg.js';
 import {
   AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, scriptSpecOf, loopCapOf, edgeKindsOf,
   type WorkflowDoc, type WorkflowNode, type EdgeKind,
@@ -96,7 +97,7 @@ function toInput(a: ArtifactRow): NodeInput {
 
 // —— 停下等人 ——
 
-export async function latestHold(db: DB, taskId: string): Promise<{ kind: HoldKind; reason: string; missing: string[] } | null> {
+export async function latestHold(db: DbHandle, taskId: string): Promise<{ kind: HoldKind; reason: string; missing: string[] } | null> {
   const rows = await listEvents(db, taskId, 'hold');
   const last = rows[rows.length - 1];
   if (!last) return null;
@@ -106,7 +107,7 @@ export async function latestHold(db: DB, taskId: string): Promise<{ kind: HoldKi
 }
 
 /** 任务转入「等人」并记下原因；已经在等人就只追加原因 */
-export async function holdForHuman(db: DB, taskId: string, kind: HoldKind, reason: string, extra: Record<string, unknown> = {}): Promise<void> {
+export async function holdForHuman(db: DbHandle, taskId: string, kind: HoldKind, reason: string, extra: Record<string, unknown> = {}): Promise<void> {
   const task = await getTask(db, taskId);
   if (!task) return;
   if (task.status !== 'awaiting_human') await transitionTask(db, taskId, 'awaiting_human', reason.slice(0, 500));
@@ -118,7 +119,7 @@ export async function holdForHuman(db: DB, taskId: string, kind: HoldKind, reaso
 const RESET_KINDS = new Set(['human_decision', 'loop_reset']);
 
 /** 自最近一次人工决定以来，节点同一个出口连续驳回的次数（节点自己出了非驳回结果就清零） */
-export async function consecutiveReturns(db: DB, taskId: string, nodeName: string, idx: number): Promise<number> {
+export async function consecutiveReturns(db: DbHandle, taskId: string, nodeName: string, idx: number): Promise<number> {
   const events = await listEvents(db, taskId);
   let n = 0;
   for (const e of events) {
@@ -134,7 +135,7 @@ export async function consecutiveReturns(db: DB, taskId: string, nodeName: strin
  * 否则把任务的 station 移到目标。返回 held（true=已停下等人，调用方不要再往下走）。
  * evidence=随驳回带给对方的产物 id（失败日志、人工意见）。
  */
-export async function followOutlet(db: DB, taskId: string, doc: WorkflowDoc, node: WorkflowNode, idx: number, kind: 'flow' | 'reject', evidence: number[] = []): Promise<boolean> {
+export async function followOutlet(db: DbHandle, taskId: string, doc: WorkflowDoc, node: WorkflowNode, idx: number, kind: 'flow' | 'reject', evidence: number[] = []): Promise<boolean> {
   const target = outletTarget(doc, node, idx);
   const outlet = outletsOf(doc, node)[idx];
   await insertEvent(db, taskId, 'node_result', { node: node.name, outlet: idx, kind, to: target, ...(evidence.length ? { evidence } : {}) });
@@ -153,7 +154,7 @@ export async function followOutlet(db: DB, taskId: string, doc: WorkflowDoc, nod
 
 // —— Agent 节点的输入 ——
 
-export async function gatherInputs(db: DB, taskId: string, names: string[]): Promise<{ inputs: NodeInput[]; missing: string[] }> {
+export async function gatherInputs(db: DbHandle, taskId: string, names: string[]): Promise<{ inputs: NodeInput[]; missing: string[] }> {
   const inputs: NodeInput[] = [];
   const missing: string[] = [];
   for (const name of names) {
@@ -163,7 +164,7 @@ export async function gatherInputs(db: DB, taskId: string, names: string[]): Pro
   return { inputs, missing };
 }
 
-async function artifactsOf(db: DB, ids: unknown): Promise<NodeInput[]> {
+async function artifactsOf(db: DbHandle, ids: unknown): Promise<NodeInput[]> {
   const out: NodeInput[] = [];
   for (const id of Array.isArray(ids) ? ids : []) {
     const a = typeof id === 'number' ? await getArtifact(db, id) : null;
@@ -173,7 +174,7 @@ async function artifactsOf(db: DB, ids: unknown): Promise<NodeInput[]> {
 }
 
 /** 节点是不是「刚被退回来」：最近一次指向它的结果是驳回，且它自己之后没有再产出过结果 */
-export async function pendingRework(db: DB, taskId: string, nodeName: string): Promise<{ from: string; materials: NodeInput[] } | null> {
+export async function pendingRework(db: DbHandle, taskId: string, nodeName: string): Promise<{ from: string; materials: NodeInput[] } | null> {
   let lastIn: { id: number; kind: unknown; node: unknown; evidence: unknown } | null = null;
   let lastOwnId = 0;
   for (const e of await listEvents(db, taskId)) {
@@ -186,7 +187,7 @@ export async function pendingRework(db: DB, taskId: string, nodeName: string): P
 }
 
 /** 人点「继续」时写给这个节点的说明（节点出过结果之前的那份） */
-export async function pendingHumanNotes(db: DB, taskId: string, nodeName: string): Promise<NodeInput[]> {
+export async function pendingHumanNotes(db: DbHandle, taskId: string, nodeName: string): Promise<NodeInput[]> {
   let lastOwnId = 0;
   const ids: unknown[] = [];
   for (const e of await listEvents(db, taskId)) {
@@ -248,7 +249,7 @@ export function checkDeliver(doc: WorkflowDoc, node: WorkflowNode, outcome: Extr
 /** Agent 节点跑一步。没交齐自动提醒一次；提问、两次没交齐、执行器没跑完、输入缺失都停下等人。
  *  交齐后：afterDeliver 落产物（返回要作为返工证据带下去的产物 id）→ 沿 Agent 选的出口走（驳回同样受回退上限约束） */
 export async function runAgentStep(args: {
-  db: DB;
+  db: DbHandle;
   task: TaskRow;
   doc: WorkflowDoc;
   workflow: string;
@@ -318,7 +319,7 @@ export async function runAgentStep(args: {
 
 /** 脚本节点：跑一条登记的命令，交付日志，走通过／失败出口（失败时日志随驳回带给对方） */
 export async function runScriptStep(args: {
-  db: DB;
+  db: DbHandle;
   task: TaskRow;
   doc: WorkflowDoc;
   node: WorkflowNode;
@@ -353,7 +354,7 @@ export async function runScriptStep(args: {
 }
 
 /** 人工节点：真正停住，等人签字 */
-export async function enterHumanStep(db: DB, task: TaskRow, node: WorkflowNode): Promise<void> {
+export async function enterHumanStep(db: DbHandle, task: TaskRow, node: WorkflowNode): Promise<void> {
   await holdForHuman(db, task.id, 'signoff', `等你在「${node.name}」签字`, { station: node.name });
   const title = `待验收：${task.title.slice(0, 60)}`;
   if (!(await openBriefExists(db, task.id, title))) {

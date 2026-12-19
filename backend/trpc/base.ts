@@ -2,6 +2,7 @@
 // - t：initTRPC + errorFormatter——FailCause 携带的附加数据（errors/reason/problems）合并进 error.data，
 //   前端 toApiError 按固定键读回 ApiError（errors/code）。
 // - open()/requireAccess()：默认拒绝的唯一正道（会话闸→别名定位→动作闸，次序铁律见 open 注释）。
+import { DrizzleQueryError } from 'drizzle-orm';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import type { AccessAction, AccessError, Identity, Viewer } from '../auth.js';
@@ -94,7 +95,11 @@ export async function contract<T>(fn: () => Promise<T>): Promise<T> {
 export const t = initTRPC.context<{ viewer: Viewer | null }>().create({
   errorFormatter({ shape, error }) {
     const extra = error.cause instanceof FailCause ? error.cause.payload : undefined;
-    return extra ? { ...shape, data: { ...shape.data, ...extra } } : shape;
+    // 数据库错误还原成驱动原始错误（Drizzle 的包装消息带 SQL 全文与参数值，不能进界面提示；见 pg.ts dbError）
+    const message = error.cause instanceof DrizzleQueryError && error.cause.cause instanceof Error
+      ? error.cause.cause.message
+      : error.message;
+    return { ...shape, message, ...(extra ? { data: { ...shape.data, ...extra } } : {}) };
   },
 });
 

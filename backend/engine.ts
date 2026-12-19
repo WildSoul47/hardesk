@@ -5,8 +5,15 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { txHandle, dbError, type DbHandle } from './db/pg.js';
+/** 错误消息：先还原驱动原始错误（Drizzle 包装的消息带 SQL 与参数值），再取人话 */
+function messageOf(err: unknown): string {
+  const e = dbError(err);
+  return e instanceof Error ? e.message : String(e);
+}
 import {
-  DB, EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, AgentMode, AgentRow,
+  EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, AgentMode, AgentRow,
   getTask, insertEscalation, closeEscalations, listEvents, listTasks, updateTask,
   getAgent, defaultAgentCards, getSetting, setSetting, insertProposal, insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, type IntakeMaterial, openBriefExists, openUrgentBriefs, autoResolveBriefs, recordOp, recentRejectedProposals, todayProposalCount, nextProposalRound, consecutiveDryRounds, consecutiveFailedAutoTasks,
 } from './db.js';
@@ -58,7 +65,7 @@ export function assertTransition(from: TaskStatus, to: TaskStatus): void {
   }
 }
 
-export async function transitionTask(db: DB, id: string, to: TaskStatus, note?: string, actor?: HumanActor, doc?: WorkflowDoc | null): Promise<TaskRow> {
+export async function transitionTask(db: DbHandle, id: string, to: TaskStatus, note?: string, actor?: HumanActor, doc?: WorkflowDoc | null): Promise<TaskRow> {
   const current = await getTask(db, id);
   if (!current) throw new Error(`task ${id} not found`);
   assertTransition(current.status, to);
@@ -82,12 +89,12 @@ export async function transitionTask(db: DB, id: string, to: TaskStatus, note?: 
   return (await getTask(db, id))!;
 }
 
-export async function recordGate(db: DB, taskId: string, gate: GateKind | 'design_review' | 'integration_check', passed: boolean, detail?: string): Promise<void> {
+export async function recordGate(db: DbHandle, taskId: string, gate: GateKind | 'design_review' | 'integration_check', passed: boolean, detail?: string): Promise<void> {
   await insertEvent(db, taskId, 'gate_result', { gate, passed, ...(detail ? { detail } : {}) });
 }
 
 /** 合并成功战报（Slice 2.8 抄 hub handoff 结构）：v1=模板组装（三闸事实+验收+下一步），LLM 总结 Slice 3 后升级 */
-export async function mergeBrief(db: DB, task: TaskRow, mergeCommit: string, auto: boolean): Promise<void> {
+export async function mergeBrief(db: DbHandle, task: TaskRow, mergeCommit: string, auto: boolean): Promise<void> {
   const id8 = task.id.slice(0, 8);
   const summary = [
     `【handoff】`,
@@ -103,7 +110,7 @@ export async function mergeBrief(db: DB, task: TaskRow, mergeCommit: string, aut
   });
 }
 
-export async function escalateTask(db: DB, taskId: string, severity: 'P0' | 'P1' | 'P2', reason: string, actions?: string[]): Promise<void> {  const current = await getTask(db, taskId);
+export async function escalateTask(db: DbHandle, taskId: string, severity: 'P0' | 'P1' | 'P2', reason: string, actions?: string[]): Promise<void> {  const current = await getTask(db, taskId);
   if (!current) throw new Error(`task ${taskId} not found`);
   assertTransition(current.status, 'escalated');
   await updateTask(db, taskId, { status: 'escalated' });
@@ -129,7 +136,7 @@ async function getReviewDecision(run: () => Promise<ReviewDecision>): Promise<Re
 }
 
 /** 无评审结论不记 gate_result，也不触发施工。仅可识别的超时重试一次。 */
-async function holdReviewFailure(db: DB, taskId: string, gate: 'review' | 'design_review', result: ReviewDecision): Promise<boolean> {
+async function holdReviewFailure(db: DbHandle, taskId: string, gate: 'review' | 'design_review', result: ReviewDecision): Promise<boolean> {
   const events = await listEvents(db, taskId);
   const previous = events.reverse().find(e => e.kind === 'escalation' ||
     ((e.kind === 'gate_result' || e.kind === 'review_execution_failed') && e.payload.gate === gate));
@@ -176,7 +183,7 @@ export interface MergeRetryOpts {
  *  - 环境性失败 → 预算内自动重试（短退避），成功归零计数；超限升 P2 标「环境故障」+处置建议（检查主树后「重试合并」，不是叫人打回施工）
  *  调用方保持旧语义：只拿到 ok 结果走成功分支，失败分支已在此升级收口。 */
 export async function mergeWithRetry(
-  db: DB,
+  db: DbHandle,
   taskId: string,
   attempt: () => Promise<TaskMergeResult>,
   opts: MergeRetryOpts = {},
@@ -255,7 +262,7 @@ function unpassedGates(gates: ReturnType<typeof foldGateStatus>, doc: WorkflowDo
   return required.filter(g => (gates as Record<string, string | undefined>)[g] !== 'pass');
 }
 
-export async function latestRejectNote(db: DB, taskId: string): Promise<string | null> {
+export async function latestRejectNote(db: DbHandle, taskId: string): Promise<string | null> {
   const rejects = (await listEvents(db, taskId)).filter(
     e => e.kind === 'transition_note' && (e.payload as Record<string, unknown>).to === 'implementing',
   );
@@ -358,7 +365,7 @@ export interface SlotSpec {
 /** 解析工位卡：agents 表优先（含 hardesk.json 声明），缺则代码默认卡兜底
  *  （声明式全自定义团队没种默认卡也能解析），再缺=配置错误抛人话。
  *  Slice 2.8：带 repoRoot 时富化——pinned 技能正文与模式档提示拼进 systemPrompt（hub SkillContextProvider 同款）。 */
-export async function resolveSlot(db: DB, slug: string, repoRoot?: string): Promise<SlotSpec> {
+export async function resolveSlot(db: DbHandle, slug: string, repoRoot?: string): Promise<SlotSpec> {
   const enrich = (s: SlotSpec, a: AgentRow | undefined): SlotSpec => {
     if (!a || !repoRoot) return s;
     const skills = loadSkills(repoRoot);
@@ -378,7 +385,7 @@ export async function resolveSlot(db: DB, slug: string, repoRoot?: string): Prom
   throw new Error(`workflow 引用未知 Agent 卡「${slug}」（hardesk agent list 查卡，或 hardesk.json agents 段补声明）`);
 }
 
-async function autoAssign(db: DB, task: TaskRow, wf: WorkflowSlots): Promise<void> {
+async function autoAssign(db: DbHandle, task: TaskRow, wf: WorkflowSlots): Promise<void> {
   // 军团化 M1：工位绑 Agent 卡（slug 存 tasks.*_profile_id 三列，零迁移轨）
   if (!task.planner_profile_id) await updateTask(db, task.id, { planner_profile_id: (await resolveSlot(db, wf.planner)).slug });
   if (!task.implementer_profile_id) await updateTask(db, task.id, { implementer_profile_id: (await resolveSlot(db, wf.implementer)).slug });
@@ -415,7 +422,7 @@ export interface EngineTickOpts {
 /** 拍级超时善后（强制 reject + 留尸）：在飞任务按 TRANSITIONS 合法性转 escalated（终态守卫——
  *  竞态下任务可能已收官，intake 也无 escalated 直达边），并落 engine_tick_timeout 留尸事件
  *  （无在飞任务时挂军团级哨位 'loop'，watchdog_restart 先例）。 */
-async function onTickTimeout(db: DB, probe: TickInflightProbe, t: { startedAtMs: number; timeoutMs: number; elapsedMs: number }): Promise<void> {
+async function onTickTimeout(db: DbHandle, probe: TickInflightProbe, t: { startedAtMs: number; timeoutMs: number; elapsedMs: number }): Promise<void> {
   const { elapsedMs } = t;
   const startedAtIso = new Date(t.startedAtMs).toISOString();
   const task = probe.taskId ? await getTask(db, probe.taskId) : undefined;
@@ -447,13 +454,14 @@ async function onTickTimeout(db: DB, probe: TickInflightProbe, t: { startedAtMs:
   });
 }
 
-export function engineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy, tickCfg?: TickCfg, opts?: EngineTickOpts): Promise<EngineTickResult> {
+export function engineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickPolicy, tickCfg?: TickCfg, opts?: EngineTickOpts): Promise<EngineTickResult> {
   if (inflightTick) return inflightTick;
   const timeoutMs = resolveTickTimeoutMs(opts?.tickTimeoutMs);
   const now = opts?.now ?? Date.now;
   const pollMs = Math.max(1, opts?.pollMs ?? TICK_WATCHDOG_POLL_MS);
   const probe: TickInflightProbe = { taskId: null, station: null, track: null, phase: null, taskStartedAt: null };
-  const work = doEngineTick(db, adapter, policy, tickCfg, probe, now);
+  // 驱动错误原样上抛：去掉 Drizzle 的包装（SQL 全文与参数值不进调用方的日志/升级单，原始错误码保留，见 pg.ts dbError）
+  const work = doEngineTick(db, adapter, policy, tickCfg, probe, now).catch(err => { throw dbError(err); });
   if (!(timeoutMs > 0)) { // 显式 ≤0=关闭看门狗（逃生门，缺省永远开）
     inflightTick = work.finally(() => { inflightTick = null; });
     return inflightTick;
@@ -518,7 +526,7 @@ export function resetTickSingleFlightForTest(): void {
 /** 阵列分诊 novel hold（2026-11-17）：PM 判「清单内无适配」→ 不硬塞现成管线，
  *  带「需阵列组装」标记转 awaiting_decompose 人审（复用拆解闸两段化 hold 位）。
  *  人审处置见 resolveNovel：强行路由指定管线 / 起草新阵列 / 废弃。 */
-async function holdNovelForAssembly(db: DB, result: EngineTickResult, task: TaskRow, doc: WorkflowDoc | null, dec: DecomposeDecision): Promise<void> {
+async function holdNovelForAssembly(db: DbHandle, result: EngineTickResult, task: TaskRow, doc: WorkflowDoc | null, dec: DecomposeDecision): Promise<void> {
   await insertEvent(db, task.id, 'decompose_draft', {
     fit: 'novel', reason: dec.reason.slice(0, 1000), subtasks: [],
   });
@@ -543,10 +551,11 @@ const CHILD_DONE = new Set(['merged', 'completed']);
  *  父单直书 merged。父单是规格容器无 diff 无分支，不走 transitionTask 的门禁校验
  *  （那是给有产物单的）；有子单 escalated → 保持 blocked 等人（M4 汇报线接手播报）。
  *  纯本地聚合关闭：外部回写轨已退役（Plane 桥删除）——legacy external_ref 行照常收官，无外呼。 */
-async function closeFinishedParents(db: DB, result: EngineTickResult): Promise<void> {
+async function closeFinishedParents(db: DbHandle, result: EngineTickResult): Promise<void> {
   const parents = (await listTasks(db, false)).filter(t => t.status === 'blocked');
   for (const p of parents) {
-    const kids = (await db.sql`SELECT status FROM tasks WHERE parent_task_id = ${p.id}`) as unknown as { status: string }[];
+    const tk = db.t.tasks;
+    const kids = await db.d.select({ status: tk.status }).from(tk).where(eq(tk.parent_task_id, p.id));
     if (kids.length === 0) continue; // 人工 blocked 的普通单，不是父单容器
     if (kids.every(k => k.status === 'merged' || k.status === 'abandoned' || k.status === 'completed')) {
       const merged = kids.filter(k => CHILD_DONE.has(k.status)).length;
@@ -676,7 +685,7 @@ function stationSkillsOf(stationSkills: string[] | undefined): string[] | undefi
 }
 
 interface DagCtx {
-  db: DB;
+  db: DbHandle;
   adapter: EngineAdapter;
   policy?: TickPolicy;
   cfg?: { repoRoot: string };
@@ -1240,15 +1249,16 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
 
 /** Slice 5-β 知识回路闭合：合并后自动沉淀——评审意见+施工总结喂 knowledgeDraft → 有货 append 到 project/global 层。
  *  fire-and-forget（不阻合并、失败静默）；材料=最近评审 gate 的 detail + 最近 implement 的 summary。 */
-async function sedimentKnowledge(db: DB, adapter: EngineAdapter, cfg: { repoRoot: string }, policy: TickPolicy | undefined, taskId: string): Promise<void> {
+async function sedimentKnowledge(db: DbHandle, adapter: EngineAdapter, cfg: { repoRoot: string }, policy: TickPolicy | undefined, taskId: string): Promise<void> {
   if (!adapter.knowledgeDraft) return;
   try {
     const task = await getTask(db, taskId);
     if (!task) return;
     const evs = await listEvents(db, taskId);
     const reviewDetail = String((evs.filter(e => e.kind === 'gate_result' && (e.payload as any).gate === 'review').pop()?.payload as any)?.detail ?? '');
-    const implOpRows = await db.sql`SELECT summary FROM operations WHERE task_id = ${taskId} AND stage = 'implement' ORDER BY id DESC LIMIT 1`;
-    const implOp = (implOpRows as unknown as { summary?: string }[])[0];
+    const op = db.t.operations;
+    const implOp = (await db.d.select({ summary: op.summary }).from(op)
+      .where(and(eq(op.task_id, taskId), eq(op.stage, 'implement'))).orderBy(desc(op.id)).limit(1))[0];
     const material = [
       reviewDetail ? `评审意见：\n${reviewDetail.slice(0, 2000)}` : '',
       implOp?.summary ? `施工总结：\n${implOp.summary.slice(0, 2000)}` : '',
@@ -1273,7 +1283,7 @@ async function sedimentKnowledge(db: DB, adapter: EngineAdapter, cfg: { repoRoot
 /** tick 附加配置：repoRoot=知识/工作流根（缺省=无知识库/无 DAG，legacy 状态机）。 */
 export interface TickCfg { repoRoot?: string }
 
-async function doEngineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy, tickCfg?: TickCfg, probe: TickInflightProbe | null = null, now: () => number = Date.now): Promise<EngineTickResult> {
+async function doEngineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickPolicy, tickCfg?: TickCfg, probe: TickInflightProbe | null = null, now: () => number = Date.now): Promise<EngineTickResult> {
   const cfg = tickCfg?.repoRoot ? { repoRoot: tickCfg.repoRoot } : undefined; // repoRoot 缺省=无知识库/无 DAG（legacy 状态机）
   const result: EngineTickResult = { processed: 0, transitions: 0, escalated: 0, awaitingHuman: 0, log: [] };
   const wf = policy?.workflow ?? DEFAULT_WORKFLOW_SLOTS;
@@ -1390,7 +1400,7 @@ async function doEngineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy,
         await holdForHuman(db, task.id, 'flow_broken', `流程「${fresh.workflow}」的文件缺失或不合法，任务停下等修——修好后在任务台点继续`, {});
         result.awaitingHuman += 1;
       } catch (err) {
-        result.log.push(`#${task.id.slice(0, 8)} 流程「${fresh.workflow}」不可用，且停下失败：${err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160)}`);
+        result.log.push(`#${task.id.slice(0, 8)} 流程「${fresh.workflow}」不可用，且停下失败：${messageOf(err).slice(0, 160)}`);
       }
       continue;
     }
@@ -1398,7 +1408,7 @@ async function doEngineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy,
       try {
         await processTaskDag({ db, adapter, policy, cfg, result, wf, rejectCap, summaries: wfSummaries, file: fresh.workflow ?? 'dev', probe }, task.id, dagDoc);
       } catch (err) {
-        result.log.push(`#${task.id.slice(0, 8)} 异常：${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`);
+        result.log.push(`#${task.id.slice(0, 8)} 异常：${messageOf(err).slice(0, 200)}`);
       }
       continue;
     }
@@ -1668,7 +1678,7 @@ async function doEngineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy,
         result.log.push(`#${task.id.slice(0, 8)} 闸全绿，待人审合并`);
       }
     } catch (err) {
-      result.log.push(`#${task.id.slice(0, 8)} 异常：${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`);
+      result.log.push(`#${task.id.slice(0, 8)} 异常：${messageOf(err).slice(0, 200)}`);
     }
   }
   if (probe) { probe.taskId = null; probe.station = null; probe.track = null; probe.phase = null; probe.taskStartedAt = null; } // 任务循环收官：尾段（汇报聚合）无在飞任务
@@ -1678,7 +1688,7 @@ async function doEngineTick(db: DB, adapter: EngineAdapter, policy?: TickPolicy,
 }
 
 export interface RealAdapterOpts {
-  db: DB;
+  db: DbHandle;
   cfg: RepoConfig;
   /** M11：执行器选择（全局；卡级 harness 覆盖在角色层逐调用生效）。缺省=pi（老仓行为不变） */
   harness?: HarnessKind;
@@ -1935,10 +1945,11 @@ export interface HumanActor {
  *  人做的决策记人做的事实，不冒充闸。kind 列是自由 TEXT（events 表零迁移原则不扩联合类型，
  *  消费方按已知 kind 过滤=零扰动），故 raw SQL 落行；db 可传项目池句柄或事务句柄包装
  *  （resolveDecompose 事务内传 { ...db, sql: tx }——裁决审计与状态变更同事务原子落盘）。 */
-export async function recordHumanDecision(db: DB, taskId: string, action: string, actor: HumanActor, detail?: Record<string, unknown>): Promise<void> {
+export async function recordHumanDecision(db: DbHandle, taskId: string, action: string, actor: HumanActor, detail?: Record<string, unknown>): Promise<void> {
   if (!actor.userId || !actor.project) throw new Error('人工决策审计缺稳定身份（actor.userId/actor.project 均必填——HTTP 轨必须传真实会话身份，不许 local 兜底）');
-  await db.sql`INSERT INTO events (task_id, kind, payload, created_at)
-    VALUES (${taskId}, ${'human_decision'}, ${JSON.stringify({ action, userId: actor.userId, project: actor.project, ...(detail ?? {}) })}, ${new Date().toISOString()})`;
+  await db.d.insert(db.t.events).values({
+    task_id: taskId, kind: 'human_decision', payload: JSON.stringify({ action, userId: actor.userId, project: actor.project, ...(detail ?? {}) }), created_at: new Date().toISOString(),
+  });
 }
 
 /** 人审合并 CLI 用：git 闭环 + 状态落 merged（闭环失败→P2，base 不动）。
@@ -1947,7 +1958,7 @@ export async function recordHumanDecision(db: DB, taskId: string, action: string
  *  auth 拍板批 3：actor=签字人稳定身份（HTTP 轨必传；CLI 本机轨可不传）。传时实合成功后落
  *  human_decision 'merge_sign' 审计行（失败不记——未完成的合并不写成成功，失败轨迹归
  *  merge_started/merge_finished/升级事件）；合并租约与 Git/DB 生命周期照旧不动。 */
-export async function mergeAndCloseAsync(db: DB, cfg: RepoConfig, taskId: string, actor?: HumanActor): Promise<{ task: TaskRow; mergeCommit: string }> {
+export async function mergeAndCloseAsync(db: DbHandle, cfg: RepoConfig, taskId: string, actor?: HumanActor): Promise<{ task: TaskRow; mergeCommit: string }> {
   const task = await getTask(db, taskId);
   if (!task) throw new Error(`task ${taskId} not found`);
   const release = await acquireMergeLease(db, taskId);
@@ -1985,7 +1996,7 @@ export async function mergeAndCloseAsync(db: DB, cfg: RepoConfig, taskId: string
  *  auth 拍板批 3：actor=重试下令人的稳定身份（HTTP 轨必传；CLI 可不传）。传时实合成功后落
  *  human_decision 'retry_merge' 审计行——一次人审动作只记一行（内层 mergeAndCloseAsync 不传 actor，
  *  不与 merge_sign 双计）。 */
-export async function retryTaskMerge(db: DB, cfg: RepoConfig, taskId: string, actor?: HumanActor): Promise<{ task: TaskRow; mergeCommit: string }> {
+export async function retryTaskMerge(db: DbHandle, cfg: RepoConfig, taskId: string, actor?: HumanActor): Promise<{ task: TaskRow; mergeCommit: string }> {
   const task = await getTask(db, taskId);
   if (!task) throw new Error(`task ${taskId} not found`);
   if (task.status !== 'awaiting_merge' && task.status !== 'escalated') {
@@ -2005,10 +2016,13 @@ export async function retryTaskMerge(db: DB, cfg: RepoConfig, taskId: string, ac
 
 /** workflow：提单时点名的流程文件名（手搭管线的入口）；缺省=老开发线（PM 分流或 dev） */
 /** materials：提单时附带的文本材料（已过 parseIntakeMaterials）。任何任务一创建就自带「任务单」这份产物。 */
-export async function createTask(db: DB, title: string, acceptanceCriteria: string, parentTaskId?: string, workflow?: string | null, materials: IntakeMaterial[] = []): Promise<TaskRow> {
+export async function createTask(db: DbHandle, title: string, acceptanceCriteria: string, parentTaskId?: string, workflow?: string | null, materials: IntakeMaterial[] = []): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
-  await db.sql`INSERT INTO tasks (id, title, acceptance_criteria, status, retries, parent_task_id, created_at, updated_at, workflow) VALUES (${id}, ${title}, ${acceptanceCriteria}, 'intake', 0, ${parentTaskId ?? null}, ${now}, ${now}, ${workflow ?? null})`;
+  await db.d.insert(db.t.tasks).values({
+    id, title, acceptance_criteria: acceptanceCriteria, status: 'intake', retries: 0, parent_task_id: parentTaskId ?? null,
+    created_at: now, updated_at: now, workflow: workflow ?? null,
+  });
   if (parentTaskId) {
     await insertEvent(db, parentTaskId, 'transition_note', { from: 'planning', to: 'blocked', note: `PM 拆出子单 ${id.slice(0, 8)}：${title.slice(0, 60)}` });
   }
@@ -2024,7 +2038,7 @@ export async function createTask(db: DB, title: string, acceptanceCriteria: stri
 
 /** 「继续」：等人/升级的单回到执行中。停在 Agent/脚本等通用节点上的留在原节点（说明交给它）；
  *  老开发线的单照旧回施工节点。note 非空才落《人工说明》（缺省提示语不算说明）。 */
-export async function resumeTask(db: DB, repoRoot: string | undefined, taskId: string, note: string, actor?: HumanActor): Promise<TaskRow> {
+export async function resumeTask(db: DbHandle, repoRoot: string | undefined, taskId: string, note: string, actor?: HumanActor): Promise<TaskRow> {
   const task = await getTask(db, taskId);
   if (!task) throw new Error(`task ${taskId} not found`);
   const doc = repoRoot ? loadWorkflowDoc(repoRoot, task.workflow ?? 'dev') : null;
@@ -2046,11 +2060,11 @@ export async function resumeTask(db: DB, repoRoot: string | undefined, taskId: s
 /** 人工节点签收：通过沿通过出口走；打回必填意见，意见作为产物沿打回出口带给对方。
  *  只对「停在人工节点上等人」的任务有效；并发签收由任务行锁串行化，后到者人话拒。 */
 export async function resolveSignoff(
-  db: DB, taskId: string, action: 'approve' | 'reject', note: string, repoRoot?: string, actor?: HumanActor,
+  db: DbHandle, taskId: string, action: 'approve' | 'reject', note: string, repoRoot?: string, actor?: HumanActor,
 ): Promise<{ task: TaskRow; outcome: 'approved' | 'rejected' }> {
-  return db.sql.begin(async tx => {
-    const tdb: DB = { ...db, sql: tx as unknown as DB['sql'] };
-    await tx`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`;
+  return db.d.transaction(async (tx) => {
+    const tdb = txHandle(db, tx); // 事务句柄：下面所有 db.ts 函数都走它（同一连接、同一事务）
+    await tx.execute(sql`select id from ${db.t.tasks} where id = ${taskId} for update`);
     const task = await getTask(tdb, taskId);
     if (!task) throw new Error(`任务不存在：${taskId}`);
     if (task.status !== 'awaiting_human') throw new Error(`只有「等人」状态可以签收（当前 ${task.status}）`);
@@ -2099,8 +2113,10 @@ export interface DecomposeDraft {
   subtasks: DecomposeDraftSubtask[];
 }
 
-export async function latestDecomposeDraft(db: DB, taskId: string): Promise<DecomposeDraft | null> {
-  const rows = (await db.sql`SELECT payload FROM events WHERE task_id = ${taskId} AND kind = 'decompose_draft' ORDER BY id DESC LIMIT 1`) as unknown as { payload: string }[];
+export async function latestDecomposeDraft(db: DbHandle, taskId: string): Promise<DecomposeDraft | null> {
+  const ev = db.t.events;
+  const rows = await db.d.select({ payload: ev.payload }).from(ev)
+    .where(and(eq(ev.task_id, taskId), eq(ev.kind, 'decompose_draft'))).orderBy(desc(ev.id)).limit(1);
   if (rows.length === 0) return null;
   const p = JSON.parse(rows[0].payload) as Record<string, unknown>;
   return {
@@ -2117,7 +2133,7 @@ export async function latestDecomposeDraft(db: DB, taskId: string): Promise<Deco
 
 /** Slice 3a：外部动词（拆解裁决/打回/签字合并）后的工位归位——按任务所属管线图同步 station。
  *  legacy 任务（无 workflow/图不可用）不动——station 留空即走 legacy 路径。 */
-export async function syncStation(db: DB, repoRoot: string | undefined, taskId: string, target: 'post_decompose' | 'implementer' | 'done' | 'escalated'): Promise<void> {
+export async function syncStation(db: DbHandle, repoRoot: string | undefined, taskId: string, target: 'post_decompose' | 'implementer' | 'done' | 'escalated'): Promise<void> {
   const task = await getTask(db, taskId);
   if (!task || !repoRoot) return;
   const doc = loadWorkflowDoc(repoRoot, task.workflow ?? 'dev');
@@ -2137,7 +2153,7 @@ export async function syncStation(db: DB, repoRoot: string | undefined, taskId: 
 }
 
 export async function resolveDecompose(
-  db: DB,
+  db: DbHandle,
   taskId: string,
   action: 'approve' | 'reject',
   subtasks?: DecomposeDraftSubtask[],
@@ -2148,11 +2164,10 @@ export async function resolveDecompose(
   // 异常/守卫拒=整笔回滚，调用方拿人话错误且库零残留）。并发裁决串行化：入口 SELECT ... FOR UPDATE
   // 行锁排队（先到先决；后到者锁放行后读新态=幂等守卫人话拒，不双份建子单/双份升级；跨进程同样
   // 成立——CLI 与 serve 各自的池在行锁上排队）。max:1 池纪律：事务句柄是本段唯一 DB 出口——事务内
-  // 禁 withReserve/begin/reserve（自锁死）；现有 DB 工具全走 db.sql，经 tdb 套事务句柄原样复用
-  // （d/t 仍绑池，事务内不碰）。
-  return db.sql.begin(async (tx): Promise<{ task: TaskRow; children: string[]; outcome: 'approved' | 'rejected' }> => {
-    const tdb: DB = { ...db, sql: tx as unknown as DB['sql'] };
-    await tx`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`; // 并发裁决串行化：行锁排队，先到先决
+  // 禁 withReserve/begin/reserve（自锁死）；所有 db.ts 函数经 tdb（txHandle 包的事务句柄）原样复用。
+  return db.d.transaction(async (tx): Promise<{ task: TaskRow; children: string[]; outcome: 'approved' | 'rejected' }> => {
+    const tdb = txHandle(db, tx);
+    await tx.execute(sql`select id from ${db.t.tasks} where id = ${taskId} for update`); // 并发裁决串行化：行锁排队，先到先决
     const task = await getTask(tdb, taskId);
     if (!task) throw new Error(`任务不存在：${taskId}`);
     if (task.status !== 'awaiting_decompose') {
@@ -2198,7 +2213,7 @@ export async function resolveDecompose(
 export type NovelDisposition = { kind: 'route'; workflow: string } | { kind: 'assemble' } | { kind: 'discard' };
 
 export async function resolveNovel(
-  db: DB,
+  db: DbHandle,
   taskId: string,
   disposition: NovelDisposition,
   repoRoot?: string,

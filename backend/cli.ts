@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { createInterface, emitKeypressEvents } from 'node:readline';
 import { createInterface as createPrompter } from 'node:readline/promises';
 import { makeIdentity } from './auth.js';
+import { dbError } from './db/pg.js';
 import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES } from './db.js';
 import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
@@ -425,7 +426,7 @@ async function main(): Promise<void> {
           clearInterval(hbTimer);
           process.exit(1);
         }
-        console.error('[tick] 失败', err);
+        console.error('[tick] 失败', dbError(err));
       } finally {
         stepping = false;
       }
@@ -638,6 +639,8 @@ main().then(async () => {
     await shutdownPool();
   }
 }).catch(err => {
-  console.error(String((err as Error).message ?? err));
+  // 驱动错误还原成原始错误再打印（Drizzle 的包装消息带 SQL 全文与参数值）
+  const e = dbError(err);
+  console.error(String((e instanceof Error ? e.message : e) ?? e));
   process.exit(1);
 });
