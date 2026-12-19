@@ -362,6 +362,20 @@ describe('合并与收尾', () => {
     expect(merged).toBe(1);
   });
 
+  it('自动合并关着的手搭流程：走到合并节点后停在待签（awaiting_merge），之后每拍不动——不再报「不允许的迁移」原地打转', async () => {
+    const r = repo({ p: doc('p', [INTAKE(), agent('甲'), N('合并', 'hardesk.gate.merge'), DONE()], { 进件: to('甲'), 甲: to('合并'), 合并: to('完成') }) });
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '手搭后待签', '验收', undefined, 'p');
+    let ran = 0;
+    const adapter = fake({ runAgentNode: async (a: AgentNodeArgs) => { ran++; return ok([docArt(`${a.node.name}稿`)]); } });
+    await engineTick(db, adapter, noAuto, { repoRoot: r }); // 交付 → 合并节点 → 自动合并关着 → 转待签
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_merge', station: '合并' });
+    expect((await listEvents(db, t.id)).filter(e => e.kind === 'state_change').map(e => (e.payload as { from: string; to: string }).to)).toEqual(['planning', 'implementing', 'awaiting_merge']);
+    await engineTick(db, adapter, noAuto, { repoRoot: r }); // 待签的单不在推进集合里：不重跑、不报错
+    expect(ran).toBe(1);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_merge', station: '合并' });
+  });
+
   it('门禁命令的缺省只取 package.json 里真有的脚本：非 Node 仓库不套 pnpm typecheck/test（否则合并后复验必败）；显式 [] ＝不跑', () => {
     const bare = repo({ p: doc('p', [INTAKE(), DONE()], { 进件: to('完成') }) }, {});
     expect(resolveChecks(undefined, bare)).toEqual([]);

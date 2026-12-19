@@ -27,7 +27,10 @@ export const TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   intake: ['planning', 'awaiting_human', 'abandoned'],
   planning: ['awaiting_decompose', 'implementing', 'blocked', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
   awaiting_decompose: ['blocked', 'planning', 'escalated', 'abandoned'],
-  implementing: ['reviewing', 'blocked', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
+  // awaiting_merge 也是 implementing 的合法去向（2026-12-19 真跑抓到）：手搭流程从 Agent 节点直接走到合并节点，任务此刻
+  // 是 implementing（不经老开发线的 reviewing）；自动合并关着就要在这里转待签等人。原先只许 reviewing → awaiting_merge，
+  // 这种流程每一拍都报「不允许的迁移」原地打转，永远到不了待人签字。
+  implementing: ['reviewing', 'awaiting_merge', 'blocked', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
   reviewing: ['awaiting_merge', 'implementing', 'blocked', 'escalated', 'awaiting_human', 'abandoned'],
   awaiting_merge: ['merged', 'implementing', 'blocked', 'escalated', 'abandoned'],
   merged: [],
