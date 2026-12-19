@@ -6,21 +6,14 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { KNOWLEDGE_FILES, KNOWLEDGE_PREFIX_FILE, knowledgeEntrySchema, type KnowledgeEntry, type KnowledgeFile } from '../shared/schemas/knowledge.js';
 
-export const KNOWLEDGE_FILES = ['decisions', 'pitfalls', 'conventions'] as const;
-export type KnowledgeFile = (typeof KNOWLEDGE_FILES)[number];
+// 三份文件的名字、前缀对应与条目的形状在仓库根 shared/schemas/knowledge.ts；这里原样转出，调用方的导入路径不变。
+export { KNOWLEDGE_FILES };
+export type { KnowledgeEntry, KnowledgeFile };
 export type KnowledgeScope = 'project' | 'global';
 
-export interface KnowledgeEntry {
-  id: string; // 如 D-001
-  file: KnowledgeFile;
-  date: string; // YYYY-MM-DD
-  title: string;
-  body: string;
-}
-
 const ENTRY_RE = /^### \[([DPC])-(\d{3,})\] (\d{4}-\d{2}-\d{2}) (.+)$/;
-const PREFIX_TO_FILE: Record<string, KnowledgeFile> = { D: 'decisions', P: 'pitfalls', C: 'conventions' };
 
 /** 全局知识目录（机器级——与 workspaces.json 同层） */
 export function globalKnowledgeDir(): string {
@@ -48,8 +41,12 @@ function parseDir(dir: string): KnowledgeEntry[] {
     };
     for (const line of lines) {
       const m = line.match(ENTRY_RE);
-      if (m) { flush(); cur = { id: `${m[1]}-${m[2]}`, file, date: m[3], title: m[4].trim(), body: '' }; }
-      else if (cur) { body.push(line); }
+      // 条目头逐行解析后过 shared 的 schema（编号、日期、标题）；形状不对的这一头不算条目，正文仍归上一条
+      if (m) {
+        flush();
+        const entry = knowledgeEntrySchema.safeParse({ id: `${m[1]}-${m[2]}`, file, date: m[3], title: m[4].trim(), body: '' });
+        cur = entry.success ? entry.data : null;
+      } else if (cur) { body.push(line); }
     }
     flush();
   }

@@ -3,11 +3,10 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { workspaceEntrySchema, workspacesFileSchema, type WorkspaceEntry } from '../shared/schemas/workspace.js';
 
-export interface WorkspaceEntry {
-  name: string;
-  repoRoot: string;
-}
+// 条目的形状在仓库根 shared/schemas/workspace.ts；这里原样转出，调用方的导入路径不变。
+export type { WorkspaceEntry };
 
 export function workspacesPath(): string {
   return process.env.HARDESK_WORKSPACES ?? path.join(os.homedir(), '.hardesk', 'workspaces.json');
@@ -17,8 +16,14 @@ export function listWorkspaces(): WorkspaceEntry[] {
   const p = workspacesPath();
   if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf8')) as WorkspaceEntry[] | { projects?: WorkspaceEntry[] };
-    return Array.isArray(raw) ? raw : raw.projects ?? [];
+    const file = workspacesFileSchema.safeParse(JSON.parse(readFileSync(p, 'utf8')));
+    if (!file.success) return [];
+    const entries = Array.isArray(file.data) ? file.data : file.data.projects;
+    // 条目逐条过 schema：坏条目丢弃，不连累整份注册表（一条坏记录不该把人挡在多项目模式外面）
+    return entries.flatMap((entry) => {
+      const parsed = workspaceEntrySchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    });
   } catch {
     return []; // 注册表坏了=按无注册表处理，serve 退单仓模式
   }

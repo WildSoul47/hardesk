@@ -40,3 +40,8 @@ export const providerModelsSchema = z.array(
 
 /** provider id + baseURL（tRPC harnessProvidersSave 与未保存 provider 的探针共用——测什么=存什么） */
 export const providerInputSchema = z.object({ name: providerNameSchema, baseURL: providerBaseURLSchema });
+
+/** OpenAI 兼容的 /models 响应：{ data: [{ id }] }。没有字符串 id 的条目跳过 */
+export const modelListSchema = z.object({
+  data: z.array(z.object({ id: z.string().min(1).optional() }).nullish()),
+});

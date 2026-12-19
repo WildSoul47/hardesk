@@ -10,6 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, Loader2, Lock } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from 'cn'
+import { LOOP_GRACE_MS } from '@shared/constants'
 import {
   Dialog,
   DialogContent,
@@ -50,11 +51,10 @@ export function useVt() {
 /** tRPC stats 里判定引擎在不在跑的字段。loopRunning 由服务端综合 stop/心跳过期给出；
  *  旧 serve 没有该字段 → 缺省时按 heartbeat（ISO）计龄兜底，两种形状都认。 */
 export type EngineStats = Pick<Outputs['stats'], 'heartbeat' | 'loopRunning'>
-/** 与后端 watchdog 的 6 分钟宽限同口径（backend/loop.ts DEFAULT_GRACE_MS）：心跳距今超此 = 循环已停/冻结 */
-const HEARTBEAT_GRACE_MS = 360_000
+/** 心跳宽限与后端 watchdog 是同一个常量（shared/constants.ts）：心跳距今超过它 = 循环已停/冻结 */
 export type EngineState = 'running' | 'idle' | 'unknown'
 
-/** 引擎在不在跑：优先服务端 loopRunning；旧 serve 没有该字段 → 按 heartbeat 计龄（6 分钟宽限内=在跑）兜底 */
+/** 引擎在不在跑：优先服务端 loopRunning；旧 serve 没有该字段 → 按 heartbeat 计龄（宽限内=在跑）兜底 */
 function engineState(stats: EngineStats | undefined, now: number): { state: EngineState; heartbeatAgeMs: number | null } {
   if (!stats) return { state: 'unknown', heartbeatAgeMs: null }
   const ts = stats.heartbeat ? Date.parse(stats.heartbeat) : NaN
@@ -62,7 +62,7 @@ function engineState(stats: EngineStats | undefined, now: number): { state: Engi
   const state: EngineState =
     typeof stats.loopRunning === 'boolean'
       ? stats.loopRunning ? 'running' : 'idle'
-      : heartbeatAgeMs !== null && heartbeatAgeMs < HEARTBEAT_GRACE_MS ? 'running' : 'idle'
+      : heartbeatAgeMs !== null && heartbeatAgeMs < LOOP_GRACE_MS ? 'running' : 'idle'
   return { state, heartbeatAgeMs }
 }
 

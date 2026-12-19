@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { projectChildEnv } from './child-env.js';
 import type { ProjectCommand } from '../shared/schemas/commands.js';
+import { dirtyFilesSchema, worktreeEntrySchema, type WorktreeEntry } from '../shared/schemas/git.js';
 
 // 登记命令的形状在仓库根 shared/schemas/commands.ts（Zod schema）；这里原样转出，调用方的导入路径不变。
 export type { ProjectCommand };
@@ -65,12 +66,11 @@ export async function ensureTaskWorktree(cfg: RepoConfig, taskId: string): Promi
 
 // —— 坞位对账（Slice 2.8 抄 hub findStuckTasks 思路：泄漏只报不清，清理走既有闸）———
 
-export interface WorktreeEntry {
-  dir: string; // 绝对路径
-  taskId8: string; // 目录名剥掉 -merge 尾巴后的 8 位任务号
-}
+// 条目的形状在仓库根 shared/schemas/git.ts；这里原样转出，调用方的导入路径不变。
+export type { WorktreeEntry };
 
-/** porcelain 文本 → 坞位根下的条目（主坞 <id8> 与合并坞 <id8>-merge 归属同任务） */
+/** porcelain 文本 → 坞位根下的条目（主坞 <id8> 与合并坞 <id8>-merge 归属同任务）。
+ *  逐行解析后每条过 shared 的 schema（形状不对的行跳过）。 */
 export function parseWorktreeList(porcelain: string, wtRoot: string): WorktreeEntry[] {
   const rootNorm = wtRoot.replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
   return porcelain
@@ -82,9 +82,10 @@ export function parseWorktreeList(porcelain: string, wtRoot: string): WorktreeEn
       const norm = p.replace(/\\/g, '/').toLowerCase();
       return norm.startsWith(`${rootNorm}/`);
     })
-    .map(p => {
+    .flatMap(p => {
       const name = p.replace(/.*[/\\]/, '');
-      return { dir: p, taskId8: name.replace(/-merge$/, '') };
+      const parsed = worktreeEntrySchema.safeParse({ dir: p, taskId8: name.replace(/-merge$/, '') });
+      return parsed.success ? [parsed.data] : [];
     });
 }
 
@@ -305,7 +306,7 @@ export function parseDirtyFiles(porcelain: string): string[] {
     if (raw.includes(' -> ')) out.push(...raw.split(' -> '));
     else out.push(raw);
   }
-  return [...new Set(out)].filter(f => !f.startsWith('.hardesk/'));
+  return dirtyFilesSchema.parse([...new Set(out)].filter(f => f && !f.startsWith('.hardesk/')));
 }
 
 /** 行尾符假脏判定（EOF 尾换行是特例）：剥除全部 CR 与尾换行后内容零变化（但原串不等——零差异不触发还原）。

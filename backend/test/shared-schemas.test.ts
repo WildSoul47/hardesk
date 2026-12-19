@@ -5,7 +5,12 @@ import { z } from 'zod';
 import { formatPath, formatZodError } from '../../shared/schemas/format.js';
 import { intakeMaterialsSchema, TASK_SHEET_ARTIFACT } from '../../shared/schemas/intake.js';
 import { modelLevelsSchema, providerThinkingSchema, THINKING_LEVELS } from '../../shared/schemas/thinking.js';
-import { providerBaseURLSchema, providerModelsSchema, providerNameSchema } from '../../shared/schemas/provider.js';
+import { providerBaseURLSchema, providerModelsSchema, providerNameSchema, modelListSchema } from '../../shared/schemas/provider.js';
+import { workspaceEntrySchema, workspacesFileSchema } from '../../shared/schemas/workspace.js';
+import { dirtyFilesSchema, worktreeEntrySchema } from '../../shared/schemas/git.js';
+import { eventPayloadSchema } from '../../shared/schemas/event.js';
+import { RELATION_TYPES, SPECIAL_NODES, relationSchema } from '../../shared/schemas/relations.js';
+import { KNOWLEDGE_PREFIX_FILE, knowledgeEntrySchema } from '../../shared/schemas/knowledge.js';
 import { skillBindingSchema, storedSkillBindings } from '../../shared/schemas/skills.js';
 import { mcpToolSchema, mcpTextBlockSchema, verifiedToolSchema } from '../../shared/schemas/mcp.js';
 import { livePortEntrySchema, portClaimSchema, forbiddenPortSchema } from '../../shared/schemas/ports.js';
@@ -128,5 +133,49 @@ describe('技能绑定、MCP、端口、登记命令、卡的 JSON 列', () => {
     expect(errors(agentPropsSchema, { thinking: 3 })).not.toBeNull();
     expect(artifactFilesSchema.parse(['docs/a.md'])).toEqual(['docs/a.md']);
     expect(errors(artifactFilesSchema, ['a.md', 7])).not.toBeNull();
+  });
+});
+
+describe('第三部分：工作区注册表、模型探测响应、git 输出、事件载荷、组织关系、知识库', () => {
+  it('工作区注册表：新旧两种格式都认；坏条目逐条丢弃，不连累整份', () => {
+    expect(workspacesFileSchema.parse([{ name: 'a', repoRoot: '/a' }])).toEqual([{ name: 'a', repoRoot: '/a' }]);
+    const file = workspacesFileSchema.parse({ projects: [{ name: 'a', repoRoot: '/a' }, { name: '', repoRoot: '/b' }, null] });
+    expect(Array.isArray(file) ? file : file.projects).toHaveLength(3); // 文件层只认形状，条目由调用方逐条过 workspaceEntrySchema
+    expect(workspaceEntrySchema.safeParse({ name: '', repoRoot: '/b' }).success).toBe(false);
+    expect(workspacesFileSchema.parse({ nope: 1 })).toEqual({ projects: [] }); // 对象里没有 projects＝空注册表（与原先 raw.projects ?? [] 同义）
+  });
+
+  it('模型探测响应：data 数组里带字符串 id 的才算模型；HTML、缺 data 都不算模型清单', () => {
+    expect(modelListSchema.parse({ data: [{ id: 'a' }, { id: 'b' }, {}, null] })).toEqual({ data: [{ id: 'a' }, { id: 'b' }, {}, null] }); // 空对象原样、null 原样：两者都没有 id，调用方都跳过
+    expect(modelListSchema.safeParse('<html>').success).toBe(false);
+    expect(modelListSchema.safeParse({ ok: true }).success).toBe(false);
+  });
+
+  it('git 输出与事件载荷：解析结果逐条过 schema；载荷总是一个对象', () => {
+    expect(worktreeEntrySchema.parse({ dir: '/wt/abcd1234-merge', taskId8: 'abcd1234' })).toEqual({ dir: '/wt/abcd1234-merge', taskId8: 'abcd1234' });
+    expect(worktreeEntrySchema.safeParse({ dir: '', taskId8: 'x' }).success).toBe(false);
+    expect(dirtyFilesSchema.parse(['a.ts', 'b.ts'])).toEqual(['a.ts', 'b.ts']);
+    expect(dirtyFilesSchema.safeParse(['a.ts', '']).success).toBe(false);
+    expect(eventPayloadSchema.parse({ kind: 'cost', usage: { input: 1 } })).toEqual({ kind: 'cost', usage: { input: 1 } });
+    for (const bad of [[], null, 'x', 5]) expect(eventPayloadSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('组织关系：九类之一、from/to 必填；端点合不合法留给调用方按卡表判', () => {
+    expect(RELATION_TYPES).toEqual(['reports_to', 'delegates', 'hands_off', 'feeds', 'adversarial', 'vetoes', 'escalates_to', 'watches', 'consults']);
+    expect(SPECIAL_NODES).toEqual(['human', 'merge', 'loop', 'watchdog']);
+    expect(relationSchema.parse({ type: 'hands_off', from: 'reviewer', to: 'implementer', on: 'reject' }))
+      .toEqual({ type: 'hands_off', from: 'reviewer', to: 'implementer', on: 'reject' });
+    expect(errors(relationSchema, { type: 'likes', from: 'a', to: 'b' }, { locate: false })).toEqual(['relations.type 非法：likes（合法九类：reports_to / delegates / hands_off / feeds / adversarial / vetoes / escalates_to / watches / consults）']);
+    expect(errors(relationSchema, { type: 'feeds', from: 'a' }, { locate: false })).toEqual(['relations 条目缺 from/to']);
+    expect(errors(relationSchema, null, { locate: false })).toEqual(['relations 条目须为对象 { type, from, to }']);
+  });
+
+  it('知识库条目：编号、日期、标题都要合规', () => {
+    expect(KNOWLEDGE_PREFIX_FILE).toEqual({ D: 'decisions', P: 'pitfalls', C: 'conventions' });
+    expect(knowledgeEntrySchema.safeParse({ id: 'D-001', file: 'decisions', date: '2026-10-23', title: '标题', body: '' }).success).toBe(true);
+    expect(knowledgeEntrySchema.safeParse({ id: 'D-1', file: 'decisions', date: '2026-10-23', title: '标题', body: '' }).success).toBe(false);
+    expect(knowledgeEntrySchema.safeParse({ id: 'X-001', file: 'decisions', date: '2026-10-23', title: '标题', body: '' }).success).toBe(false);
+    expect(knowledgeEntrySchema.safeParse({ id: 'D-001', file: 'decisions', date: '20261023', title: '标题', body: '' }).success).toBe(false); // 日期只认 YYYY-MM-DD 的形状
+    expect(knowledgeEntrySchema.safeParse({ id: 'D-001', file: 'decisions', date: '2026-10-23', title: '', body: '' }).success).toBe(false);
   });
 });

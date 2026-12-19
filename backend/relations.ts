@@ -3,20 +3,12 @@
 // 特殊节点（非卡但合法端点）：human 人 / merge 合并闸 / loop 自转循环 / watchdog 探活器（平台机制非卡）。
 import type { AgentRow } from './db.js';
 import type { WorkflowSlots } from './engine.js';
+import { formatZodError } from '../shared/schemas/format.js';
+import { RELATION_TYPES, SPECIAL_NODES, relationSchema, type Relation, type RelationType, type SpecialNode } from '../shared/schemas/relations.js';
 
-export const RELATION_TYPES = ['reports_to', 'delegates', 'hands_off', 'feeds', 'adversarial', 'vetoes', 'escalates_to', 'watches', 'consults'] as const;
-export type RelationType = (typeof RELATION_TYPES)[number];
-
-export const SPECIAL_NODES = ['human', 'merge', 'loop', 'watchdog'] as const;
-export type SpecialNode = (typeof SPECIAL_NODES)[number];
-
-export interface Relation {
-  type: RelationType;
-  from: string;
-  to: string;
-  on?: string; // 条件标签（如 hands_off 的 pass/reject——评审打回退回实现即 reject 回边）
-  note?: string;
-}
+// 九类关系、特殊节点与一条声明的形状在仓库根 shared/schemas/relations.ts；这里原样转出，调用方的导入路径不变。
+export { RELATION_TYPES, SPECIAL_NODES };
+export type { Relation, RelationType, SpecialNode };
 
 export interface LegionMeta {
   relations: Relation[];
@@ -33,20 +25,14 @@ export function parseRelations(declared: unknown, cards: AgentRow[], wf?: Workfl
     return { relations: defaultRelations(cards, wf), defaultsApplied: true, warnings };
   }
   const relations: Relation[] = [];
-  for (const r of declared as Record<string, unknown>[]) {
-    if (!r || typeof r.type !== 'string' || !(RELATION_TYPES as readonly string[]).includes(r.type)) {
-      throw new Error(`relations.type 非法：${String((r as any)?.type)}（合法九类：${RELATION_TYPES.join(' / ')}）`);
-    }
-    if (typeof r.from !== 'string' || typeof r.to !== 'string') throw new Error(`relations 条目缺 from/to：${JSON.stringify(r)}`);
+  for (const entry of declared as unknown[]) {
+    // 一条声明的形状先过 shared 的 schema（九类之一、from/to 必填）；端点合不合法要看当前的卡表，放在这之后判
+    const parsed = relationSchema.safeParse(entry);
+    if (!parsed.success) throw new Error(formatZodError(parsed.error, { locate: false }).error);
+    const r = parsed.data;
     if (!legal(r.from)) throw new Error(`relations.from「${r.from}」既不是 Agent 卡 slug 也不是特殊节点（${SPECIAL_NODES.join('/')}）`);
     if (!legal(r.to)) throw new Error(`relations.to「${r.to}」既不是 Agent 卡 slug 也不是特殊节点`);
-    relations.push({
-      type: r.type as RelationType,
-      from: r.from,
-      to: r.to,
-      ...(typeof r.on === 'string' && r.on ? { on: r.on } : {}),
-      ...(typeof r.note === 'string' && r.note ? { note: r.note } : {}),
-    });
+    relations.push({ type: r.type, from: r.from, to: r.to, ...(r.on ? { on: r.on } : {}), ...(r.note ? { note: r.note } : {}) });
   }
   if (wf) {
     for (const a of relations.filter(x => x.type === 'adversarial')) {

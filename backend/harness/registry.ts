@@ -5,6 +5,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ModelThinking, ThinkingLevel } from '../thinking.js';
+import { modelListSchema } from '../../shared/schemas/provider.js';
 
 export interface ProviderConfig {
   apiKeyEnv: string;       // 环境变量名（如 'HARDESK_GLM_KEY'），真钥从 env 读
@@ -177,11 +178,11 @@ export async function probeProvider(
     const body = await res.text();
     let json: unknown = null;
     try { json = JSON.parse(body); } catch { /* HTML/纯文本：非模型清单 */ }
-    const data = (json as any)?.data;
-    if (!json || typeof json !== 'object' || !Array.isArray(data)) {
+    const list = modelListSchema.safeParse(json);
+    if (!list.success) {
       return { status: 'unreachable', detail: '响应不是模型清单（HTML/非 JSON 或缺 data 数组）——确认 baseURL 是 OpenAI 兼容 API 根' };
     }
-    const models = data.map((m: any) => String(m?.id ?? '')).filter(Boolean);
+    const models = list.data.data.flatMap((model) => (model?.id ? [model.id] : []));
     return { status: 'connected', models };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

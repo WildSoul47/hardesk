@@ -9,6 +9,7 @@ import { resolveZcodeEntrySafe, resolveZcodeBuiltinProviderConfig, resolveZcodeP
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
 import type { ZodType } from 'zod';
 import { agentPropsSchema, artifactFilesSchema, stringListSchema, type AgentProps } from '../shared/schemas/agent.js';
+import { eventPayloadSchema } from '../shared/schemas/event.js';
 import { storedSkillBindings, type SkillBinding } from '../shared/schemas/skills.js';
 import type { AgentMode, AgentSource, AgentStatus, BriefPriority, BriefStatus, BriefType, ProfileRole, ProfileStatus, ProjectSchema, TaskStatus } from './db/project-schema.js';
 import { TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, ARTIFACT_MAX_CHARS, taskSheetContent, type IntakeMaterial } from './intake.js';
@@ -174,7 +175,7 @@ export async function listEvents(db: DbHandle, taskId: string, kind?: EventRow['
   const rows = await db.d.select().from(e)
     .where(kind ? and(eq(e.task_id, taskId), eq(e.kind, kind)) : eq(e.task_id, taskId))
     .orderBy(asc(e.id));
-  return rows.map(r => ({ ...r, payload: JSON.parse(r.payload) }));
+  return rows.map(r => ({ ...r, payload: parseJsonColumn(r.payload, eventPayloadSchema) ?? {} }));
 }
 
 export async function getTask(db: DbHandle, id: string): Promise<TaskRow | undefined> {

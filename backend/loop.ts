@@ -16,6 +16,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getSetting, insertEvent, listTasks, setSetting } from './db.js';
 import type { DbHandle } from './db/pg.js';
 import { randomUUID } from 'node:crypto';
+import { LOOP_GRACE_MS } from '../shared/constants.js';
 
 export const HEARTBEAT_KEY = 'loop_heartbeat';
 export const LOOP_STOPPED_KEY = 'loop_stopped';
@@ -24,7 +25,8 @@ export const LOOP_STOPPED_KEY = 'loop_stopped';
 export const LOOP_PID_KEY = 'loop_pid';
 /** 心跳独立刷新间隔：须远小于 watchdog 默认 grace（6 分钟） */
 export const HEARTBEAT_REFRESH_MS = 30_000;
-export const DEFAULT_GRACE_MS = 360_000;
+/** 心跳超过这个时长没刷新＝循环已停或冻结。常量在仓库根 shared/constants.ts（前端看板顶条按同一口径判） */
+export const DEFAULT_GRACE_MS = LOOP_GRACE_MS;
 
 const LOOP_OWNER_KEY = 'loop_owner';
 
