@@ -4,9 +4,10 @@ export function AuthBrand() {
   return (
     <svg viewBox="0 0 322 100" className="h-9 w-auto" role="img" aria-label="hardesk">
       <g transform="translate(4 10) scale(0.8)">
-        <g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 40 V74"/><path d="M88 40 V74"/><path d="M50 58 V90"/></g>
+        {/* SVG 属性在 JSX 里要写驼峰（strokeWidth 等）：写成连字符 React 会按原样塞进 DOM 并在开发模式报警告 */}
+        <g fill="none" stroke="currentColor" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 40 V74"/><path d="M88 40 V74"/><path d="M50 58 V90"/></g>
         <polygon points="50,18 92,38 50,58 8,38" fill="currentColor"/>
-        <path d="M30 38 L50 29 L70 38" fill="none" stroke="var(--background)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M30 38 L50 29 L70 38" fill="none" stroke="var(--background)" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"/>
         <polygon points="30,34.75 36.5,38 30,41.25 23.5,38" fill="var(--background)"/>
         <polygon points="50,25.75 56.5,29 50,32.25 43.5,29" fill="var(--background)"/>
         <polygon points="70,34.75 76.5,38 70,41.25 63.5,38" fill="var(--background)"/>
