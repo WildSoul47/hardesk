@@ -1,4 +1,4 @@
-// 多项目工作区（M7a）测试：注册表往返+非 git 报人话 / serve 聚合模式双仓数据隔离 / tell 跨项目会话隔离 / 无注册表时旧路由不变。
+// 多项目工作区（M7a）测试：注册表往返+非 git 报人话 / serve 聚合模式双仓数据隔离 / ask 跨项目会话隔离 / 无注册表时单仓直达。
 import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Server } from 'node:http';
 import { addWorkspace, listWorkspaces, removeWorkspace, workspacesPath } from '../workspace.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 
@@ -32,12 +32,12 @@ async function gitRepo(withTask?: string): Promise<string> {
   return repo;
 }
 
-async function boot(registry: any, overrides?: any): Promise<string> {
+async function boot(registry: any, overrides?: any): Promise<{ s: Server; base: string }> {
   const s = await createTestServer({ db: await openDb(':memory:'), cfg: { repoRoot: registry?.[0]?.repoRoot ?? '/nonexistent', baseBranch: 'master', checks: [] }, registry, overrides });
   servers.push(s);
   await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
   const addr = s.address() as { port: number };
-  return `http://127.0.0.1:${addr.port}`;
+  return { s, base: `http://127.0.0.1:${addr.port}` };
 }
 
 describe('workspace 注册表', () => {
@@ -59,19 +59,21 @@ describe('workspace 注册表', () => {
 });
 
 describe('serve 多项目聚合模式', () => {
-  it('/api/projects 列双仓；/api/p/<name>/board 数据互不串', async () => {
+  it('projects 列双仓；board 按 project 取数互不串；未知项目/裸 REST 路径 404', async () => {
     const repoA = await gitRepo('aaaa');
     const repoB = await gitRepo('bbbb');
-    const base = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }]);
-    const projects = await (await fetch(`${base}/api/projects`)).json();
+    const { s, base } = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }]);
+    const c = callerOf(s);
+    const projects = await c.projects();
     expect(projects.map((x: any) => x.name).sort()).toEqual(['alpha', 'beta']);
-    const boardA = await (await fetch(`${base}/api/p/alpha/board`)).json();
-    const boardB = await (await fetch(`${base}/api/p/beta/board`)).json();
+    const boardA = await c.board({ project: 'alpha' });
+    const boardB = await c.board({ project: 'beta' });
     expect(boardA.every((t: any) => t.id === 'aaaa')).toBe(true);
     expect(boardB.every((t: any) => t.id === 'bbbb')).toBe(true);
-    const noProject = await fetch(`${base}/api/p/nosuch/board`);
+    // REST 只留认证与文件合同：命名空间下的未知项目、多项目模式下的裸路径都走兜底 404
+    const noProject = await fetch(`${base}/api/p/nosuch/workflow`);
     expect(noProject.status).toBe(404);
-    const bare = await fetch(`${base}/api/board`);
+    const bare = await fetch(`${base}/api/workflow`);
     expect(bare.status).toBe(404); // 多项目模式下裸路由不再提供
     const body = await bare.json();
     expect(body.error).toContain('/api/p/');
@@ -88,25 +90,26 @@ describe('serve 多项目聚合模式', () => {
       agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
     }));
     const fake = { ask: async () => ({ answer: '答', spawn: {} }) };
-    const base = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }], fake);
-    const ok = await fetch(`${base}/api/p/alpha/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: '?', slug: 'pm' }) });
+    const { s } = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }], fake);
+    const c = callerOf(s);
+    const ok = await rest(c.ask({ project: 'alpha', q: '?', slug: 'pm' }));
     expect(ok.status).toBe(200);
-    const cross = await fetch(`${base}/api/p/beta/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: '?', slug: 'pm' }) });
+    const cross = await rest(c.ask({ project: 'beta', q: '?', slug: 'pm' }));
     expect(cross.status).toBe(400); // beta 无此卡（各仓 hardesk.json 独立）
   });
 
-  it('无注册表=单仓模式，旧路由原样（/api/board 直达）', async () => {
-    const repo = await gitRepo('cccc');
-    const base = await boot(undefined);
-    // boot 注入的是 :memory: db（空），验证路由行为而非数据
-    const board = await (await fetch(`${base}/api/board`)).json();
+  it('无注册表=单仓模式，board 不带 project 直达', async () => {
+    await gitRepo('cccc');
+    const { s } = await boot(undefined);
+    // boot 注入的是 :memory: db（空），验证 procedure 行为而非数据
+    const board = await callerOf(s).board();
     expect(Array.isArray(board)).toBe(true);
   });
 });
 
-describe('serve /api/knowledge（M8c）', () => {
+describe('tRPC knowledge（M8c）', () => {
   it('全量+搜索：真实仓 KNOWLEDGE/ 可读，q 过滤命中', async () => {
-    const { createTestServer } = await import('./serve-fixture.js');
+    const { createTestServer, callerOf } = await import('./serve-fixture.js');
     const { openDb } = await import('../db.js');
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-kbserve-'));
     tmps.push(repo);
@@ -116,14 +119,13 @@ describe('serve /api/knowledge（M8c）', () => {
     const db = await openDb(':memory:');
     const s = await createTestServer({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     servers.push(s);
-    await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
-    const base = `http://127.0.0.1:${(s.address() as any).port}`;
-    const all = await (await fetch(`${base}/api/knowledge`)).json();
+    const c = callerOf(s);
+    const all = await c.knowledge();
     expect(all.entries).toHaveLength(1);
     expect(all.entries[0].id).toBe('D-001');
-    const hit = await (await fetch(`${base}/api/knowledge?q=SQLite`)).json();
+    const hit = await c.knowledge({ q: 'SQLite' });
     expect(hit.entries).toHaveLength(1);
-    const miss = await (await fetch(`${base}/api/knowledge?q=不存在词`)).json();
+    const miss = await c.knowledge({ q: '不存在词' });
     expect(miss.entries).toHaveLength(0);
   });
 });

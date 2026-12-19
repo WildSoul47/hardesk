@@ -20,6 +20,14 @@ export class AccessError extends IdentityError {
   constructor(status: 401 | 403) { super(status, status === 401 ? '请先登录' : '没有此操作的权限'); }
 }
 
+/** 拒收跨站写请求——即使代理或浏览器带上了会话 cookie（批 5 REST 收口：原 identity-http.ts 的唯一留存件；
+ *  认证代理、保留路由的权限闸、tRPC createContext 三处共用。无 Origin 的 curl/CLI 不受影响）。 */
+export function isSameSiteMutation(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  const expected = process.env.HARDESK_AUTH_URL || request.url;
+  return request.headers.get('sec-fetch-site') !== 'cross-site' && (origin === null || origin === new URL(expected).origin);
+}
+
 const emailInput = z.email().max(254);
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 

@@ -97,17 +97,15 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       const cookie = signIn.headers.getSetCookie()[0].split(';')[0];
       const get = (p: string, cookies = cookie) => fetch(local + p, { headers: cookies ? { cookie: cookies } : {} });
       const post = (p: string, data: object) => fetch(local + p, { method: 'POST', headers: { cookie, origin: local, 'content-type': 'application/json' }, body: JSON.stringify(data) });
-      const trpc = (procedure: string, project: string) => `/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify({ project }))}`;
-      expect((await get('/api/p/alpha/board', '')).status).toBe(401);
-      expect((await get(trpc('board', 'alpha'), '')).status).toBe(401);
-      expect((await get('/api/p/alpha/board')).status).toBe(200);
-      expect((await get(trpc('board', 'alpha'))).status).toBe(200);
-      expect((await get('/api/p/beta/board')).status).toBe(403);
-      expect((await get(trpc('board', 'beta'))).status).toBe(403);
-      expect((await get('/api/identity/members?project=alpha')).status).toBe(403);
+      // 批 5 REST 收口：数据面只有 tRPC 一条通道（原 REST 与 tRPC 的成对断言并成一条）
+      const trpc = (procedure: string, input: object) => `/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify(input))}`;
+      const data = async (p: string) => (await (await get(p)).json()).result.data;
+      expect((await get(trpc('board', { project: 'alpha' }), '')).status).toBe(401);
+      expect((await get(trpc('board', { project: 'alpha' }))).status).toBe(200);
+      expect((await get(trpc('board', { project: 'beta' }))).status).toBe(403);
+      expect((await get(trpc('identityMembers', { project: 'alpha' }))).status).toBe(403);
       expect((await post('/trpc/harnessKeyPut', { project: 'alpha', env: 'TEST_ONLY', value: 'disposable-test' })).status).toBe(403);
-      const me = await (await get('/api/identity/me')).json();
-      expect(me.projects).toEqual({ alpha: { read: true, approve: true } });
+      expect((await data(trpc('identityMe', {}))).projects).toEqual({ alpha: { read: true, approve: true } });
       async function readyTask() {
         const task = await createTask(a, '需人工裁决', '子单经签字后才出现');
         await transitionTask(a, task.id, 'planning');
@@ -115,18 +113,14 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
         await transitionTask(a, task.id, 'awaiting_decompose');
         return task.id;
       }
-      const taskRest = await readyTask(), taskTrpc = await readyTask();
-      expect((await post(`/api/p/beta/decompose/${taskRest}`, { action: 'approve' })).status).toBe(403);
-      expect((await post(`/api/p/alpha/decompose/${taskRest}`, { action: 'approve' })).status).toBe(200);
-      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: taskTrpc, action: 'approve' })).status).toBe(200);
-      for (const id of [taskRest, taskTrpc]) {
-        const eventStream = JSON.stringify(await (await get(`/api/p/alpha/events/${id}`)).json());
-        expect(eventStream).toContain('human_decision');
-        expect(eventStream).toContain(reviewer.id);
-      }
+      const taskId = await readyTask();
+      expect((await post('/trpc/resolveDecompose', { project: 'beta', id: taskId, action: 'approve' })).status).toBe(403);
+      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: taskId, action: 'approve' })).status).toBe(200);
+      const eventStream = JSON.stringify(await data(trpc('events', { project: 'alpha', id: taskId })));
+      expect(eventStream).toContain('human_decision');
+      expect(eventStream).toContain(reviewer.id);
       await identity.setRole(owner, a.schema, reviewer.id, 'member');
       await expect(identity.require(reviewer, 'approve', a.schema)).rejects.toMatchObject({ status: 403 });
-      expect((await post('/api/p/alpha/decompose/unknown', { action: 'approve' })).status).toBe(403);
       expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: 'unknown', action: 'approve' })).status).toBe(403);
     } finally {
       for (const server of servers) await new Promise<void>(resolve => server.close(() => resolve()));

@@ -1,4 +1,4 @@
-// 军团关系模型（M7c）测试：九类+on 解析 / 未知 type·端点报人话 / 默认合成全量 / 一致性警告 / /api/legion 形状。
+// 军团关系模型（M7c）测试：九类+on 解析 / 未知 type·端点报人话 / 默认合成全量 / 一致性警告 / tRPC legion 形状。
 import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -56,20 +56,18 @@ describe('parseRelations', () => {
   });
 });
 
-describe('/api/legion', () => {
+describe('tRPC legion', () => {
   const servers: Server[] = [];
   afterAll(async () => { for (const s of servers) s.close(); await shutdownPool(); });
   it('返回 cards+relations+defaultsApplied（serve 单仓注入 legion）', async () => {
-    const { createTestServer } = await import('./serve-fixture.js');
+    const { createTestServer, callerOf } = await import('./serve-fixture.js');
     const { openDb, syncAgentCards } = await import('../db.js');
     const db = await openDb(':memory:');
     await syncAgentCards(db, []);
     const legion = parseRelations(undefined, await (await import('../db.js')).listAgents(db));
     const s = await createTestServer({ db, cfg: { repoRoot: '/nonexistent', baseBranch: 'master', checks: [] }, legion });
     servers.push(s);
-    await new Promise<void>(r => s.listen(0, '127.0.0.1', r));
-    const base = `http://127.0.0.1:${(s.address() as any).port}`;
-    const r = await (await fetch(`${base}/api/legion`)).json();
+    const r = await callerOf(s).legion();
     expect(r.cards.length).toBeGreaterThanOrEqual(3);
     expect(r.defaultsApplied).toBe(true);
     expect((r.relations as Relation[]).some(x => x.type === 'adversarial')).toBe(true);

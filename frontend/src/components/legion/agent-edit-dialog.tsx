@@ -17,7 +17,7 @@ export interface AgentEditDialogProps {
   onOpenChange: (open: boolean) => void
   modelOptions: string[]
   skillOptions: { label: string; value: string }[]
-  /** harness 下拉选项（route 层拉 /api/harness/list 生成，含加载兑底） */
+  /** harness 下拉选项（route 层拉 tRPC harnessList 生成，含加载兑底） */
   harnessOptions: { label: string; value: string }[]
   modelThinking?: ModelThinking
   saving: boolean

@@ -102,7 +102,7 @@ export function MaterialsEditor({ materials, onChange, disabled = false, testId 
   )
 }
 
-/** 任务台「补交材料」：为每份缺的材料出一行（名称固定），提交到 /api/tasks/:id/materials */
+/** 任务台「补交材料」：为每份缺的材料出一行（名称固定），经 tRPC addMaterials 提交 */
 export function SubmitMaterials({ required, busy, onSubmit, onCancel }: {
   required: string[]
   busy: boolean

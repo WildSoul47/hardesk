@@ -1,23 +1,28 @@
-// AR 三支柱的 HTTP 面：实例级配置接口的权限闸、验证并启用的三步流、新建工作流的就绪闸（REST 与 tRPC 同源）。
+// AR 三支柱的接口面：实例级配置接口的权限闸、验证并启用的三步流、新建工作流的就绪闸（REST 与 tRPC 同源）。
+// 批 5 REST 收口：原 /api/ar-config*、/api/ar-providers*、/api/ar 的 REST 路由已删，调用经 call() 转 createCaller
+// （身份照 x-test-user 规则构造；未登录/越权仍由真闸判定）；/workflow 是保留的 REST 文件合同，照旧走 HTTP。
+// 跨站写入被拒属 HTTP 层，归 http-surface.test.ts。
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
-import { makeIdentity } from '../auth.js';
+import { makeIdentity, type Viewer } from '../auth.js';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { createHardeskServer } from '../serve.js';
 import { createArConfigStore, type ArConfigPort, type ArConfigStore } from '../ar-config.js';
 import type { ArRun, ResolvedPillar } from '../ar.js';
 import type { AppRouter } from '../trpc/router.js';
+import { callerOf, rest } from './serve-fixture.js';
 import { memoryArConfigPort, providerRow, testPillars } from './ar-config-fixture.js';
 
 const root = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-config-http-'));
 const vault = path.join(root, '.vault', 'credentials.json');
 const relayKeyEnv = 'HARDESK_PI_KEY_RELAY_TEST'; // providerRow('relay') 的键引用：这里用环境变量给值
 const servers: Server[] = [];
+let app: Server;
 let base: string;
 let port: ArConfigPort;
 let store: ArConfigStore;
@@ -28,17 +33,40 @@ const checkRun: ArRun = async (role, _input, pillar: ResolvedPillar) => {
   if (role === failRole) throw new Error('boom');
   return JSON.stringify({ message: `${role} 的验证结论` });
 };
+/** x-test-user 头 → 会话身份（member 以外都是实例管理员；没有头=未登录） */
+const viewerOf = (user?: string): Viewer | null => (user ? { id: user, name: 'Same display name', email: `${user}@example.test`, isAdmin: user !== 'member' } : null);
 
 const listen = async (server: Server) => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 };
 const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
-const call = (route: string, method: string, user?: string, body?: unknown, origin?: string) => fetch(`${base}/api${route}`, {
-  method,
-  headers: { origin: origin ?? base, ...(user ? { 'x-test-user': user } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-  body: body === undefined ? undefined : JSON.stringify(body),
-});
+type Caller = ReturnType<typeof callerOf>;
+/** 原 REST 路由 → procedure（调用点的 route 字符串不动） */
+const PROCEDURES: Record<string, (c: Caller, body: any) => Promise<unknown>> = {
+  '/ar-config': c => c.arConfig(),
+  '/ar-config/draft': (c, body) => c.arConfigDraft({ config: body.config, revision: body.revision }),
+  '/ar-config/check': (c, body) => c.arConfigCheck({ role: body.role }),
+  '/ar-config/enable': (c, body) => c.arConfigEnable({ revision: body.revision }),
+  '/ar-providers': (c, body) => c.arProviderUpsert({ body }),
+  '/ar-providers/probe': (c, body) => c.arProviderProbe({ body }),
+  '/ar': (c, body) => c.arCreate({ input: body }),
+};
+/** 调用形状照旧返回 { status, json }：tRPC 路由经 createCaller（status 由码表折出，失败 json={ error, ...附加数据 }——
+ *  未就绪的键是 reason，与 tRPC error.data 同名）；/workflow 走保留的 REST。 */
+async function call(route: string, method: string, user?: string, body?: unknown): Promise<{ status: number; json: () => Promise<any> }> {
+  if (route === '/workflow') {
+    const res = await fetch(`${base}/api${route}`, { method, headers: { origin: base, 'x-test-user': user ?? '', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, json: () => res.json() };
+  }
+  const c = callerOf(app, viewerOf(user));
+  const invoke = PROCEDURES[route]
+    ?? (/^\/ar\/[^/]+$/.test(route) ? (cl: Caller, b: unknown) => cl.arAct({ id: route.slice('/ar/'.length), input: b as never }) : undefined)
+    ?? (/^\/ar-providers\/[^/]+$/.test(route) ? (cl: Caller) => cl.arProviderDelete({ name: route.slice('/ar-providers/'.length) }) : undefined);
+  if (!invoke) throw new Error(`无此调用 ${method} ${route}`);
+  const r = await rest(invoke(c, body));
+  return { status: r.status, json: () => r.json() };
+}
 const doc = (name: string) => ({ name, nodes: [
   { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
   { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [300, 0], parameters: {} },
@@ -52,14 +80,11 @@ beforeAll(async () => {
   const identity = makeIdentity({ secret: 'fake-test-only-ar-config-session-secret' });
   port = memoryArConfigPort();
   store = createArConfigStore(port);
-  const app = await createHardeskServer({
+  app = await createHardeskServer({
     db: await openDb(':memory:'), cfg: { repoRoot: root, baseBranch: 'main', checks: [] },
     identity: {
       ...identity,
-      viewer: async headers => {
-        const id = headers.get('x-test-user');
-        return id ? { id, name: 'Same display name', email: `${id}@example.test`, isAdmin: id !== 'member' } : null;
-      },
+      viewer: async headers => viewerOf(headers.get('x-test-user') ?? undefined),
     },
     arConfig: store, arCheckRun: checkRun,
   });
@@ -74,7 +99,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-it('instance-wide routes: anonymous 401, member 403, cross-site writes 403, and no model call behind a closed gate', async () => {
+it('instance-wide routes: anonymous 401, member 403, and no model call behind a closed gate', async () => {
   expect((await call('/ar-config', 'GET')).status).toBe(401);
   expect((await call('/ar-config', 'GET', 'member')).status).toBe(403);
   const view = await call('/ar-config', 'GET', 'admin');
@@ -89,9 +114,9 @@ it('instance-wide routes: anonymous 401, member 403, cross-site writes 403, and 
     ['/ar-providers/relay', 'DELETE', undefined],
     ['/ar-providers/probe', 'POST', { baseURL: 'https://example.test/v1', apiKey: 'k' }],
   ] as const) {
-    expect((await call(route, method)).status).toBe(401);
+    // 匿名调用也带合法请求体：tRPC 先校验入参再进 procedure，不带体的请求会先报 400——这里测的是闸本身
+    expect((await call(route, method, undefined, body)).status).toBe(401);
     expect((await call(route, method, 'member', body)).status).toBe(403);
-    expect((await call(route, method, 'admin', body, 'https://foreign.invalid')).status).toBe(403);
   }
   expect(checked).toEqual([]);
 });
@@ -99,11 +124,11 @@ it('instance-wide routes: anonymous 401, member 403, cross-site writes 403, and 
 it('new workflows stay locked until the pillars are enabled; existing ones stay editable', async () => {
   const locked = await call('/workflow', 'PUT', 'admin', doc('locked'));
   expect(locked.status).toBe(409);
-  expect(await locked.json()).toMatchObject({ code: 'ar_not_ready', problems: [{ text: '尚未配置并启用 AR 三支柱' }] });
+  expect(await locked.json()).toMatchObject({ code: 'ar_not_ready', reason: 'ar_not_ready', problems: [{ text: '尚未配置并启用 AR 三支柱' }] });
   expect(existsSync(path.join(root, 'workflows', 'locked.json'))).toBe(false);
   const session = await call('/ar', 'POST', 'admin', { goal: '新线', name: 'locked' });
   expect(session.status).toBe(409);
-  expect(await session.json()).toMatchObject({ code: 'ar_not_ready' });
+  expect(await session.json()).toMatchObject({ reason: 'ar_not_ready' });
   // 已有的工作流不归这道门槛管
   mkdirSync(path.join(root, 'workflows'));
   writeFileSync(path.join(root, 'workflows', 'dev.json'), JSON.stringify(doc('dev')));
@@ -142,7 +167,7 @@ it('verifies each pillar on its own model and enables only after all three pass'
   // 就绪之后：新建工作流、开建线会话都放行
   expect((await call('/workflow', 'PUT', 'admin', doc('locked'))).status).toBe(200);
   const session = await call('/ar', 'POST', 'admin', { goal: '新线', name: 'after' });
-  expect(session.status).toBe(201);
+  expect(session.status).toBe(200);
   const { session: created } = await session.json();
   expect(created.configVersion).toBe(1);
   // 改草稿不动已启用的那套，旧验证随之作废
@@ -161,7 +186,7 @@ it('verifies each pillar on its own model and enables only after all three pass'
   expect((await call('/workflow', 'PUT', 'admin', { ...doc('dev'), description: '还能改' })).status).toBe(200);
   const round = await call(`/ar/${created.id}`, 'POST', 'admin', { action: 'round', revision: created.revision });
   expect(round.status).toBe(409);
-  expect(await round.json()).toMatchObject({ code: 'ar_not_ready' });
+  expect(await round.json()).toMatchObject({ reason: 'ar_not_ready' });
   const saved = await call(`/ar/${created.id}`, 'POST', 'admin', { action: 'save', revision: created.revision, doc: { ...doc('after'), connections: {} } });
   expect(saved.status).toBe(200);
 });

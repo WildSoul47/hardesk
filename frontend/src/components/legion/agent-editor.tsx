@@ -73,9 +73,9 @@ export interface AgentEditorFormProps {
   card: AgentCard | null
   modelOptions: string[]
   skillOptions: { label: string; value: string }[]
-  /** harness 下拉选项（宿面拉 /api/harness/list 生成，含加载兑底） */
+  /** harness 下拉选项（宿面拉 tRPC harnessList 生成，含加载兑底） */
   harnessOptions: { label: string; value: string }[]
-  /** Pi 各模型声明的思考档位（宿面从 /api/harness/list 摊平；缺省＝都当没声明，放开全部档位） */
+  /** Pi 各模型声明的思考档位（宿面从 tRPC harnessList 摊平；缺省＝都当没声明，放开全部档位） */
   modelThinking?: ModelThinking
   saving?: boolean
   /** 提交时打平成 payload 交给宿面（宿面走 saveAgentCard 同一条产道） */

@@ -1,4 +1,4 @@
-// 身份面入参（routers/identity.ts 用；与 identity-http.ts 的 REST 入参同口径）
+// 身份面入参（routers/identity.ts 用）
 import { z } from 'zod';
 
 export const projectRole = z.enum(['member', 'approver']);

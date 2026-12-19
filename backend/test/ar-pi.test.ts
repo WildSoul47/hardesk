@@ -10,7 +10,7 @@ import { providerKeyRef } from '../harness/provider-config.js';
 import { openDb, getTask, listArtifacts, listTasks } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { engineTick, realAdapter } from '../engine.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest, type RestResponse } from './serve-fixture.js';
 import { memoryArConfigPort, providerRow, testPillars } from './ar-config-fixture.js';
 
 const listen = async (server: Server) => {
@@ -73,17 +73,19 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     const cfg = { repoRoot: root, baseBranch: 'master', checks: [] };
     const policy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 };
     app = await createTestServer({ db, cfg, policy, arConfig });
-    const base = await listen(app);
-    const post = (route: string, data: unknown) => fetch(`${base}/api${route}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(data) });
-    const view = async (res: Response): Promise<ArSession> => {
-      const body = await res.json();
-      expect(res.ok, JSON.stringify(body)).toBe(true);
+    const c = callerOf(app);
+    // 旧 REST 的 post('/ar'|`/ar/:id`) → arCreate / arAct；view 保留「不成功就带 body 报错」的断言
+    const create = (data: unknown) => rest(c.arCreate({ input: data as never }));
+    const act = (id: string, data: unknown) => rest(c.arAct({ id, input: data as never }));
+    const view = async (r: RestResponse): Promise<ArSession> => {
+      const body = await r.json();
+      expect(r.ok, JSON.stringify(body)).toBe(true);
       return body.session;
     };
-    let s = await view(await post('/ar', { goal: '为站点建立 SEO 内容管线', name: 'seo-ar' }));
+    let s = await view(await create({ goal: '为站点建立 SEO 内容管线', name: 'seo-ar' }));
     expect(s).toMatchObject({ configVersion: 1 });
-    const advance = async (action: string, extra = {}) => { s = await view(await post(`/ar/${s.id}`, { action, revision: s.revision, ...extra })); return s; };
-    expect((await post('/tasks', { title: '稿件', acceptanceCriteria: '证据稿', workflow: 'seo-ar' })).status).toBe(400);
+    const advance = async (action: string, extra = {}) => { s = await view(await act(s.id, { action, revision: s.revision, ...extra })); return s; };
+    expect((await rest(c.fileTask({ title: '稿件', acceptanceCriteria: '证据稿', workflow: 'seo-ar' }))).status).toBe(400);
     expect((await advance('round')).status).toBe('waiting');
     expect(s.questions).toMatchObject([{ role: 'arbp', text: '只交稿，不发布吗？', raisedBy: ['arbp', 'coe'] }]);
     expect(s.doc.nodes.map(n => n.name)).toEqual(['进件', '完成']);
@@ -101,24 +103,24 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     expect(s.confirmedVersion).toBe(confirmed);
     await advance('save', { doc: { ...s.doc, description: '人工确认前补充的说明' } });
     expect(s.confirmedVersion).toBeNull();
-    expect((await post(`/ar/${s.id}`, { action: 'open', revision: s.revision })).status).toBe(409);
+    expect((await act(s.id, { action: 'open', revision: s.revision })).status).toBe(409);
     expect(await listTasks(db)).toEqual([]);
     await advance('confirm');
     const workflowDir = path.join(root, 'workflows');
     const dest = path.join(workflowDir, 'seo-ar.json');
     mkdirSync(workflowDir);
     writeFileSync(dest, 'existing workflow');
-    expect((await post(`/ar/${s.id}`, { action: 'open', revision: s.revision })).status).toBe(409);
+    expect((await act(s.id, { action: 'open', revision: s.revision })).status).toBe(409);
     expect(readFileSync(dest, 'utf8')).toBe('existing workflow');
     rmSync(dest);
-    const recovered = await (await fetch(`${base}/api/ar`)).json();
-    s = recovered.sessions.find((entry: ArSession) => entry.id === s.id);
+    const recovered = await c.arList();
+    s = recovered.sessions.find((entry: ArSession) => entry.id === s.id)!;
     await advance('open');
     expect(s.opened).toBe('seo-ar');
     expect(await listTasks(db)).toEqual([]);
-    const listed = await (await fetch(`${base}/api/workflows`)).json();
+    const listed = await c.workflows();
     expect(listed.workflows).toEqual(expect.arrayContaining([expect.objectContaining({ file: 'seo-ar' })]));
-    const taskRes = await post('/tasks', { title: '写试验稿', acceptanceCriteria: '交付证据稿', workflow: 'seo-ar' });
+    const taskRes = await rest(c.fileTask({ title: '写试验稿', acceptanceCriteria: '交付证据稿', workflow: 'seo-ar' }));
     expect(taskRes.status).toBe(200);
     const { filed } = await taskRes.json();
     await engineTick(db, realAdapter({ db, cfg }), policy, { repoRoot: root });

@@ -1,5 +1,5 @@
 // 邀请接受页（原生认证批）：独立门面（无壳）。/invite?token=… 一次性激活——
-// 设显示名称 + 密码（≥8 位，二次确认）后 POST /api/identity/accept。
+// 设显示名称 + 密码（≥8 位，二次确认）后经 tRPC identityAccept 提交（无需登录）。
 // 契约不带「凭邀请查详情」端点：邮箱/项目由服务端在 accept 时校验，页面只收 token。
 // 接受成功不自动登录（后端 autoSignIn=false）——引导去 /login 用新密码进站。
 import { useState, type FormEvent } from 'react'

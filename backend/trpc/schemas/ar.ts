@@ -1,4 +1,4 @@
-// AR 三支柱与会话入参（routers/ar.ts 用；与 serve.ts 的 REST 入参同口径）
+// AR 三支柱与会话入参（routers/ar.ts 用）：会话请求体原样交给 ar.ts 校验，上限 1 MiB 在 procedure 入口守
 import { z } from 'zod';
 import { P } from '../base.js';
 

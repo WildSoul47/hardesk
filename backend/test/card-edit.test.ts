@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { Server } from 'node:http';
 import { openDb, getAgent, syncAgentCards, DB, AgentCardDecl } from '../db.js';
 import { resolveSlot } from '../engine.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../trpc/router.js';
@@ -29,7 +29,7 @@ function tmpRepo(): { repo: string; dbPath: string } {
 }
 
 const servers: Server[] = [];
-async function bootServe(repo: string, db: DB): Promise<string> {
+async function bootServe(repo: string, db: DB): Promise<{ base: string; s: Server }> {
   const s = await createTestServer({
     db,
     cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } as never,
@@ -38,7 +38,7 @@ async function bootServe(repo: string, db: DB): Promise<string> {
   });
   servers.push(s);
   await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
-  return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+  return { base: `http://127.0.0.1:${(s.address() as { port: number }).port}`, s };
 }
 
 async function bootTrpc(repo: string, db: DB) {
@@ -77,7 +77,7 @@ afterAll(async () => {
 describe('军团卡编辑产道（REST PUT /api/config）', () => {
   it('2026-11-13 案：PM 卡 deepseek-harness→pi 一键切换——落盘/卡表/留痕/免重启四处一致', async () => {
     const { repo, db } = await setup();
-    const base = await bootServe(repo, db);
+    const { base } = await bootServe(repo, db);
     // 切换前：工位现读到 deepseek 轨
     expect((await resolveSlot(db, 'pm', repo)).harness).toBe('deepseek-harness');
 
@@ -108,7 +108,7 @@ describe('军团卡编辑产道（REST PUT /api/config）', () => {
 
   it('卡级 harness 拼写错（deepseek_harness）：PUT 400 人话 + 文件回滚 + 零留痕', async () => {
     const { repo, db } = await setup();
-    const base = await bootServe(repo, db);
+    const { base } = await bootServe(repo, db);
     const before = readFileSync(path.join(repo, 'hardesk.json'), 'utf8');
     const conf = await getConfig(base);
     conf.agents = conf.agents.map((a: any) => (a.slug === 'pm' ? { ...a, harness: 'deepseek_harness' } : a));
@@ -122,7 +122,7 @@ describe('军团卡编辑产道（REST PUT /api/config）', () => {
 
   it('modelRef/mode/skills 卡级四字段同产道：diff 逐字段留痕，卡表与工位解析同步', async () => {
     const { repo, db } = await setup();
-    const base = await bootServe(repo, db);
+    const { base } = await bootServe(repo, db);
     const conf = await getConfig(base);
     conf.agents = conf.agents.map((a: any) => (a.slug === 'pm'
       ? { ...a, modelRef: 'glm-5.3-flash', mode: 'implement', skills: [{ identifier: 'tdd-red-green', mode: 'pinned' }] }
@@ -144,7 +144,7 @@ describe('军团卡编辑产道（REST PUT /api/config）', () => {
 
   it('触及启动快照段（pm 指向）：restartRequired=true 明示需重启；卡字段未动则不写留痕', async () => {
     const { repo, db } = await setup();
-    const base = await bootServe(repo, db);
+    const { base } = await bootServe(repo, db);
     const conf = await getConfig(base);
     conf.pm = 'planner'; // 快照段：引擎 start 时的 policy 快照，热改无效
     const res = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(conf) });
@@ -174,10 +174,10 @@ describe('三写路径同产道（不旁路）', () => {
 
   it('HR 提案 approve 应用：走同一产道（落盘+留痕 via=hr-approve）', async () => {
     const { repo, db } = await setup();
-    const base = await bootServe(repo, db);
+    const { s } = await bootServe(repo, db);
     const rows = await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${'legion'}, ${'hr_proposal'}, ${JSON.stringify({ analysis: '', proposals: [{ action: 'modify', card: { slug: 'pm', harness: 'pi' }, reason: 'DS key 未贴前初审切 pi' }] })}, ${new Date().toISOString()}) RETURNING id`;
     const evId = Number((rows as unknown as { id: number }[])[0].id);
-    const r = await (await fetch(`${base}/api/hr/proposal/${evId}/resolve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'approve' }) })).json();
+    const r = await callerOf(s).hrResolve({ id: evId, action: 'approve' });
     expect(r.applied).toBe(1);
     expect(r.restartRequired).toBe(false);
     const onDisk = JSON.parse(readFileSync(path.join(repo, 'hardesk.json'), 'utf8'));

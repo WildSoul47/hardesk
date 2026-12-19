@@ -1,16 +1,17 @@
 // tRPC 看板与查询面（批 2 从 router.ts 拆出；21 个 procedure，名字与行为逐字保留）。
-// 批 2 的两处语义合并：ports 走 3 秒机器级快照缓存；projects 对管理员返回全量 registry（与 REST GET /api/projects 同语义）。
-import { t, bad, type TrpcCore } from '../base.js';
+// 批 2 的两处语义合并：ports 走 3 秒机器级快照缓存；projects 对管理员返回全量 registry（原 REST GET /api/projects 同语义）。
+// 批 5（2026-12-19）REST 收口后，这里是看板与查询面的唯一实现。
+import { t, bad, contract, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../schemas/common.js';
 import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../schemas/board.js';
 import {
   listAgents, listProposals, proposerStatus, listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
 } from '../../db.js';
-import { listWorkflowFiles, loadWorkflowForCanvas, latestDecomposeDraft } from '../../engine.js';
+import { latestDecomposeDraft } from '../../engine.js';
 import { boardJson, statsJson, digestJson, buildGitGraph, fullId, creditsOf, portsSnapshot } from '../../serve.js';
+import { listWorkflowView, readWorkflowView } from '../../workflow-files.js';
 import { loadSkills, normalizeBindings } from '../../skills.js';
 import { parseKnowledge, searchKnowledge } from '../../knowledge.js';
-import { edgeKindsOf, type WorkflowDoc } from '../../workflow.js';
 import { latestHrProposals } from '../../hr.js';
 import { classifyPort } from '../../ports.js';
 import type { WorkspaceEntry } from '../../workspace.js';
@@ -89,26 +90,14 @@ export function boardProcedures(core: TrpcCore) {
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        return { workflows: listWorkflowFiles(proj.cfg.repoRoot, { includeBroken: true }), default: 'dev' }; // 画布要看得见坏流程才修得了
+        return listWorkflowView(proj.cfg.repoRoot); // 画布要看得见坏流程才修得了
       }),
+    /** 校验读取（与 REST GET /workflow 同走 readWorkflowView）：不合法但画得出来的也返回＋issues */
     workflow: t.procedure
       .input(workflowInput)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        const wfName = (input.name ?? 'dev').replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, ''); // Slice 3a：多管线按名取，缺省 dev 兼容旧路径
-        // 与 REST GET /api/workflow 同源（2026-12-04 起共用 loadWorkflowForCanvas）：不合法但画得出来的也返回＋issues
-        let loaded: { doc: WorkflowDoc; issues: string[] };
-        try { loaded = loadWorkflowForCanvas(proj.cfg.repoRoot, wfName); } catch (err) { bad(String((err as Error).message)); }
-        const { doc, issues } = loaded;
-        const cards = await listAgents(proj.db);
-        const nodes = doc.nodes.map(n => ({
-          ...n,
-          // 工位挂卡联表：parameters.card（slug）→ 当前卡配置
-          ...(n.parameters && typeof (n.parameters as any).card === 'string'
-            ? { resolvedCard: cards.find(cl => cl.slug === (n.parameters as any).card) ?? null }
-            : {}),
-        }));
-        return { ...doc, nodes, edgeKinds: edgeKindsOf(doc), ...(issues.length ? { issues } : {}) }; // 出口类型表后端派生，与 REST GET /api/workflow 同款
+        return contract(() => readWorkflowView(proj.cfg.repoRoot, proj.db, input.name));
       }),
     skills: t.procedure
       .input(projectOnly)
@@ -153,7 +142,7 @@ export function boardProcedures(core: TrpcCore) {
         };
       }),
     /** 端口视图=管理权（批 7）：机器级视图（全部监听/占用/禁区），跨项目泄漏面——不随业务读放行。
-     *  批 2 语义合并：机器级原始数据（ledger + listeners）走 3 秒快照缓存（与 REST 全局 /api/ports 同思路），
+     *  批 2 语义合并：机器级原始数据（ledger + listeners）走 3 秒快照缓存（原 REST 全局 /api/ports 同思路），
      *  分类按当前项目 repoRoot 现算。 */
     ports: t.procedure
       .input(projectOnly)
@@ -191,7 +180,7 @@ export function boardProcedures(core: TrpcCore) {
         if (!id) bad('找不到任务');
         return listEvents(proj.db, id);
       }),
-    /** 产物清单（手搭管线）：不带正文；正文走 artifact。镜像 REST GET /tasks/:id/artifacts */
+    /** 产物清单（手搭管线）：不带正文；正文走 artifact。取代已删 REST GET /tasks/:id/artifacts */
     artifacts: t.procedure
       .input(byIdInput)
       .query(async ({ ctx, input }) => {

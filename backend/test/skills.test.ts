@@ -1,4 +1,4 @@
-// Slice 2.8b 测试：技能解析（frontmatter/H1 兜底/资源名册）/ pinned+模式注入 / 绑定与 mode 入口校验 / /api/skills / 工具编解码与归一化。
+// Slice 2.8b 测试：技能解析（frontmatter/H1 兜底/资源名册）/ pinned+模式注入 / 绑定与 mode 入口校验 / tRPC skills / 工具编解码与归一化。
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,15 +8,14 @@ import { openDb, DB, syncAgentCards } from '../db.js';
 import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings, validateBindings, invalidateSkillsCache } from '../skills.js';
 import { resolveSlot } from '../engine.js';
 import { encodeToolName, decodeToolName, normalizeToolParameters } from '../tools/codec.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const servers: Server[] = [];
-async function boot(opts: any): Promise<string> {
+async function boot(opts: any): Promise<Server> {
   const s = await createTestServer(opts);
   servers.push(s);
-  await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
-  return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+  return s;
 }
 afterAll(async () => {
   for (const s of servers) s.close();
@@ -140,13 +139,13 @@ describe('卡片注入与入口校验', () => {
     }
   });
 
-  it('GET /api/skills：列表+绑定+军团技能池', async () => {
+  it('tRPC skills：列表+绑定+军团技能池', async () => {
     invalidateSkillsCache();
     const repo = repoWithSkills();
     const db: DB = await openDb(':memory:');
     await syncAgentCards(db, [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3', skills: ['tdd-red-green'] }]);
-    const base = await boot({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1 }, overrides: {} });
-    const r = await (await fetch(`${base}/api/skills`)).json();
+    const s = await boot({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1 }, overrides: {} });
+    const r = await callerOf(s).skills();
     expect(r.skills.map((s: any) => s.identifier)).toContain('tdd-red-green');
     expect(r.bindings).toEqual([{ card: 'impl-x', identifier: 'tdd-red-green', mode: 'pinned' }]);
     expect(r.pool).toEqual(['tdd-red-green']);

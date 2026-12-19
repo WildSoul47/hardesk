@@ -1,10 +1,11 @@
-// 观察窗 serve（M5a）测试：只读路由形状 / merge 守卫 / ask 选卡泛化（fake harness）/
-// 直进件 / 静态托管回退。listen(0) 临时口，fetch 直打。
+// 观察窗 serve（M5a）测试：只读数据面形状 / merge 守卫 / ask 选卡泛化（fake harness）/ 直进件 / 静态托管回退 /
+// 保留的 REST 文件合同（工作流 4 条、hardesk.json 2 条）。
+// 批 5 REST 收口：业务数据面经 createCaller（boot().c）；base 只给仍在 REST 的文件合同与静态托管用。
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { openDb, syncAgentCards, DB, recordOp } from '../db.js';
 import { createTask, transitionTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { makeIdentity } from '../auth.js';
 import { createHardeskServer } from '../serve.js';
 import { getIdentitySql, shutdownPool } from '../db/pg.js';
@@ -31,12 +32,13 @@ async function memOpts(over: any = {}) {
 }
 
 const servers: Server[] = [];
-async function boot(opts: any): Promise<string> {
+/** 起服：c=夹具管理员的 createCaller（业务数据面）；base 只给仍在 REST 上的文件合同与静态托管用 */
+async function boot(opts: any) {
   const s = await createTestServer(opts);
   servers.push(s);
   await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
   const addr = s.address() as { port: number };
-  return `http://127.0.0.1:${addr.port}`;
+  return { s, c: callerOf(s), base: `http://127.0.0.1:${addr.port}` };
 }
 
 afterAll(async () => {
@@ -44,20 +46,20 @@ afterAll(async () => {
   await shutdownPool();
 });
 
-describe('serve 只读路由', () => {
-  it('GET /api/board：任务数组含三闸与父子字段', async () => {
+describe('tRPC 只读数据面', () => {
+  it('board：任务数组含三闸与父子字段', async () => {
     const opts = await memOpts();
     const parent = await createTask(opts.db, '父单', '验收');
     await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${parent.id}`;
     await createTask(opts.db, '子单', '验收A', parent.id);
-    const base = await boot(opts);
-    const r = await (await fetch(`${base}/api/board`)).json();
+    const { c } = await boot(opts);
+    const r = await c.board();
     expect(Array.isArray(r)).toBe(true);
     expect(r.some((t: any) => t.parent === parent.id)).toBe(true);
     expect(r[0].gates).toHaveProperty('self_check');
   });
 
-  it('GET /api/board：整合判定书随行（最近一份 integration_verdict 事件→integration 字段，板面可见）', async () => {
+  it('board：整合判定书随行（最近一份 integration_verdict 事件→integration 字段，板面可见）', async () => {
     const { insertEvent } = await import('../db.js');
     const opts = await memOpts();
     const t = await createTask(opts.db, 'roles.ts 碰撞', '①并集②全绿');
@@ -65,28 +67,28 @@ describe('serve 只读路由', () => {
       strategy: 'union', intents: { base: '主线修 reviewer 解析', branch: '本支修 pm 解析' },
       safety: '逐条对照两单验收：两修正不同函数可共存', verification: '双分支基线绿→并集 pnpm test 全绿', resolution: '取超集',
     });
-    const base = await boot(opts);
-    const r = await (await fetch(`${base}/api/board`)).json();
-    const row = r.find((x: any) => x.id === t.id);
+    const { c } = await boot(opts);
+    const r = await c.board();
+    const row = r.find((x: any) => x.id === t.id)!;
     expect(row.integration).toBeTruthy();
-    expect(row.integration.strategy).toBe('union');
-    expect(row.integration.intents.base).toContain('reviewer 解析');
-    expect(row.integration.verification).toContain('pnpm test');
+    expect(row.integration!.strategy).toBe('union');
+    expect(row.integration!.intents.base).toContain('reviewer 解析');
+    expect(row.integration!.verification).toContain('pnpm test');
     // 无判定书的单不碍眼：字段为 null 不炸
     const t2 = await createTask(opts.db, '无冲突单', '验收');
-    const r2 = await (await fetch(`${base}/api/board`)).json();
-    expect(r2.find((x: any) => x.id === t2.id).integration).toBeNull();
+    const r2 = await c.board();
+    expect(r2.find((x: any) => x.id === t2.id)!.integration).toBeNull();
   });
 
-  it('GET /api/agents 与 /api/stats 与 /api/digest：形状齐', async () => {
+  it('agents 与 stats 与 digest：形状齐', async () => {
     const opts = await memOpts();
-    const base = await boot(opts);
-    const agents = await (await fetch(`${base}/api/agents`)).json();
+    const { c } = await boot(opts);
+    const agents = await c.agents();
     expect(agents.some((a: any) => a.slug === 'reviewer')).toBe(true);
-    const stats = await (await fetch(`${base}/api/stats`)).json();
+    const stats = await c.stats();
     expect(stats).toHaveProperty('agentCards');
     expect(stats).toHaveProperty('heartbeat');
-    const digest = await (await fetch(`${base}/api/digest`)).json();
+    const digest = await c.digest();
     expect(digest).toHaveProperty('report');
   });
 });
@@ -118,61 +120,55 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
     const server = app;
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    const mcp = '/api/mcp';
+    const viewerOf = (role: string | null) => (role ? { id: role, name: role, email: `${role}@example.test`, isAdmin: role === 'admin' } : null);
+    const c = callerOf(server, viewerOf('admin'));
+    const member = callerOf(server, viewerOf('member'));
     const endpoint = 'https://not-contacted.invalid/mcp';
     const entry = { id, name: 'MCP test', url: endpoint, enabled: true };
-    const req = (p: string, method = 'GET', body?: unknown, role = 'admin', origin = base) => fetch(`${base}${p}`, {
-      method, headers: { 'x-test-role': role, origin, 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const putConfig = (mcps: string[]) => req('/api/p/alpha/config', 'PUT', { agents: [{ ...config.agents[0], mcps }] });
+    const putConfig = (mcps: string[]) => rest(c.putConfig({ project: 'alpha', config: { agents: [{ ...config.agents[0], mcps }] } }));
 
-    expect((await req(mcp, 'GET', undefined, '')).status).toBe(401);
-    expect((await req('/trpc/mcp', 'GET', undefined, 'member')).status).toBe(403);
-    expect((await req(mcp, 'GET', undefined, 'member')).status).toBe(403);
-    expect((await req(mcp, 'POST', entry, 'member')).status).toBe(403);
-    expect((await req(`${mcp}/${id}`, 'PUT', { name: entry.name, url: entry.url, enabled: false }, 'member')).status).toBe(403);
-    for (const action of ['discover', 'approve', 'emergency-disable']) {
-      expect((await req(`${mcp}/${id}/${action}`, 'POST', {}, 'member')).status).toBe(403);
-      expect((await req(`${mcp}/${id}/${action}`, 'POST', {}, 'admin', 'https://foreign.invalid')).status).toBe(403);
+    // 闸：未登录 401、成员 403（实例级 manage）——清单与五个写操作同一道闸；跨站拒绝见 http-surface.test.ts
+    expect((await rest(callerOf(server, null).mcp())).status).toBe(401);
+    expect((await rest(member.mcp())).status).toBe(403);
+    expect((await rest(member.mcpCreate({ body: entry }))).status).toBe(403);
+    expect((await rest(member.mcpUpdate({ id, body: { name: entry.name, url: entry.url, enabled: false } }))).status).toBe(403);
+    for (const [proc, input] of [['mcpDiscover', { id }], ['mcpApprove', { id, body: {} }], ['mcpEmergencyDisable', { id }]] as const) {
+      expect((await rest((member as any)[proc](input))).status).toBe(403);
     }
-    expect((await req(mcp, 'POST', entry, 'admin', 'https://foreign.invalid')).status).toBe(403);
-    expect((await req('/api/p/alpha/mcp')).status).toBe(404);
-    expect((await req(mcp, 'GET')).status).toBe(200);
+    // 项目命名空间里没有 MCP 路由（实例级，不随项目走）：兜底 404
+    expect((await fetch(`${base}/api/p/alpha/mcp`)).status).toBe(404);
     for (const url of ['ftp://example.test/mcp', 'https://user:secret@example.test/mcp', `${endpoint}?`, `${endpoint}#`]) {
-      const bad = await req(mcp, 'POST', { ...entry, url });
+      const bad = await rest(c.mcpCreate({ body: { ...entry, url } }));
       expect(bad.status).toBe(400);
-      expect((await bad.text())).not.toContain('user:secret');
+      expect(JSON.stringify(await bad.json())).not.toContain('user:secret');
     }
-    const added = await req(mcp, 'POST', entry);
-    expect(added.status).toBe(201);
+    const added = await rest(c.mcpCreate({ body: entry }));
+    expect(added.status).toBe(200);
     created = true;
-    expect((await req(mcp, 'POST', entry)).status).toBe(409);
+    expect((await rest(c.mcpCreate({ body: entry }))).status).toBe(409);
     const view = { ...entry, transport: 'streamable-http' };
-    const listed = await (await req(mcp)).json();
+    const listed = await c.mcp();
     expect(listed.servers.find((s: { id: string }) => s.id === id)).toEqual(view);
-    expect((await (await req('/trpc/mcp')).json()).result.data).toEqual(listed);
-    expect((await (await req('/trpc/mcp?input=%7B%22project%22%3A%22ignored%22%7D')).json()).result.data).toEqual(listed);
+    expect(await c.mcp({ project: 'ignored' })).toEqual(listed); // 实例级：project 输入收下但不解析
 
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
-    const beta = (await (await req('/api/p/beta/config')).json()).config;
+    const beta = (await c.config({ project: 'beta' })).config;
     expect(beta.agents[0].mcps).toEqual([]); // 共用全局清单，不共享 Agent 选择
     beta.agents[0].mcps = ['blender'];
-    expect((await req('/trpc/putConfig', 'POST', { project: 'beta', config: beta })).status).toBe(400);
+    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
     beta.agents[0].mcps = [id];
-    expect((await req('/trpc/putConfig', 'POST', { project: 'beta', config: beta })).status).toBe(200);
+    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(200);
     expect((await putConfig(['old-unregistered', id, 'new-unregistered'])).status).toBe(400);
     const update = { name: 'MCP disabled', url: 'http://not-contacted.invalid/updated', enabled: false };
-    expect((await req(`${mcp}/${id}`, 'PUT', update, 'admin', 'https://foreign.invalid')).status).toBe(403);
-    expect((await req(`${mcp}/${id}`, 'PUT', update)).status).toBe(200);
-    expect((await (await req(mcp)).json()).servers.find((s: { id: string }) => s.id === id)).toEqual({ ...view, ...update });
+    expect((await rest(c.mcpUpdate({ id, body: update }))).status).toBe(200);
+    expect((await c.mcp()).servers.find((s: { id: string }) => s.id === id)).toEqual({ ...view, ...update });
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
     expect((await putConfig(['old-unregistered', id])).status).toBe(400);
-    expect((await (await req('/api/p/alpha/config')).json()).config.agents[0].mcps).toEqual(['old-unregistered']);
+    expect((await c.config({ project: 'alpha' })).config.agents[0].mcps).toEqual(['old-unregistered']);
 
     // Without file declarations, the existing DB-backed cards are still in use and can be seeded into the file.
-    expect((await req('/api/p/alpha/config', 'PUT', { agents: [] })).status).toBe(200);
+    expect((await rest(c.putConfig({ project: 'alpha', config: { agents: [] } }))).status).toBe(200);
     expect((await putConfig(['old-unregistered', 'new-unregistered'])).status).toBe(400);
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
   } finally {
@@ -183,35 +179,34 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
   }
 }, 15_000);
 
-describe('serve 操作与守卫', () => {
-  it('POST /api/merge/<非 awaiting_merge> → 400 人话', async () => {
+describe('tRPC 任务动作与守卫', () => {
+  it('merge/<非 awaiting_merge> → 400 人话', async () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '示例', '验收'); // intake 状态
-    const base = await boot(opts);
-    const res = await fetch(`${base}/api/merge/${t.id}`, { method: 'POST' });
+    const { c } = await boot(opts);
+    const res = await rest(c.merge({ id: t.id }));
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toContain('awaiting_merge');
   });
 
-  it('POST /api/retry-merge/<非待签/升级态> → 400 人话（重试合并≠resume 打回）', async () => {
+  it('mergeRetry/<非待签/升级态> → 400 人话（重试合并≠resume 打回）', async () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '示例', '验收'); // intake 状态
-    const base = await boot(opts);
-    const res = await fetch(`${base}/api/retry-merge/${t.id}`, { method: 'POST' });
+    const { c } = await boot(opts);
+    const res = await rest(c.mergeRetry({ id: t.id }));
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toContain('重试合并只适用');
   });
 
-  it('POST /api/resume：escalated 单带 note 打回重做', async () => {
+  it('resume：escalated 单带 note 打回重做', async () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '升级单', '验收');
     await transitionTask(opts.db, t.id, 'planning');
     await opts.db.sql`UPDATE tasks SET status=${'escalated'} WHERE id=${t.id}`;
-    const base = await boot(opts);
-    const res = await fetch(`${base}/api/resume/${t.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: '定向：只补 X' }) });
-    const body = await res.json();
+    const { c } = await boot(opts);
+    const body = await c.resume({ id: t.id, note: '定向：只补 X' });
     expect(body.resumed).toBe(t.id);
   });
 });
@@ -246,12 +241,12 @@ async function mergeRepoWithTask(taskId: string): Promise<string> {
 }
 
 describe('合并幂等闸（2026-11-13 案）', () => {
-  it('POST /api/merge 进行中第二发 → 409 人话「合并中」（不 P2、状态原地、旧 400 契约不回归）', async () => {
+  it('merge 进行中第二发 → 409 人话「合并中」（不 P2、状态原地、旧 400 契约不回归）', async () => {
     const opts = await memOpts();
     const id = await greenAwaitingMerge(opts.db);
-    const base = await boot(opts);
+    const { c } = await boot(opts);
     const release = await acquireMergeLease(opts.db, id); // 模拟另一端正在合并（如 CLI 进程/另一浏览器）
-    const res = await fetch(`${base}/api/merge/${id}`, { method: 'POST' });
+    const res = await rest(c.merge({ id }));
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.error).toContain('合并中');
@@ -262,16 +257,13 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     expect(esc.c).toBe(0); // 不误 P2
   });
 
-  it('真并发：同任务两发 REST 同发，一 200 一 409，master 恰一笔合并、无 P2、坞位不互炸', async () => {
+  it('真并发：同任务两发同发，一 200 一 409，master 恰一笔合并、无 P2、坞位不互炸', async () => {
     const opts0 = await memOpts();
     const id = await greenAwaitingMerge(opts0.db);
     const repo = await mergeRepoWithTask(id);
     const opts = { ...opts0, cfg: { repoRoot: repo, baseBranch: 'master', checks: ['node -e "setTimeout(()=>{},1200)"'] } };
-    const base = await boot(opts);
-    const [r1, r2] = await Promise.all([
-      fetch(`${base}/api/merge/${id}`, { method: 'POST' }),
-      fetch(`${base}/api/merge/${id}`, { method: 'POST' }),
-    ]);
+    const { c } = await boot(opts);
+    const [r1, r2] = await Promise.all([rest(c.merge({ id })), rest(c.merge({ id }))]);
     expect([r1.status, r2.status].sort()).toEqual([200, 409]);
     const loser = r1.status === 409 ? r1 : r2;
     expect((await loser.json()).error).toContain('合并中');
@@ -287,41 +279,39 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     expect(esc.c).toBe(0);
   }, 20_000); // 真 git 仓初始化+1.2s 慢复验，全量并发下超默认 5s：显式给足
 
-  it('boardJson 瞬态：租约内任务行带 merging.since（存活秒数锚点）；释放后消失', async () => {
+  it('board 瞬态：租约内任务行带 merging.since（存活秒数锚点）；释放后消失', async () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '示例', '验收');
-    const base = await boot(opts);
+    const { c } = await boot(opts);
     const release = await acquireMergeLease(opts.db, t.id);
-    const b1 = await (await fetch(`${base}/api/board`)).json();
-    expect(b1.find((x: any) => x.id === t.id).merging?.since).toBeTruthy();
+    const b1 = await c.board();
+    expect(b1.find((x: any) => x.id === t.id)!.merging?.since).toBeTruthy();
     await release();
-    const b2 = await (await fetch(`${base}/api/board`)).json();
-    expect(b2.find((x: any) => x.id === t.id).merging).toBeNull();
+    const b2 = await c.board();
+    expect(b2.find((x: any) => x.id === t.id)!.merging).toBeNull();
   });
 });
 
-describe('serve ask 选卡泛化与直进件（M12）', () => {
-  it('POST /api/ask：slug 缺省问 PM；点名 reviewer 走同一注入；未知 slug 400', async () => {
+describe('ask 选卡泛化与直进件（M12）', () => {
+  it('ask：slug 缺省问 PM；点名 reviewer 走同一注入；未知 slug 400', async () => {
     const withPm = await memOpts({ overrides: { ask: async () => ({ answer: '一切正常，3 单合入', spawn: {} }) } });
-    const base = await boot(withPm);
-    const r = await (await fetch(`${base}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: '现在什么情况' }) })).json();
+    const { c } = await boot(withPm);
+    const r = await c.ask({ q: '现在什么情况' });
     expect(r.answer).toContain('正常');
-    const r2 = await (await fetch(`${base}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: '为什么打回', slug: 'reviewer' }) })).json();
+    const r2 = await c.ask({ q: '为什么打回', slug: 'reviewer' });
     expect(r2.answer).toContain('正常'); // fake 注入对任意卡同答
-    const bad = await fetch(`${base}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: '?', slug: 'no-such-card' }) });
-    expect(bad.status).toBe(400);
+    expect((await rest(c.ask({ q: '?', slug: 'no-such-card' }))).status).toBe(400);
   });
 
-  it('POST /api/tasks 直进件：标题+硬验收标准 → 落库 intake；缺字段 400', async () => {
+  it('fileTask 直进件：标题+硬验收标准 → 落库 intake；缺字段 400', async () => {
     const opts = await memOpts();
-    const base = await boot(opts);
-    const r = await (await fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '做 X', acceptanceCriteria: '①pnpm test 全绿②不动 Y' }) })).json();
+    const { c } = await boot(opts);
+    const r = await c.fileTask({ title: '做 X', acceptanceCriteria: '①pnpm test 全绿②不动 Y' });
     expect(r.filed).toBeTruthy();
     const filed = ((await opts.db.sql`SELECT title, status FROM tasks WHERE id = ${r.filed}`) as unknown as any[])[0];
     expect(filed.title).toBe('做 X');
     expect(filed.status).toBe('intake');
-    const bad = await fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: '缺验收' }) });
-    expect(bad.status).toBe(400);
+    expect((await rest(c.fileTask({ title: '缺验收', acceptanceCriteria: '' }))).status).toBe(400);
   });
 
   it('未构建前端时 GET / 返回提示语（API 可用性证明）', async () => {
@@ -330,7 +320,7 @@ describe('serve ask 选卡泛化与直进件（M12）', () => {
     process.env.HARDESK_DIST_DIR = '/nonexistent-dist';
     try {
       const opts = await memOpts();
-      const base = await boot(opts);
+      const { base } = await boot(opts);
       const res = await fetch(`${base}/`);
       const text = await res.text();
       expect(text).toContain('观察窗');
@@ -358,10 +348,10 @@ describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
     return dir;
   }
 
-  it('GET/PUT /api/config：好配置落盘生效；坏配置 400 不落盘（文件原样）', async () => {
+  it('GET/PUT /api/config（保留的文件合同）：好配置落盘生效；坏配置 400 不落盘（文件原样）', async () => {
     const repo = tmpRepo();
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     // GET 原样
     const g = await (await fetch(`${base}/api/config`)).json();
     expect(g.config.pm).toBe('planner');
@@ -378,22 +368,21 @@ describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
     expect(g2.config.agents[0].modelRef).toBe('glm-5.3');
   });
 
-  it('GET/POST /api/decompose/:id：读草案→改稿放行建子单；坏 action 400', async () => {
+  it('decompose / resolveDecompose：读草案→改稿放行建子单；坏 action 400', async () => {
     const opts = await memOpts();
     const parent = await createTask(opts.db, '大任务', '粗验收');
     await opts.db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${parent.id}, ${'decompose_draft'}, ${JSON.stringify({ reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] })}, ${new Date().toISOString()})`;
     await transitionTask(opts.db, parent.id, 'planning');
     await transitionTask(opts.db, parent.id, 'awaiting_decompose');
-    const base = await boot(opts);
+    const { c } = await boot(opts);
     // 读草案
-    const d = await (await fetch(`${base}/api/decompose/${parent.id}`)).json();
+    const d = await c.decompose({ id: parent.id });
     expect(d.task.status).toBe('awaiting_decompose');
-    expect(d.draft.subtasks).toHaveLength(1);
+    expect(d.draft!.subtasks).toHaveLength(1);
     // 坏 action
-    const bad = await fetch(`${base}/api/decompose/${parent.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'maybe' }) });
-    expect(bad.status).toBe(400);
+    expect((await rest(c.resolveDecompose({ id: parent.id, action: 'maybe' as never }))).status).toBe(400);
     // 改稿放行
-    const ok = await (await fetch(`${base}/api/decompose/${parent.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'approve', subtasks: [{ title: '子A改', acceptanceCriteria: '验收A改' }] }) })).json();
+    const ok = await c.resolveDecompose({ id: parent.id, action: 'approve', subtasks: [{ title: '子A改', acceptanceCriteria: '验收A改' }] });
     expect(ok.outcome).toBe('approved');
     const kids = (await opts.db.sql`SELECT title FROM tasks WHERE parent_task_id = ${parent.id}`) as unknown as any[];
     expect(kids.map(k => k.title)).toEqual(['子A改']);
@@ -417,7 +406,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
       connections: { 进件: { main: [[{ node: '规划', type: 'main', index: 0 }]] } },
     }));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const r = await (await fetch(`${base}/api/workflow`)).json();
     expect(r.name).toBe('dev');
     expect(r.nodes).toHaveLength(2);
@@ -441,7 +430,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-put-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const bad = await fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
       name: 'dev',
       nodes: [{ type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }],
@@ -469,7 +458,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-validate-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const post = (doc: unknown) => fetch(`${base}/api/workflow/validate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
     const good = await post({
       name: 'dev',
@@ -498,7 +487,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-kinds-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const doc: any = {
       name: 'dev',
       nodes: [
@@ -565,7 +554,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'}, workflow=${'copy'} WHERE id=${copy.id}`;
     const merged = await createTask(opts.db, '已合单', '验收');
     await opts.db.sql`UPDATE tasks SET status=${'merged'}, station=${'施工'} WHERE id=${merged.id}`;
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
     // 删施工：只有 dev 线在途单挡——孤儿/别线/终态都不算
     const removed = {
@@ -614,7 +603,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     const t = await createTask(opts.db, '在途单', '验收');
     await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'} WHERE id=${t.id}`;
-    const base = await boot(opts);
+    const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
     // 结构坏文档：合同校验错误原样先报（守卫不越位，error 形状与批 B 一致）
     const invalid = await put({ name: 'dev', nodes: [{ type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }], connections: {} });
@@ -633,16 +622,16 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
 
 
 describe('成本对比与技能显形（Slice 3.5）', () => {
-  it('GET /api/ops/insights：credit 两档加权（÷1.5 zcode/÷1.0 pi）+ score 均值', async () => {
+  it('opsInsights：credit 两档加权（÷1.5 zcode/÷1.0 pi）+ score 均值', async () => {
     const opts = await memOpts();
     await recordOp(opts.db, 't1', 'implement', { input: 1500, output: 0 }, { harness: 'zcode', score: 4 });
     await recordOp(opts.db, 't1', 'plan', { input: 1000, output: 500 }, { harness: 'pi', modelRef: 'glm-5.3-flash', score: 2 });
-    const base = await boot(opts);
-    const r = await (await fetch(`${base}/api/ops/insights`)).json();
-    const impl = r.rows.find((x: any) => x.stage === 'implement');
+    const { c } = await boot(opts);
+    const r = await c.opsInsights();
+    const impl = r.rows.find((x: any) => x.stage === 'implement')!;
     expect(impl.credits).toBe(1000); // 1500 ÷ 1.5
     expect(impl.avgScore).toBe(4);
-    const plan = r.rows.find((x: any) => x.stage === 'plan');
+    const plan = r.rows.find((x: any) => x.stage === 'plan')!;
     expect(plan.credits).toBe(1500); // (1000+500) ÷ 1.0
     expect(plan.model).toBe('glm-5.3-flash');
     expect(r.creditsTotal).toBe(2500);
@@ -652,16 +641,16 @@ describe('成本对比与技能显形（Slice 3.5）', () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '带技能单', '验收');
     await recordOp(opts.db, t.id, 'implement', { input: 10, output: 10 }, { harness: 'zcode', skills: ['tdd-red-green', 'copywriting'] });
-    const base = await boot(opts);
-    const b = await (await fetch(`${base}/api/board`)).json();
-    expect(b.find((x: any) => x.id === t.id).skills).toEqual(['tdd-red-green', 'copywriting']);
+    const { c } = await boot(opts);
+    const b = await c.board();
+    expect(b.find((x: any) => x.id === t.id)!.skills).toEqual(['tdd-red-green', 'copywriting']);
   });
 
   it('stats 出 projectName（无桥=兜底目录名）与 credits24h', async () => {
     const opts = await memOpts();
     await recordOp(opts.db, 't1', 'pm', { input: 150, output: 0 }, { harness: 'zcode' });
-    const base = await boot(opts);
-    const s = await (await fetch(`${base}/api/stats`)).json();
+    const { c } = await boot(opts);
+    const s = await c.stats();
     expect(s.projectName).toBe('nonexistent'); // path.basename('/nonexistent')
     expect(s.credits24h).toBe(100); // 150 ÷ 1.5
   });
@@ -669,15 +658,15 @@ describe('成本对比与技能显形（Slice 3.5）', () => {
 
 // —— 桥退役统一轨：板面/总览不再区分来源，外部指针不外露；存量桥单照常本地签字合并 ——
 describe('板面统一轨（桥退役）', () => {
-  it('GET /api/board：legacy plane 行与本地行同形——无 project 判别字段、无 external_ref 泄露', async () => {
+  it('board：legacy plane 行与本地行同形——无 project 判别字段、无 external_ref 泄露', async () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
     await opts.db.sql`UPDATE tasks SET external_ref=${'plane:legacy-i1'} WHERE id=${legacy.id}`; // 存量行：来源指针留在库里
     await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${legacy.id}`;
     await createTask(opts.db, '本地子单', '验收A', legacy.id);
     const local = await createTask(opts.db, '本地根单', '验收');
-    const base = await boot(opts);
-    const rows = await (await fetch(`${base}/api/board`)).json();
+    const { c } = await boot(opts);
+    const rows = await c.board();
     expect(rows).toHaveLength(3);
     for (const row of rows) {
       expect(row).not.toHaveProperty('project'); // 来源判别字段已删（统一轨）
@@ -689,29 +678,29 @@ describe('板面统一轨（桥退役）', () => {
     expect(rows.some((r: any) => r.id === local.id)).toBe(true);
   });
 
-  it('GET /api/stats：bridgeLastTick 字段已删；projectName=仓目录名', async () => {
+  it('stats：bridgeLastTick 字段已删；projectName=仓目录名', async () => {
     const opts = await memOpts();
     await opts.db.sql`INSERT INTO settings (key, value) VALUES (${'bridge:lastTick'}, ${'2026-11-20T00:00:00.000Z'})`; // 存量桥心跳行
-    const base = await boot(opts);
-    const s = await (await fetch(`${base}/api/stats`)).json();
+    const { c } = await boot(opts);
+    const s = await c.stats();
     expect(s).not.toHaveProperty('bridgeLastTick');
     expect(s.projectName).toBe('nonexistent'); // path.basename('/nonexistent')
   });
 
-  it('历史本地签字合并：存量 plane 行三闸绿后 POST /api/merge → 200 落 merged + merge_sign 审计（复用认证夹具）', async () => {
+  it('历史本地签字合并：存量 plane 行三闸绿后 merge → 200 落 merged + merge_sign 审计（复用认证夹具）', async () => {
     const opts0 = await memOpts();
     const id = await greenAwaitingMerge(opts0.db, '旧桥单收尾');
     await opts0.db.sql`UPDATE tasks SET external_ref=${'plane:legacy-i2'} WHERE id=${id}`; // 存量桥进件行——本地签字轨照常受理
     const repo = await mergeRepoWithTask(id);
     const opts = { ...opts0, cfg: { repoRoot: repo, baseBranch: 'master', checks: ['node -e "0"'] } };
-    const base = await boot(opts);
-    const res = await fetch(`${base}/api/merge/${id}`, { method: 'POST' });
+    const { c } = await boot(opts);
+    const res = await rest(c.merge({ id }));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.mergeCommit).toMatch(/^[0-9a-f]{40}$/);
     const task = ((await opts.db.sql`SELECT status FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
     expect(task.status).toBe('merged');
-    // 签字审计：human_decision merge_sign（REST 轨带会话身份——serve-fixture 的 test-operator）
+    // 签字审计：human_decision merge_sign（带会话身份——serve-fixture 的 test-operator）
     const audits = (await opts.db.sql`SELECT payload FROM events WHERE task_id = ${id} AND kind = 'human_decision'`) as unknown as any[];
     const sign = audits.map(a => JSON.parse(a.payload)).find((p: any) => p.action === 'merge_sign');
     expect(sign).toBeTruthy();
@@ -746,10 +735,10 @@ describe('registry 纯函数：normalizeOpenAIBaseURL / readProjectHarnessConfig
   });
 });
 
-// —— harness 设置页与探针（REST 面，本地假上游）：项目 harnesses 覆盖可见 + 探针只打 127.0.0.1 假上游
+// —— harness 设置页与探针（本地假上游）：项目 harnesses 覆盖可见 + 探针只打 127.0.0.1 假上游
 // + 表单假 key 先测后存 + HTML 不算 connected + resolveProbeKey 守卫不回归。
 // 铁律：vault 指到不存在的临时路径（不读真凭据）、假 key 只进本地假上游、零外联。
-describe('harness 设置页与探针（REST，本地假上游）', () => {
+describe('harness 设置页与探针（tRPC harnessList / harnessProbe，本地假上游）', () => {
   const DUMMY = 'dummy-key-123';
   let credPrev: string | undefined;
   let probeEnvPrev: string | undefined;
@@ -801,64 +790,62 @@ describe('harness 设置页与探针（REST，本地假上游）', () => {
     return (server.address() as { port: number }).port;
   }
 
-  it('GET /api/harness/list：项目 hardesk.json 的 harnesses[harness] 覆盖默认（改过的 baseURL/models 可见）', async () => {
+  it('harnessList：项目 hardesk.json 的 harnesses[harness] 覆盖默认（改过的 baseURL/models 可见）', async () => {
     const repo = tmpHarnessRepo('http://127.0.0.1:9'); // 端口 9（discard）：list 不发请求，仅验形状
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const base = await boot(opts);
-    const r = await (await fetch(`${base}/api/harness/list`)).json();
-    const zhipu = r.harnesses.find((h: any) => h.name === 'pi').providers.find((p: any) => p.name === 'zhipu');
+    const { c } = await boot(opts);
+    const r = await c.harnessList();
+    const zhipu = r.harnesses.find((h: any) => h.name === 'pi')!.providers.find((p: any) => p.name === 'zhipu')!;
     expect(zhipu.baseURL).toBe('http://127.0.0.1:9'); // mismatch 修复前这里显示 bigmodel 默认值
     expect(zhipu.models).toEqual(['probe-a', 'probe-b']);
   });
 
-  it('POST /api/harness/probe：本地 OpenAI 兼容上游 + 表单假 key → connected 带模型（项目覆盖 baseURL 生效，裸根补 /v1）', async () => {
+  it('harnessProbe：本地 OpenAI 兼容上游 + 表单假 key → connected 带模型（项目覆盖 baseURL 生效，裸根补 /v1）', async () => {
     const up = fakeUpstream('models');
     const port = await listenUpstream(up.server);
     try {
       const repo = tmpHarnessRepo(`http://127.0.0.1:${port}`, 'local', 'HARDESK_PROBE_TEST_KEY'); // provider 只存在于项目配置：读到即证明 mismatch 修复
       const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-      const base = await boot(opts);
-      const r = await (await fetch(`${base}/api/harness/probe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness: 'pi', provider: 'local', apiKey: DUMMY }) })).json();
-      expect(r.status).toBe('connected');
-      expect(r.models).toEqual(['probe-a', 'probe-b']);
+      const { c } = await boot(opts);
+      const r = await c.harnessProbe({ harness: 'pi', provider: 'local', apiKey: DUMMY });
+      expect(r).toMatchObject({ status: 'connected', models: ['probe-a', 'probe-b'] });
       expect(up.hits.some(h => h.url === '/v1/models' && h.auth === `Bearer ${DUMMY}`)).toBe(true); // 假 key 只进本地假上游
     } finally { up.server.close(); }
   });
 
-  it('POST /api/harness/probe：baseURL 已带 /v1 不重复叠加（仍打精确 /v1/models）', async () => {
+  it('harnessProbe：baseURL 已带 /v1 不重复叠加（仍打精确 /v1/models）', async () => {
     const up = fakeUpstream('models');
     const port = await listenUpstream(up.server);
     try {
       const repo = tmpHarnessRepo(`http://127.0.0.1:${port}/v1`, 'local', 'HARDESK_PROBE_TEST_KEY');
       const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-      const base = await boot(opts);
-      const r = await (await fetch(`${base}/api/harness/probe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness: 'pi', provider: 'local', apiKey: DUMMY }) })).json();
-      expect(r.status).toBe('connected');
-      expect(r.models).toEqual(['probe-a', 'probe-b']);
+      const { c } = await boot(opts);
+      const r = await c.harnessProbe({ harness: 'pi', provider: 'local', apiKey: DUMMY });
+      expect(r).toMatchObject({ status: 'connected', models: ['probe-a', 'probe-b'] });
     } finally { up.server.close(); }
   });
 
-  it('POST /api/harness/probe：上游 200 回 HTML（非模型清单）→ 不算 connected（unreachable 人话）', async () => {
+  it('harnessProbe：上游 200 回 HTML（非模型清单）→ 不算 connected（unreachable 人话）', async () => {
     const up = fakeUpstream('html');
     const port = await listenUpstream(up.server);
     try {
       const repo = tmpHarnessRepo(`http://127.0.0.1:${port}`, 'local', 'HARDESK_PROBE_TEST_KEY');
       const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-      const base = await boot(opts);
-      const r = await (await fetch(`${base}/api/harness/probe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness: 'pi', provider: 'local', apiKey: DUMMY }) })).json();
+      const { c } = await boot(opts);
+      const r = await c.harnessProbe({ harness: 'pi', provider: 'local', apiKey: DUMMY });
       expect(r.status).toBe('unreachable'); // HTML 欢迎页 200 也绝不报 connected
       expect(r.detail).toBeTruthy();
     } finally { up.server.close(); }
   });
 
-  it('POST /api/harness/probe：换 baseURL 不带 key → auth_error 且零外发（resolveProbeKey 守卫不回归）', async () => {
+  it('harnessProbe：换 baseURL 不带 key → auth_error 且零外发（resolveProbeKey 守卫不回归）', async () => {
     const up = fakeUpstream('models');
     const port = await listenUpstream(up.server);
     try {
       const repo = tmpHarnessRepo(`http://127.0.0.1:${port}`, 'local', 'HARDESK_PROBE_TEST_KEY');
       const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-      const base = await boot(opts);
-      const r = await (await fetch(`${base}/api/harness/probe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness: 'pi', provider: 'local', baseURL: 'http://127.0.0.1:1' }) })).json();
+      const { c } = await boot(opts);
+      const r = await c.harnessProbe({ harness: 'pi', provider: 'local', baseURL: 'http://127.0.0.1:1' });
       expect(r.status).toBe('auth_error'); // 无 stored key、无表单 key → 人话拒绝
       expect(up.hits).toHaveLength(0); // 一发都没发（key 绝不发往未保存的地址）
     } finally { up.server.close(); }

@@ -153,16 +153,18 @@ PM 按 issue 内容判定路由（文档/文案/改稿类选 copy；代码类选
 
 ## 读入口与写入口
 
-`GET /api/workflow[?name=<文件名>]`（缺省 dev）→ 校验读取，返回整份文档，另附两项联表派生、**不随文档保存**的数据：节点上的 `resolvedCard`（挂卡信息）与顶层的 `edgeKinds`——每个节点的出口类型表，形如 `{ "工程评审": { "0": { "kind": "flow", "label": "通过" }, "1": { "kind": "reject", "label": "打回" } } }`，未声明的节点给默认出口（进件=`trigger`，其余=`flow`）。前端只读这张表，不自己解析 outputs。
+> **两条通道，同一份逻辑**（2026-12-19 REST 收口）：下面四条（读文档、列清单、保存、只校验）是 REST 上留下的**文件合同**，给人与 Agent 直接读写文件用；页面与 tRPC 客户端走同名的 tRPC procedure（`workflow` / `workflows` / `putWorkflow` / `validateWorkflow`）。两个面的入参 schema 与处理逻辑是同一份（`backend/workflow-files.ts`），校验结果与人话逐字相同——tRPC 面的状态码落在 `error.data.httpStatus`，`errors` 在 `error.data.errors`，未就绪的原因在 `error.data.reason`。其余数据面（看板、任务动作、设置……）只有 tRPC 一条通道。
+
+`GET /api/workflow[?name=<文件名>]`（缺省 dev）→ 校验读取，返回整份文档，另附两项联表派生、**不随文档保存**的数据：节点上的 `resolvedCard`（挂卡信息）与顶层的 `edgeKinds`——每个节点的出口类型表，形如 `{ "工程评审": { "0": { "kind": "flow", "label": "通过" }, "1": { "kind": "reject", "label": "打回" } } }`，未声明的节点给默认出口（进件=`trigger`，其余=`flow`）。前端只读这张表，不自己解析 outputs。多项目模式下路径带项目命名空间：`/api/p/<项目名>/workflow`。
 
 **不合法的文件也要能打开来修**（2026-12-04 浏览器验收后补）：文件过不了校验、但「画得出来」（JSON 对象、节点成形、连线没有悬空引用）时，`GET` 照样返回 200——文档补上缺省的坐标与参数，另附 `issues`（全部问题的逐条人话＋路径）；`GET /api/workflows` 也把它列出来并标 `broken: true`。画布据此把问题标在节点上，改好再 `PUT`。画不出来的文件照旧 400、不进清单。坏流程不能提单（引擎不认），PM 选线的那份清单也不含它。
 
 `PUT /api/workflow`（body=完整文档）→ 校验 → 原子落盘到请求指定的目标文件（文件名=doc.name，Slice 3a 起多管线按名落盘，缺省 dev）。校验失败=400 `{ error: 全部人话连成一串, errors: [逐条人话+路径] }`，文件不动。
 
-**新建流程的门槛**（2026-12-09；`PUT /api/workflow`、tRPC `putWorkflow` 与 `POST /api/ar` 新建建线会话同源）：目标文件还不存在=新建，先判实例里的 AR 三支柱是否就绪（整个实例一套，每根支柱各用自己的模型，逐根验证通过才启用，见 `/api/ar-config`）。未就绪=409 `{ error, code: 'ar_not_ready', problems }`，指出哪根支柱缺什么，文件不动。这道门槛只管新建：已有流程的查看、编辑、运行不受影响，已有草稿也照常能保存、确认和开放。
+**新建流程的门槛**（2026-12-09；`PUT /api/workflow`、tRPC `putWorkflow` 与 tRPC `arCreate` 新建建线会话同源）：目标文件还不存在=新建，先判实例里的 AR 三支柱是否就绪（整个实例一套，每根支柱各用自己的模型，逐根验证通过才启用，见 tRPC `arConfig`）。未就绪=409 `{ error, code: 'ar_not_ready', reason: 'ar_not_ready', problems }`（`code` 是旧名，`reason` 与 tRPC 的 `error.data.reason` 同名），指出哪根支柱缺什么，文件不动。这道门槛只管新建：已有流程的查看、编辑、运行不受影响，已有草稿也照常能保存、确认和开放。
 
 `POST /api/workflow/validate`（body=完整文档）→ **只校验不落盘**：通过 200 `{ok:true}`，不通过 400 `{ error, errors }`（与 PUT 同一套校验、同款回包）。画布即时校验与 Agent 起草管线「先验后写」共用——一次拿到全部问题，改一轮就能过。
 
 **保存时的项目级检查**（2026-12-04；`PUT /api/workflow` 与 tRPC `putWorkflow` 落盘前的最后一道，即时校验不跑）：Agent 节点的模型必须已绑定唯一供应商、技能必须存在、MCP 必须已登记并启用；脚本节点的命令必须已在 `hardesk.json` 的 `commands` 里登记。不过=400，同款 `errors`。
 
-**任务的进出处**（2026-12-04）：`POST /api/tasks` 可带 `workflow` 点名走哪条流程（缺省=老开发线，由 PM 分流或走 dev）；`POST /api/signoff/:id`（`{action: approve|reject, note?}`，审批权）给停在人工节点上的任务签收；`GET /api/tasks/:id/artifacts` 列产物（不带正文），`GET /api/artifacts/:id` 取正文。指定了流程的任务，流程文件缺失或不合法时停下等人，不回退老开发线。
+**任务的进出处**（2026-12-04；2026-12-19 起只有 tRPC）：`fileTask` 可带 `workflow` 点名走哪条流程（缺省=老开发线，由 PM 分流或走 dev）；`signoff`（`{id, action: approve|reject, note?}`，审批权）给停在人工节点上的任务签收；`artifacts`（`{id}`）列产物（不带正文），`artifact`（`{id}`）取正文。指定了流程的任务，流程文件缺失或不合法时停下等人，不回退老开发线。

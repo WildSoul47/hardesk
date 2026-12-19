@@ -10,7 +10,7 @@ import { createTask, engineTick, resolveSignoff, resumeTask, type EngineAdapter,
 import type { AgentNodeArgs, AgentNodeRun } from '../pipeline.js';
 import { collectWorkflowIssues } from '../workflow.js';
 import { resolveChecks } from '../config.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const tmps: string[] = [];
@@ -402,7 +402,8 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     });
     servers.push(s);
     await new Promise<void>(resolve => s.listen(0, '127.0.0.1', () => resolve()));
-    return { db, base: `http://127.0.0.1:${(s.address() as { port: number }).port}` };
+    // base 只留给仍在 REST 上的文件合同（工作流 4 条）；任务动作走 createCaller
+    return { db, c: callerOf(s), base: `http://127.0.0.1:${(s.address() as { port: number }).port}` };
   }
   const post = (base: string, path: string, body?: unknown) => fetch(`${base}${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -410,69 +411,67 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
 
   it('提单可以点名流程；点名了不存在的流程被拒', async () => {
     const r = repo({ p: doc('p', [INTAKE(), DONE()], { 进件: to('完成') }) });
-    const { db, base } = await api(r);
-    const filed = await post(base, '/api/tasks', { title: '走手搭流程', acceptanceCriteria: '验收', workflow: 'p' });
-    expect(filed.status).toBe(200);
-    expect(await filed.json()).toMatchObject({ workflow: 'p' });
-    const bad = await post(base, '/api/tasks', { title: '走不存在的流程', acceptanceCriteria: '验收', workflow: 'nope' });
+    const { db, c } = await api(r);
+    const filed = await c.fileTask({ title: '走手搭流程', acceptanceCriteria: '验收', workflow: 'p' });
+    expect(filed).toMatchObject({ workflow: 'p' });
+    const bad = await rest(c.fileTask({ title: '走不存在的流程', acceptanceCriteria: '验收', workflow: 'nope' }));
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toContain('流程「nope」不存在');
     expect((await listTasks(db)).map(t => t.workflow)).toEqual(['p']);
   });
 
-  it('产物接口：清单不带正文，正文按 id 取', async () => {
+  it('产物：清单不带正文，正文按 id 取', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
-    const { db, base } = await api(r);
+    const { db, c } = await api(r);
     const t = await createTask(db, '产稿', '验收', undefined, 'p');
     await insertArtifact(db, { taskId: t.id, name: '甲稿', kind: 'doc', producer: '甲', content: '正文在这里' });
-    const list = (await (await fetch(`${base}/api/tasks/${t.id}/artifacts`)).json()) as { artifacts: { id: number; name: string; size: number; content?: unknown }[] };
+    const list = (await c.artifacts({ id: t.id })) as { artifacts: { id: number; name: string; size: number; content?: unknown }[] };
     expect(list.artifacts.map(a => [a.name, a.size])).toEqual([['任务单', taskSheetContent('产稿', '验收').length], ['甲稿', 5]]); // 清单第一份是进件自带的任务单
     expect(list.artifacts[1]).not.toHaveProperty('content');
-    expect(((await (await fetch(`${base}/api/artifacts/${list.artifacts[1].id}`)).json()) as { content: string }).content).toBe('正文在这里');
-    expect((await fetch(`${base}/api/artifacts/999999`)).status).toBe(400);
+    expect(((await c.artifact({ id: list.artifacts[1].id })) as { content: string }).content).toBe('正文在这里');
+    expect((await rest(c.artifact({ id: 999999 }))).status).toBe(400);
   });
 
-  it('进件接口：可附材料，各成一份产物；坏材料 400 并说人话', async () => {
+  it('进件：可附材料，各成一份产物；坏材料 400 并说人话', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
-    const { db, base } = await api(r);
-    const post = (body: unknown) => fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const okRes = await (await post({ title: '做选题', acceptanceCriteria: '两个', workflow: 'p', materials: [{ name: '种子主题', content: 'CDU 选型' }] })).json() as { filed: string };
+    const { db, c } = await api(r);
+    const okRes = await c.fileTask({ title: '做选题', acceptanceCriteria: '两个', workflow: 'p', materials: [{ name: '种子主题', content: 'CDU 选型' }] });
     expect((await listArtifacts(db, okRes.filed)).map(a => [a.name, a.producer])).toEqual([['任务单', '进件'], ['种子主题', '进件']]);
-    const dup = await post({ title: '重名', acceptanceCriteria: '验收', materials: [{ name: '甲', content: '1' }, { name: '甲', content: '2' }] });
+    const dup = await rest(c.fileTask({ title: '重名', acceptanceCriteria: '验收', materials: [{ name: '甲', content: '1' }, { name: '甲', content: '2' }] }));
     expect(dup.status).toBe(400);
-    expect(await dup.text()).toContain('和另一份材料重名');
+    expect(JSON.stringify(await dup.json())).toContain('和另一份材料重名');
     expect((await listTasks(db)).length).toBe(1); // 被拦下的没有落库
   });
 
-  it('补交材料接口：缺材料停下的任务补齐后自动从原节点继续', async () => {
+  it('补交材料：缺材料停下的任务补齐后自动从原节点继续', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲', { materials: ['种子主题'] }), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
-    const { db, base } = await api(r);
+    const { db, c } = await api(r);
     const t = await createTask(db, '做选题', '两个', undefined, 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
-    const post = async (body: unknown) => (await fetch(`${base}/api/tasks/${t.id}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() as Promise<{ error?: string; resumed?: boolean }>;
-    expect((await post({ materials: [] })).error).toContain('没有要补交的材料');
-    expect((await post({ materials: [{ name: '别的', content: 'x' }] })).resumed).toBe(false); // 补的不是缺的那份：只落产物，不继续
+    const add = async (materials: unknown) => rest(c.addMaterials({ id: t.id, materials }));
+    expect(((await (await add([])).json()) as { error?: string }).error).toContain('没有要补交的材料');
+    expect(((await (await add([{ name: '别的', content: 'x' }])).json()) as { resumed?: boolean }).resumed).toBe(false); // 补的不是缺的那份：只落产物，不继续
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
-    expect((await post({ materials: [{ name: '种子主题', content: 'CDU 选型' }] })).resumed).toBe(true);
+    expect(((await (await add([{ name: '种子主题', content: 'CDU 选型' }])).json()) as { resumed?: boolean }).resumed).toBe(true);
     expect(await getTask(db, t.id)).toMatchObject({ status: 'implementing' });
     expect((await listEvents(db, t.id, 'transition_note')).at(-1)?.payload.note).toContain('补交材料：《种子主题》');
   });
 
-  it('签收接口：通过、打回必填意见；不在等人时再签被拒', async () => {
+  it('签收：通过、打回必填意见；不在等人时再签被拒', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), human('验收'), DONE()], { 进件: to('甲'), 甲: to('验收'), 验收: to('完成', '甲') }) });
-    const { db, base } = await api(r);
+    const { db, c } = await api(r);
     const t = await createTask(db, '签收', '验收', undefined, 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     // 看板「等你拍板」要把人工节点的等人算进去（以前只数老线的 awaiting_merge，手搭流程停在人工节点时仍是 0）
-    expect(((await (await fetch(`${base}/api/stats`)).json()) as { awaiting: number }).awaiting).toBe(1);
-    const noNote = await post(base, `/api/signoff/${t.id}`, { action: 'reject', note: '' });
+    expect(((await c.stats()) as { awaiting: number }).awaiting).toBe(1);
+    const noNote = await rest(c.signoff({ id: t.id, action: 'reject', note: '' }));
     expect(noNote.status).toBe(400);
     expect(((await noNote.json()) as { error: string }).error).toContain('打回必须写意见');
-    expect((await post(base, `/api/signoff/${t.id}`, { action: 'maybe' })).status).toBe(400);
-    const approved = await post(base, `/api/signoff/${t.id}`, { action: 'approve' });
-    expect(await approved.json()).toMatchObject({ task: t.id, outcome: 'approved', station: '完成' });
-    expect((await post(base, `/api/signoff/${t.id}`, { action: 'approve' })).status).toBe(400);
+    expect((await rest(c.signoff({ id: t.id, action: 'maybe' as never }))).status).toBe(400);
+    const approved = await c.signoff({ id: t.id, action: 'approve' });
+    expect(approved).toMatchObject({ task: t.id, outcome: 'approved', station: '完成' });
+    expect((await rest(c.signoff({ id: t.id, action: 'approve' }))).status).toBe(400);
   });
 
   it('保存流程时做项目级检查：模型没绑供应商、命令没登记都拦；修好能存', async () => {
@@ -480,42 +479,49 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
       commands: [{ name: '构建', command: 'make' }],
       harnesses: { pi: { providers: { 测试: { baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'X_KEY', models: ['m1'] } } } },
     });
-    const { base } = await api(r);
+    const { c, base } = await api(r);
     const good = doc('好流程', [INTAKE(), agent('甲'), script('构建'), DONE()], { 进件: to('甲'), 甲: to('构建'), 构建: to('完成', '甲') });
     expect((await post(base, '/api/workflow/validate', good)).status).toBe(200);
     const bad = { ...doc('坏流程', [INTAKE(), agent('甲', { modelRef: '没绑定的模型' }), N('构建', 'hardesk.gate.script', { command: '没登记', outputs: ['flow:通过', 'reject:失败'] }), DONE()], good.connections) };
     expect((await post(base, '/api/workflow/validate', bad)).status).toBe(200); // 纯合同校验不看项目
-    const put = (body: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const saved = await put(good);
-    expect(await saved.json()).toMatchObject({ saved: true, name: '好流程' });
-    const rejected = await put(bad);
+    // 同一份文档存两次：REST 与 tRPC 同走服务层，回包逐字对齐
+    const rejected = await rest(c.putWorkflow({ doc: bad as never }));
     expect(rejected.status).toBe(400);
     const errs = ((await rejected.json()) as { errors: string[] }).errors.join('；');
     expect(errs).toContain('没有绑定供应商');
     expect(errs).toContain('没有在项目里登记');
+    const put = (body: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const saved = await put(good);
+    expect(await saved.json()).toMatchObject({ saved: true, name: '好流程' });
+    const restRejected = await put(bad);
+    expect(restRejected.status).toBe(400);
+    expect(((await restRejected.json()) as { errors: string[] }).errors).toEqual((await rejected.json()).errors);
     expect(existsSync(path.join(r, 'workflows', '好流程.json'))).toBe(true);
     expect(existsSync(path.join(r, 'workflows', '坏流程.json'))).toBe(false);
   });
 
-  it('坏流程不从画布消失：清单里标 broken 照样列出，读取接口带着全部问题返回（能打开来修）；但提单不认它', async () => {
+  it('坏流程不从画布消失：清单里标 broken 照样列出，读取带着全部问题返回（能打开来修）；但提单不认它', async () => {
     const r = repo({
       good: doc('好', [INTAKE(), DONE()], { 进件: to('完成') }),
       bad: doc('坏', [INTAKE(), N('检查', 'hardesk.gate.script', { command: '构建', outputs: ['flow:通过', 'reject:失败'] }), DONE()], { 进件: to('检查'), 检查: to('完成') }),
     }, { commands: [{ name: '构建', command: 'make' }] });
-    const { base } = await api(r);
-    const list = await (await fetch(`${base}/api/workflows`)).json() as { workflows: { file: string; broken?: boolean }[] };
+    const { c, base } = await api(r);
+    const list = await c.workflows() as { workflows: { file: string; broken?: boolean }[] };
     expect(list.workflows.map(w => [w.file, !!w.broken])).toEqual([['bad', true], ['good', false]]);
-    const got = await fetch(`${base}/api/workflow?name=bad`);
-    expect(got.status).toBe(200);
-    const body = await got.json() as { name: string; issues: string[]; edgeKinds: Record<string, unknown> };
+    const body = await c.workflow({ name: 'bad' }) as { name: string; issues: string[]; edgeKinds: Record<string, unknown> };
     expect(body.name).toBe('坏');
     expect(body.issues).toEqual(['nodes[1]（检查）的「失败」出口没有连线——脚本节点的通过、失败两个出口都要连出去（失败连到要返工的节点）']);
     expect(body.edgeKinds['检查']).toEqual({ '0': { kind: 'flow', label: '通过' }, '1': { kind: 'reject', label: '失败' } });
-    expect((await post(base, '/api/tasks', { title: '提给坏流程', acceptanceCriteria: '验收', workflow: 'bad' })).status).toBe(400);
-    // 画都画不出来的（节点不成形）照旧报错、也不进清单
+    expect((await rest(c.fileTask({ title: '提给坏流程', acceptanceCriteria: '验收', workflow: 'bad' }))).status).toBe(400);
+    // 画都画不出来的（节点不成形）照旧报错、也不进清单（REST 与 tRPC 两个面同一句人话）
     writeFileSync(path.join(r, 'workflows', '散架.json'), JSON.stringify({ name: '散架', nodes: '不是数组', connections: {} }));
-    expect((await fetch(`${base}/api/workflow?name=散架`)).status).toBe(400);
-    const again = await (await fetch(`${base}/api/workflows`)).json() as { workflows: { file: string }[] };
+    const restErr = await fetch(`${base}/api/workflow?name=散架`);
+    expect(restErr.status).toBe(400);
+    const restMsg = ((await restErr.json()) as { error: string }).error;
+    const trpcErr = await rest(c.workflow({ name: '散架' }));
+    expect(trpcErr.status).toBe(400);
+    expect(((await trpcErr.json()) as { error: string }).error).toBe(restMsg);
+    const again = await c.workflows() as { workflows: { file: string }[] };
     expect(again.workflows.some(w => w.file === '散架')).toBe(false);
   });
 });

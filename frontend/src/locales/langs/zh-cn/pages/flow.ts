@@ -190,7 +190,7 @@ const flow = {
   agentTaskOverrideHint: '已在途的单可能沿用旧卡——任务落档时各自记下了卡。',
   agentSaveBtn: '保存 Agent 卡片',
   agentSharedSaveTitle: '保存共享 Agent 卡片？',
-  agentSharedSaveCopy: '此改动会应用到所有用「{slug}」卡的工位（走 /api/config 全链校验，卡级字段免重启生效）。',
+  agentSharedSaveCopy: '此改动会应用到所有用「{slug}」卡的工位（走配置保存的全链校验，卡级字段免重启生效）。',
   agentDirtyTitle: '放弃未保存的卡片改动？',
   agentDirtyCopy: '只放弃抽屉里未保存的 Agent 卡片改动；画布上的工作流草稿保留。',
   agentDirtyConfirm: '放弃改动',

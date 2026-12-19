@@ -1,7 +1,7 @@
 // 设置页数据契约（平移自 Vue 版 settings/index.vue + ProviderCard.vue 的接口定义）。
 import type { ModelThinking } from '@/lib/thinking'
 
-/** GET /api/harness/list → harness.providers[] */
+/** tRPC harnessList → harness.providers[] */
 export interface HarnessProvider {
   name: string
   baseURL: string
@@ -14,7 +14,7 @@ export interface HarnessProvider {
   thinking?: ModelThinking
 }
 
-/** GET /api/harness/list → harnesses[] */
+/** tRPC harnessList → harnesses[] */
 export interface HarnessInfo {
   name: string
   displayName: string
@@ -27,7 +27,7 @@ export interface HarnessListResponse {
   harnesses: HarnessInfo[]
 }
 
-/** POST /api/harness/probe 响应（也用于探测结果缓存） */
+/** tRPC harnessProbe 响应（也用于探测结果缓存） */
 export interface ProbeResult {
   status: string
   detail?: string
@@ -62,7 +62,7 @@ export interface ProviderDraft {
   thinking: ModelThinking
 }
 
-/** GET /api/skills */
+/** tRPC skills */
 export interface SkillInfo {
   identifier: string
   name: string
@@ -80,7 +80,7 @@ export interface SkillsResponse {
   pool: string[]
 }
 
-/** GET /api/stats（平台参数 + 使用统计用到的字段子集） */
+/** tRPC stats（平台参数 + 使用统计用到的字段子集） */
 export interface StatsInfo {
   projectName?: string
   agentCards?: number
@@ -96,7 +96,7 @@ export interface StatsInfo {
   tokens24h?: { input: number; output: number }
 }
 
-/** GET /api/ops/insights → rows[]（使用统计表取前 10） */
+/** tRPC opsInsights → rows[]（使用统计表取前 10） */
 export interface InsightRow {
   stage: string
   model: string
@@ -126,7 +126,7 @@ export interface ConfigResponse {
   warnings: string[]
 }
 
-/** 军团卡（GET /api/agents；Harness 分区「使用者」统计用） */
+/** 军团卡（tRPC agents；Harness 分区「使用者」统计用） */
 export interface AgentHarnessRef {
   slug: string
   harness?: string

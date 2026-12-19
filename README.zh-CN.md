@@ -92,7 +92,7 @@ pnpm hardesk start --web --repo <你的 git 仓路径> --interval 10000
 
 ```
 ┌─ frontend/  React 19 · TanStack Router/Query · tRPC 类型端到端 · shadcn (Base UI) · Tailwind v4
-├─ backend/   Hono REST + tRPC + Zod
+├─ backend/   Hono · tRPC 数据面 + REST 仅 7 条（认证、文件合同）· Zod
 │   ├─ engine DAG 执行器 · 状态机 · 闸 · worktree · 合并/回退
 │   ├─ intake 本地看板 + CLI 任务（不依赖特定 tracker）
 │   ├─ auth   Better Auth 本地账号、邀请、项目级签字

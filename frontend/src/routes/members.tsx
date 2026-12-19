@@ -1,5 +1,5 @@
 // 项目成员页（原生认证批）：实例管理员专用——当前项目的成员花名册与项目角色管理。
-// - 角色：成员/可审批；「移除」= role null（只退本项目，不动账号）——契约 PUT /api/identity/members；
+// - 角色：成员/可审批；「移除」= role null（只退本项目，不动账号）——契约 tRPC identitySetRole；
 // - 邀请：一次性链接（弹窗生成即复制；服务端 24h 过期、一次使用）；
 // - 契约无待接受邀请列表端点：本会话生成的链接留在页内可重复复制（token 仅生成时可见）。
 import { useRef, useState } from 'react'

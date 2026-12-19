@@ -18,7 +18,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AuthProvider, useAuth, useSignOut } from '@/lib/auth'
-import { setApiProject } from '@/lib/api'
 import { setTrpcProject } from '@/lib/trpc'
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -55,7 +54,7 @@ function AuthGate() {
     )
   }
   if (auth.isUnauthorized) {
-    // 兜底：正常 401 已被 j() 硬跳拦截，这里防「闸内才发现」的漏网（如 me 缓存被逐出后重取）
+    // 兜底：正常 401 已被 toApiError 硬跳拦截，这里防「闸内才发现」的漏网（如 me 缓存被逐出后重取）
     return <Navigate to="/login" search={{ redirect: location.pathname }} />
   }
   if (auth.isError || !auth.me) {
@@ -95,7 +94,6 @@ function AppShell() {
   const current = auth.current
   const projectKey = JSON.stringify([multi, current])
   useLayoutEffect(() => {
-    setApiProject(current, multi)
     setTrpcProject(current, multi)
     setReadyProject(projectKey)
   }, [current, multi, projectKey])

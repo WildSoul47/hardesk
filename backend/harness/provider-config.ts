@@ -1,11 +1,11 @@
-// Pi OpenAI 兼容 provider 一步落库（POST /api/harness/providers 的逻辑核；serve.ts 只做 HTTP 壳）。
+// Pi OpenAI 兼容 provider 一步落库（tRPC harnessProvidersSave 的逻辑核）。
 // 铁律：
 //  ① 真钥永不进 hardesk.json——配置里只有键引用 apiKeyEnv；真钥进用户级 vault（credentials.json）。
 //  ② 键引用按「项目 + provider」生成：distinct（不同项目/不同 provider 绝不同名——不覆盖任何已有
 //     vault/env 键，含全项目共用的 HARDESK_GLM_KEY）且 stable（同项目同 provider 重存=原地更新同一把 key，不撒 key）。
 //  ③ 先校验后落盘：入参/模型歧义/键引用占用全过才写配置；配置走 writeHardeskConfig 共享产道
 //     （全链校验+失败回滚）；key 写 vault / 留痕失败→恢复配置和本次凭据引用，不重写其他 Key。
-//  ④ 回包/留痕只出掩码（maskKey，与 GET /api/harness/list 同口径）。
+//  ④ 回包/留痕只出掩码（maskKey，与 tRPC harnessList 同口径）。
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -22,7 +22,7 @@ export class ProviderInputError extends Error {
 
 export type ProviderKeySource = 'file' | 'env' | 'none';
 
-/** 回包/留痕用的 provider 行（与 GET /api/harness/list 的 providers[] 同形——前端可直接拼接） */
+/** 回包/留痕用的 provider 行（与 tRPC harnessList 的 providers[] 同形——前端可直接拼接） */
 export interface SavedProvider {
   name: string;
   baseURL: string;
@@ -73,7 +73,7 @@ export function providerKeyRef(project: string, provider: string): string {
   return `HARDESK_PI_KEY_${slug}_${h}`;
 }
 
-/** provider id 校验（POST /api/harness/providers 与实例级供应商共用） */
+/** provider id 校验（tRPC harnessProvidersSave 与实例级供应商共用） */
 export function validateProviderName(raw: unknown): { ok: true; name: string } | { ok: false; error: string } {
   const name = typeof raw === 'string' ? raw.trim() : '';
   if (!name) return { ok: false, error: 'body 缺 name（provider id）' };
@@ -98,7 +98,7 @@ export function validateProviderBaseURL(raw: unknown): { ok: true; baseURL: stri
   return { ok: true, baseURL };
 }
 
-/** provider id + baseURL 校验（POST /api/harness/providers 与未保存 provider 的探针共用——测什么=存什么） */
+/** provider id + baseURL 校验（tRPC harnessProvidersSave 与未保存 provider 的探针共用——测什么=存什么） */
 export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }): { ok: true; name: string; baseURL: string } | { ok: false; error: string } {
   const id = validateProviderName(raw.name);
   if (!id.ok) return id;

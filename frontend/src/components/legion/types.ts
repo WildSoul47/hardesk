@@ -16,7 +16,7 @@ export interface AgentProps {
   maxRetries?: number
 }
 
-/** GET /api/agents → AgentCard[]（snake_case 是引擎吐的形态） */
+/** tRPC agents → AgentCard[]（snake_case 是引擎吐的形态） */
 export interface AgentCard {
   slug: string
   name: string
@@ -57,7 +57,7 @@ export interface ConfigResponse {
   warnings: string[]
 }
 
-/** GET /api/skills（军团只取清单做选项） */
+/** tRPC skills（军团只取清单做选项） */
 /** PUT /api/config 响应（军团卡编辑产道）：saved+warnings 原样；
  *  restartRequired=false=卡级字段已免重启生效（resolveSlot 每拍现读 DB）；
  *  true=触及启动快照段（workflow/PM 指向/顶层 harness 等），需重启引擎才全生效。 */
@@ -73,7 +73,7 @@ export interface SkillsResponse {
   pool: string[]
 }
 
-/** HR 元层：GET /api/hr/proposals → entries[] */
+/** HR 元层：tRPC hrProposals → entries[] */
 export interface HrProposalItem {
   action: string
   card: Record<string, unknown>
@@ -89,7 +89,7 @@ export interface HrProposalsResponse {
   entries: HrProposal[]
 }
 
-/** POST /api/hr/analyze */
+/** tRPC hrAnalyze */
 export interface HrAnalyzeResponse {
   eventId: number | null
   analysis: string

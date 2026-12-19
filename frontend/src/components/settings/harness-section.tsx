@@ -1,4 +1,4 @@
-// Harness 工具分区：安装状态 + 使用者（GET /api/agents 聚合 harness → slugs）。
+// Harness 工具分区：安装状态 + 使用者（tRPC agents 聚合 harness → slugs）。
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Rows, SectionHeader, SettingRow } from './setting-row'

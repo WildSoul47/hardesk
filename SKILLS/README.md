@@ -34,7 +34,7 @@ description: 一句话说清什么时候用这个技能（模型靠它决定要�
 - 裸字符串 = `pinned`（懒升级，向后兼容）
 - `mode` 三态：
   - **pinned**：正文**全文注入**该卡 systemPrompt（每问必带，费上下文但最可靠）
-  - **auto**：进军团技能池（编制面/`/api/skills` 可见；activateSkill 惰性加载随 Slice 3 工具层）
+  - **auto**：进军团技能池（编制面/tRPC `skills` 可见；activateSkill 惰性加载随 Slice 3 工具层）
   - **disabled**：不注入、界面标禁用（保留绑定不断根）
 - 校验：identifier 必须存在于 SKILLS/，mode 枚举合法——配置入口（PUT /api/config / resolveCfg）人话报错
 
@@ -53,7 +53,7 @@ description: 一句话说清什么时候用这个技能（模型靠它决定要�
 |---|---|
 | 观察窗对话（选卡直接问） | pinned 正文 + 模式提示注入 systemPrompt |
 | 工位施工（规划/实现/评审） | 同上（realAdapter profileOf 富化） |
-| `/api/skills` | 技能列表 + 绑定统计 + 军团技能池 |
+| tRPC `skills` | 技能列表 + 绑定统计 + 军团技能池 |
 
 ## 纪律
 

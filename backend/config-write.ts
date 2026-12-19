@@ -13,6 +13,11 @@ import { resolveCfg } from './config.js';
 import { invalidateSkillsCache } from './skills.js';
 import { insertEvent, listAgents, type DB } from './db.js';
 import { enabledMcpIds, isMcpId } from './mcp.js';
+import { createHarness, type HarnessAdapter } from './harness/adapter.js';
+import type { TickPolicy } from './engine.js';
+import type { LegionMeta } from './relations.js';
+import type { RepoConfig } from './worktree.js';
+import { ContractError } from './contract-error.js';
 
 /** 启动快照段：进 cli start 的 policy/roles 快照——改动需重启引擎才全生效 */
 const SNAPSHOT_KEYS = ['harness', 'pm', 'workflow', 'proposer', 'gatekeeper'] as const;
@@ -131,4 +136,50 @@ export async function writeHardeskConfig(opts: {
     if (backup !== null) writeFileSync(cfgPath, backup, 'utf8');
     throw err;
   }
+}
+
+/** 读取 hardesk.json 原样（批 5：REST GET /config 与 tRPC config 共用）：读不了/解析不了=人话 400。
+ *  返回不设类型——配置此刻还没有 schema，批 8 Zod 化之后才有真类型（此前 JSON.parse 的 any 同款）。 */
+export function readHardeskConfig(repoRoot: string): any {
+  try {
+    return JSON.parse(readFileSync(path.join(repoRoot, 'hardesk.json'), 'utf8')) as Record<string, unknown>;
+  } catch (err) {
+    throw new ContractError(400, `hardesk.json 读取/解析失败：${String((err as Error).message)}`);
+  }
+}
+
+/** 配置保存的外层（批 5：REST PUT /config 与 tRPC putConfig 共用）：writeHardeskConfig 的人话前缀 + ContractError
+ *  折算 + 写后就地刷新项目上下文（target=承载这份配置的项目）。via 照旧区分写路径（api-config / trpc-config），
+ *  留痕里看得出是哪个面写的。 */
+export async function saveHardeskConfig(opts: {
+  target: ConfigTarget;
+  db: DB;
+  next: unknown;
+  actor: string;
+  via: string;
+}): Promise<{ saved: true; warnings: string[]; restartRequired: boolean }> {
+  try {
+    const r = await writeHardeskConfig({ repoRoot: opts.target.cfg.repoRoot, db: opts.db, next: opts.next, actor: opts.actor, via: opts.via });
+    refreshConfigTarget(opts.target, r.resolved);
+    return { saved: true, warnings: r.warnings, restartRequired: r.restartRequired };
+  } catch (err) {
+    throw new ContractError(400, `配置校验未过，已回滚未落盘：${String((err as Error).message)}`);
+  }
+}
+
+/** 写后要就地刷新的项目上下文（serve 的 ProjectCtx 满足此形状；只声明用得到的四个字段） */
+export interface ConfigTarget {
+  cfg: RepoConfig;
+  policy?: TickPolicy;
+  legion?: LegionMeta;
+  roles: HarnessAdapter;
+}
+
+/** 保存后就地刷新项目上下文——cfg/policy/legion/roles 即时生效（REST PUT /config、tRPC putConfig、
+ *  harnessProvidersSave、hrResolve 四条写路径共用；此前各抄一份） */
+export function refreshConfigTarget(target: ConfigTarget, resolved: Awaited<ReturnType<typeof resolveCfg>>): void {
+  target.cfg = resolved.cfg;
+  target.policy = resolved.policy;
+  target.legion = resolved.legion;
+  target.roles = createHarness(resolved.harness, { repoRoot: resolved.cfg.repoRoot });
 }

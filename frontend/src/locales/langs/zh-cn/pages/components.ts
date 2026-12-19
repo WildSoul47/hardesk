@@ -62,7 +62,7 @@ const components = {
     awaiting_human: '等人',
     completed: '已完成'
   },
-  // 任务事件摘要（/api/events/:id）：最近问题 / 备注 / 合并提交；hold=等人单停留原因（手搓流水线）
+  // 任务事件摘要（tRPC events）：最近问题 / 备注 / 合并提交；hold=等人单停留原因（手搓流水线）
   taskEvents: {
     title: '事件',
     issue: '最近问题',
@@ -107,7 +107,7 @@ const components = {
       toState: '转入{status}'
     }
   },
-  // 任务产物（/api/tasks/:id/artifacts，手搓流水线）：无产物整段不渲染，展开才拉内容
+  // 任务产物（tRPC artifacts，手搓流水线）：无产物整段不渲染，展开才拉内容
   taskArtifacts: {
     title: '产物',
     version: '第 {n} 版',

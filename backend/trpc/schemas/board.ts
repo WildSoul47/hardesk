@@ -9,5 +9,7 @@ export const briefsInput = z.object({
   ...P,
   status: z.enum(['open', 'resolved', 'all'], { message: 'status 只认 open/resolved/all' }).optional(),
 }).default({});
-export const workflowInput = z.object({ ...P, name: z.string().optional() }).default({});
+/** 流程读取的内层形状（name=流程文件名，缺省 dev）。REST GET /workflow 的 query 校验取其 name 字段共用（批 5）。 */
+export const workflowShape = z.object({ ...P, name: z.string().optional() });
+export const workflowInput = workflowShape.default({});
 export const artifactIdInput = z.object({ ...P, id: z.number().int().positive() });

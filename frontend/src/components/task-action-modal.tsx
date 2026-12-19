@@ -1,9 +1,9 @@
 // 任务操作台（M12b React 版）：详情 + 按状态出操作的单弹窗——看板行内按钮与合线图点 commit 共用。
 // 打回重做的定向意见是反馈线生效的关键：意见必填；签字/回滚/废弃走二次确认（文案与 Vue 版逐字对齐）。
-// 2026-12 增补（看板与弹窗共用，都在本文件）：引擎运行/空闲（/stats）、状态人话、任务事件摘要
-// （/api/events/:id 按需取——不轮询，看板只给带故障标记的行拉）。
-// 2026-12 再增补（手搓流水线）：等人单（awaiting_human + hold 事件）出「在等什么」，签字（/api/signoff）
-// 与继续（/api/resume）；产物列表（/api/tasks/:id/artifacts）无产物整段不渲染，展开才懒拉内容。
+// 2026-12 增补（看板与弹窗共用，都在本文件）：引擎运行/空闲（stats）、状态人话、任务事件摘要
+// （tRPC events 按需取——不轮询，看板只给带故障标记的行拉）。
+// 2026-12 再增补（手搓流水线）：等人单（awaiting_human + hold 事件）出「在等什么」，签字（signoff）
+// 与继续（resume）；产物列表（artifacts）无产物整段不渲染，展开才懒拉内容。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -47,7 +47,7 @@ export function useVt() {
 }
 
 // —— 引擎运行/空闲（看板顶条 + 任务台共用）——
-/** GET /api/stats 里判定引擎在不在跑的字段。loopRunning 由服务端综合 stop/心跳过期给出；
+/** tRPC stats 里判定引擎在不在跑的字段。loopRunning 由服务端综合 stop/心跳过期给出；
  *  旧 serve 没有该字段 → 缺省时按 heartbeat（ISO）计龄兜底，两种形状都认。 */
 export type EngineStats = Pick<Outputs['stats'], 'heartbeat' | 'loopRunning'>
 /** 与后端 watchdog 的 6 分钟宽限同口径（backend/loop.ts DEFAULT_GRACE_MS）：心跳距今超此 = 循环已停/冻结 */
@@ -125,7 +125,7 @@ export function useTaskStatusLabel(): (status: string) => string {
   }
 }
 
-// —— 任务事件摘要（GET /api/events/:id）——
+// —— 任务事件摘要（tRPC events）——
 /** 事件行（后端 EventRow 形状，payload 已解析）。kind 放宽为 string：库里另有 human_decision 等字面量写入的种类 */
 type EventApiRow = Outputs['events'][number]
 export type TaskEvent = Omit<EventApiRow, 'kind'> & { kind: string }
@@ -204,7 +204,7 @@ function summarizeTaskEvents(events: TaskEvent[] | undefined): TaskEventSummary 
   return out
 }
 
-/** GET /api/events/:id——按需取、绝不轮询：同 key 复用缓存；看板行把 updatedAt 并进 key（行有变化才换 key 重拉），
+/** tRPC events——按需取、绝不轮询：同 key 复用缓存；看板行把 updatedAt 并进 key（行有变化才换 key 重拉），
  *  staleTime 传 Infinity 即纯变化驱动；任务台开一次取一次（30s 内复用，动作成功后主动失效）。 */
 export function useTaskEvents(task: { id: string; updatedAt?: string } | null, staleTime = 30_000) {
   const id = task?.id
@@ -246,10 +246,10 @@ export function useIssueLabel(): (issue: TaskIssue) => string {
   }
 }
 
-// —— 任务产物（手搓流水线：/api/tasks/:id/artifacts，无内容纯元数据）——
+// —— 任务产物（手搓流水线：tRPC artifacts，无内容纯元数据）——
 export type ArtifactMeta = Outputs['artifacts']['artifacts'][number]
 
-/** GET /api/tasks/:id/artifacts——取数策略同 useTaskEvents（开弹窗取一次、动作成功后主动失效）；
+/** GET tRPC artifacts——取数策略同 useTaskEvents（开弹窗取一次、动作成功后主动失效）；
  *  无产物时调用方整段不渲染。行有变化（updatedAt）→ 失效重拉。 */
 export function useTaskArtifacts(task: { id: string; updatedAt?: string } | null, staleTime = 30_000) {
   const id = task?.id

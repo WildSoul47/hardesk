@@ -1,10 +1,10 @@
 // 工作流画布 v3（React 版）：n8n 同构数据驱动——文件（workflows/*.json）是唯一真相。
 // 编辑能力回归（2026-11-16 平台自编辑第一案）：拖位/便签之外补「连线+放工位」——
-// 与 AI 编排官共用同一产道（脏标→保存=整文档 PUT /api/workflow，校验器把关；前端只先挡
-// 硬锴：禁自环、边禁指进件，其余语义交给 PUT 400 人话）。坐标长节点上（n8n 语义）。
+// 与 AI 编排官共用同一产道（脏标→保存=整文档写入：tRPC putWorkflow，与 REST PUT /api/workflow 同一服务层，
+// 校验器把关；前端只先挡硬锴：禁自环、边禁指进件，其余语义交给保存时的 400 人话）。坐标长节点上（n8n 语义）。
 // 画布显示双段回退边和工位状态徽章。组织关系=叠加图层（默认关）。
-// 批 A（2026-11-23）：全通道删除（键盘/边上 ✕，带撤销；进件不可删）+ 即时校验（文档脏时防抖
-// POST /api/workflow/validate，出错节点红框/边变红 + 人话条定位；校验器只在后端，前端不抄一份）。
+// 批 A（2026-11-23）：全通道删除（键盘/边上 ✕，带撤销；进件不可删）+ 即时校验（文档脏时防抖调
+// tRPC validateWorkflow，出错节点红框/边变红 + 人话条定位；校验器只在后端，前端不抄一份）。
 // 未保存改动纪律（2026-11-23 修）：服务器文档只在「不脏」时采纳；保存前核对服务器现况、保存后同步缓存；
 // 与服务器分叉交人裁决（覆盖 / 载入服务器版本）；离开（切工作流页签 / 站内跳转 / 关页刷新）先问。
 // 批 B（2026-11-24）：类型化连线——边的类型 ≡ 源工位出口的类型（后端派生 edgeKinds，前端只读）。照 n8n：
@@ -13,7 +13,7 @@
 // 批 D（2026-11-25）：改——右侧非模态抽屉（覆盖不挤画布；非打开态收命中区）。工位级：改名（连带 connections
 // 引用重写）｜挂卡（引擎只读侦察/设计/整合的挂卡，其余只读展示并明示不生效）｜出口声明（改边类型的唯一入口：
 // 出口表改为前端从 parameters.outputs 本地投影，改动即时上画布，语义终审仍在后端校验）｜工位技能（引擎当前
-// 只读规划/施工/评审）｜删工位。Agent 定义＝嵌军团页同一份编辑表单，走同一条 saveAgentCard 产道（PUT /api/config）。
+// 只读规划/施工/评审）｜删工位。Agent 定义＝嵌军团页同一份编辑表单，走同一条 saveAgentCard 产道（tRPC putConfig）。
 // 便签双击就地编辑（contenteditable）；window.prompt 全退役（添加工位改对话框起名）。工位图标 emoji → SVG。
 // 手搭管线（2026-12-04）：调色板加 Agent／脚本／人工三类节点——节点就是 Agent（模型、提示词、技能、MCP、本步任务、
 // 收发的产物、出口都写在节点上，没有「卡」这一层，随工作流保存）；放上去直接开抽屉（照 n8n）。工具栏加
@@ -1545,7 +1545,7 @@ function StationDrawer(p: StationDrawerProps) {
     p.onSkillsChange(node.name, [...next])
   }
 
-  // —— Agent 定义：嵌军团页同一份编辑表单，同一条 saveAgentCard 产道（GET+PUT /api/config）。
+  // —— Agent 定义：嵌军团页同一份编辑表单，同一条 saveAgentCard 产道（tRPC config + putConfig）。
   //    非挂卡角色（PM/规划/施工/评审）的挂卡选择只读，但生效卡（全局配置槽解析出的那张）仍可在此编辑 ——
   // 共享卡编辑面（有生效卡槽的工位）＋手搭管线节点（Agent 选模型、脚本选命令）都要读项目配置
   const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && (slotStation || agentNodeOpen || node?.type === SCRIPT_NODE) }))
@@ -1881,7 +1881,7 @@ function StationDrawer(p: StationDrawerProps) {
                 </section>
               )}
 
-              {/* Agent 定义：共享表单（军团弹窗同款），同一条 /api/config 保存产道。
+              {/* Agent 定义：共享表单（军团弹窗同款），同一条配置保存产道（tRPC putConfig）。
                   非挂卡角色按「生效卡槽」开放编辑（不把节点上的旧示例声明当作生效配置） */}
               {slotStation && (
                 <section className="station-drawer-group station-drawer-agent">
@@ -2419,7 +2419,7 @@ function FlowPage() {
     }
   }
 
-  // —— 即时校验（批 A）：文档脏 → 防抖 300ms POST /api/workflow/validate。校验器只在后端——
+  // —— 即时校验（批 A）：文档脏 → 防抖 300ms 调 tRPC validateWorkflow。校验器只在后端——
   //    前端只认结论与人话，不抄一份规则（单一真相）。断网/5xx 不冒充校验结论，留给保存时的终审去报。
   //    结论存成「针对哪份文档」，空闲/校验中靠派生——不在 effect 里同步 setState（免级联渲染）。
   const [workflowVerdict, setWorkflowVerdict] = useState<{ forDoc: WorkflowDoc; status: 'ok' | 'bad' | 'unknown'; issues: Issue[] } | null>(null)

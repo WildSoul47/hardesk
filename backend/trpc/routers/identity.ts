@@ -1,4 +1,5 @@
-// tRPC 身份面（批 2 新，镜像 identity-http.ts 的 5 条 REST）：me / members / setRole / invite / accept。
+// tRPC 身份面（批 2 新；原镜像 identity-http.ts 的 5 条 REST——REST 轨已于批 5（2026-12-19）删除，这里是唯一实现）：
+// me / members / setRole / invite / accept。
 // 实例级 procedure（不解析项目上下文）；accept 是唯一无需登录的 procedure（邀请落地页未登录可用）。
 import { t, bad, failStatus, type TrpcCore } from '../base.js';
 import { IdentityError } from '../../auth.js';
@@ -8,7 +9,7 @@ import { identityMembersInput, identitySetRoleInput, identityInviteInput, identi
 export function identityProcedures(core: TrpcCore) {
   const { deps, requireAccess } = core;
 
-  /** 别名 → 规范 schema（镜像 identity-http.ts 的 schema()：找不到=人话 400） */
+  /** 别名 → 规范 schema（找不到=人话 400） */
   function schemaOf(alias: string): string {
     const project = deps.projects.get(alias);
     if (!project) bad('找不到该项目');

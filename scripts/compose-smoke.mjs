@@ -109,7 +109,11 @@ async function expectOK(response) {
   if (!response.ok) throw new Error(`${new URL(response.url).pathname} → HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
   return response;
 }
-const json = async (path, options) => (await expectOK(await request(path, options))).json();
+// 数据面只有 tRPC 一条通道（REST 只留登录与文件合同）：查询走 GET ?input=，变更走 POST（体即入参，带同站 Origin）；
+// 成功体形如 { result: { data } }，失败是非 2xx——由 expectOK 连人话一起抛出。
+const unwrap = response => response.json().then(body => body.result.data);
+const trpcQuery = async (procedure, input = {}) => unwrap(await expectOK(await request(`/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify(input))}`)));
+const trpcMutate = async (procedure, input) => unwrap(await expectOK(await request(`/trpc/${procedure}`, { data: input })));
 
 async function waitFor(label, timeout, check) {
   const deadline = Date.now() + timeout;
@@ -125,8 +129,9 @@ async function ready() {
   const mapping = await compose(['port', 'engine', '4319']);
   assert.match(mapping, /^127\.0\.0\.1:[1-9]\d*$/, 'engine must publish only to a loopback port');
   base = `http://${mapping}`;
-  await waitFor('the unauthenticated identity endpoint to return HTTP 401', 60_000, async () => {
-    const response = await request('/api/identity/me', { anonymous: true }).catch(() => null);
+  // 匿名的身份查询回 401 = 路由、会话闸、数据库都已就绪（探的是数据面本身，不是静态页）
+  await waitFor('the anonymous tRPC identity query to return HTTP 401', 60_000, async () => {
+    const response = await request('/trpc/identityMe', { anonymous: true }).catch(() => null);
     await response?.body?.cancel();
     return response?.status === 401;
   });
@@ -168,21 +173,21 @@ try {
   cookie = login.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; ');
   assert.ok(cookie, 'sign-in must set a session cookie');
   await login.body?.cancel();
-  const identity = await json('/api/identity/me');
-  assert.equal(identity.user.email, admin.email);
-  assert.equal(identity.user.isAdmin, true);
-  assert.deepEqual(identity.projects.default, { read: true, approve: true });
+  const me = await trpcQuery('identityMe');
+  assert.equal(me.user.email, admin.email);
+  assert.equal(me.user.isAdmin, true);
+  assert.deepEqual(me.projects.default, { read: true, approve: true });
 
   phase('Configuring the model through Settings and waiting for the background worker to deliver through Pi');
-  const provider = await json('/api/harness/providers', {
+  const provider = await trpcMutate('harnessProvidersSave', {
     // Update the example model's existing provider rather than claiming the same model twice.
-    data: { name: 'zhipu', baseURL: 'http://smoke-model:4320', models: [model], apiKey: key },
+    body: { name: 'zhipu', baseURL: 'http://smoke-model:4320', models: [model], apiKey: key },
   });
   assert.equal(provider.saved, true);
   assert.equal(provider.provider.keySource, 'file');
-  const task = async id => (await json('/api/board')).find(row => row.id === id);
+  const task = async id => (await trpcQuery('board')).find(row => row.id === id);
   async function deliver(taskTitle) {
-    const { filed } = await json('/api/tasks', { data: { title: taskTitle, acceptanceCriteria: instruction, workflow: workflowName } });
+    const { filed } = await trpcMutate('fileTask', { title: taskTitle, acceptanceCriteria: instruction, workflow: workflowName });
     assert.ok(filed, 'task filing must return its ID');
     await waitFor('task completion by the engine', 90_000, async () => {
       const row = await task(filed);
@@ -192,10 +197,10 @@ try {
     return filed;
   }
   async function verifyArtifact(filed) {
-    const { artifacts } = await json(`/api/tasks/${encodeURIComponent(filed)}/artifacts`);
+    const { artifacts } = await trpcQuery('artifacts', { id: filed });
     const artifact = artifacts.find(row => row.name === artifactName && row.kind === 'doc');
     assert.ok(artifact, 'the worker must create the named document artifact');
-    assert.equal((await json(`/api/artifacts/${artifact.id}`)).content, artifactContent);
+    assert.equal((await trpcQuery('artifact', { id: artifact.id })).content, artifactContent);
     return artifact.id;
   }
   const filed = await deliver(title);
@@ -206,7 +211,7 @@ try {
   // New container writable layers make this a persistence check of the named volumes.
   await compose(['up', '-d', '--no-build', '--force-recreate']);
   await ready();
-  assert.equal((await json('/api/identity/me')).user.id, identity.user.id);
+  assert.equal((await trpcQuery('identityMe')).user.id, me.user.id);
   const restored = await task(filed);
   assert.equal(restored?.title, title);
   assert.equal(restored?.status, 'completed');

@@ -9,6 +9,7 @@ import type { ArConfigStore } from '../ar-config.js';
 import type { ArRun } from '../ar.js';
 import type { WorkspaceEntry } from '../workspace.js';
 import type { ProjectCtx } from '../serve.js';
+import { ContractError } from '../contract-error.js';
 
 /** 人审动作身份（引擎判官留痕）：userId=会话稳定用户 ID；project=授权所用的规范 schema（ctx.db.schema，与自动闸区分）。 */
 export interface JudgeActor {
@@ -21,11 +22,11 @@ export interface TrpcDeps {
   projects: Map<string, ProjectCtx>;
   multi: boolean;
   registry: WorkspaceEntry[];
-  /** 权限判定唯一源（必填不给缺省——默认拒绝不兜底；REST 轨同款注入） */
+  /** 权限判定唯一源（必填不给缺省——默认拒绝不兜底；保留的 REST 文件合同走同一份注入） */
   identity: Identity;
   /** AR 三支柱的实例级配置：新建工作流前的就绪闸（与 REST PUT /api/workflow 同源） */
   arConfig: ArConfigStore;
-  /** 实例启动仓的根（AR 三支柱验证用——与 REST manageAr 的 opts.cfg.repoRoot 同源） */
+  /** 实例启动仓的根（AR 三支柱验证用） */
   rootRepo: string;
   /** 测试注入的 AR 验证执行器（仅测试可传，serve.ts 已把关） */
   arCheckRun?: ArRun;
@@ -34,7 +35,7 @@ export interface TrpcDeps {
 /** project 选择输入（所有 procedure 共带）：可选字符串；单仓缺省=default，多仓缺省=人话报错 */
 export const P = { project: z.string().min(1).optional() } satisfies z.ZodRawShape;
 
-/** 人话 400（镜像 REST badRequest——tRPC 侧 BAD_REQUEST code + 同消息） */
+/** 人话 400（BAD_REQUEST code + 人话消息；文件合同类错误请抛 ContractError 走 contract()） */
 export function bad(message: string): never {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
@@ -69,6 +70,25 @@ export function codeForStatus(status: number): TRPCError['code'] {
 /** 按 status 抛带人话的 TRPCError（可选附加数据） */
 export function failStatus(status: number, message: string, data?: FailData): never {
   fail(codeForStatus(status), message, data);
+}
+
+/** 文件合同服务层的错误折算（批 5 REST 收口）：ContractError → 同 status 的 TRPCError，附加数据（errors/
+ *  reason/problems）经 errorFormatter 并进 error.data；其余异常原样上抛。与同名 REST 路由回同一份人话。 */
+export function contractSync<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof ContractError) failStatus(err.status, err.message, err.extra);
+    throw err;
+  }
+}
+export async function contract<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof ContractError) failStatus(err.status, err.message, err.extra);
+    throw err;
+  }
 }
 
 export const t = initTRPC.context<{ viewer: Viewer | null }>().create({
@@ -107,7 +127,7 @@ export function createCore(deps: TrpcDeps): TrpcCore {
   /** 权限闸+项目定位（默认拒绝的唯一正道）：每个 procedure 显式声明 AccessAction 才拿得到 ProjectCtx。
    *  - 次序铁律：①会话闸先行（require 'session'——未登录 401，先于别名解析，不向匿名探测者泄露
    *    「哪些项目别名存在」）；②别名定位（项目名只做 Map 查找：单仓缺省 default/多仓缺省/未知名人话 400，
-   *    与 REST 逐字同）；③动作闸。
+   *    人话 400）；③动作闸。
    *  - 授权判定只认解析后的 ctx.db.schema（规范 schema，不认显示名/路由别名——改名/换聚合形态授权不漂移）：
    *    read/file/approve 走 require(viewer, action, ctx.db.schema)（项目域：成员/审批人）；
    *    manage 走 require(viewer, 'manage')（实例域：实例管理员）。

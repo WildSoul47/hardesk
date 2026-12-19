@@ -1,27 +1,32 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { request as nodeRequest, type Server } from 'node:http';
+import type { Server } from 'node:http';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { makeIdentity } from '../auth.js';
+import { makeIdentity, type Viewer } from '../auth.js';
 import { openDb } from '../db.js';
 import { dropPg, schemaKeyOfPath, shutdownPool } from '../db/pg.js';
 import { createHardeskServer, type ServeOpts } from '../serve.js';
 import type { WorkflowDoc } from '../workflow.js';
 import { publishNewWorkflow, workflowRuntimeIssues } from '../workflow-project.js';
+import { callerOf, rest } from './serve-fixture.js';
 import { readyArConfig } from './ar-config-fixture.js';
+
+// AR 会话接口（批 5 REST 收口后只剩 tRPC arList / arCreate / arAct）：权限闸、归属只认稳定用户 ID、项目命名空间。
+// 坏 JSON / 超限请求体 / no-store 头属 HTTP 层，见 http-surface.test.ts；发布与运行条件是纯函数，原样保留。
 
 const servers: Server[] = [];
 const projectRoots: string[] = [];
 let opts: ServeOpts;
-let base: string;
+let app: Server;
 let repoRoot: string | undefined;
+/** x-test-user 头 → 会话身份（member 以外都是实例管理员；没有头=未登录） */
+const viewerOf = (user?: string): Viewer | null => (user ? { id: user, name: 'Same display name', email: `${user}@example.test`, isAdmin: user !== 'member' } : null);
 
-async function boot(config: ServeOpts): Promise<string> {
-  const app = await createHardeskServer(config);
-  servers.push(app);
-  await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
-  return `http://127.0.0.1:${(app.address() as { port: number }).port}`;
+async function boot(config: ServeOpts): Promise<Server> {
+  const server = await createHardeskServer(config);
+  servers.push(server);
+  return server;
 }
 
 beforeAll(async () => {
@@ -33,13 +38,10 @@ beforeAll(async () => {
     arConfig: readyArConfig(),
     identity: {
       ...identity,
-      viewer: async headers => {
-        const id = headers.get('x-test-user');
-        return id ? { id, name: 'Same display name', email: `${id}@example.test`, isAdmin: id !== 'member' } : null;
-      },
+      viewer: async headers => viewerOf(headers.get('x-test-user') ?? undefined),
     },
   };
-  base = await boot(opts);
+  app = await boot(opts);
 });
 
 afterAll(async () => {
@@ -52,19 +54,16 @@ afterAll(async () => {
   }
 });
 
-function request(route: string, method: 'GET' | 'POST', user?: string, body?: string, origin?: string, target = base) {
-  return fetch(`${target}/api${route}`, {
-    method,
-    headers: { origin: origin ?? target, ...(user ? { 'x-test-user': user } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-    body,
-  });
-}
-
-it('gates AR listing, creation and updates with existing manage permissions and same-site writes', async () => {
-  for (const [method, route] of [['GET', '/ar'], ['POST', '/ar'], ['POST', '/ar/missing']] as const) {
-    expect((await request(route, method)).status).toBe(401);
-    expect((await request(route, method, 'member')).status).toBe(403);
-    if (method === 'POST') expect((await request(route, method, 'admin', '{}', 'https://foreign.invalid')).status).toBe(403);
+it('gates AR listing, creation and updates with existing manage permissions', async () => {
+  const anonymous = callerOf(app, null);
+  const member = callerOf(app, viewerOf('member'));
+  for (const [proc, input] of [
+    ['arList', {}],
+    ['arCreate', { input: { goal: 'Draft a workflow', name: 'ar-http' } }],
+    ['arAct', { id: 'missing', input: { action: 'round', revision: 1 } }],
+  ] as const) {
+    expect((await rest((anonymous as any)[proc](input))).status).toBe(401);
+    expect((await rest((member as any)[proc](input))).status).toBe(403);
   }
 });
 
@@ -78,21 +77,19 @@ const starter: WorkflowDoc = {
 };
 
 it('lists and updates a draft only for its stable creator ID, even with matching administrator display names', async () => {
-  const create = await request('/ar', 'POST', 'admin-a', JSON.stringify({ goal: 'Draft a workflow', name: starter.name }));
-  expect(create.status).toBe(201);
-  expect(create.headers.get('cache-control')).toBe('no-store');
-  const { session } = await create.json();
+  const created = await rest(callerOf(app, viewerOf('admin-a')).arCreate({ input: { goal: 'Draft a workflow', name: starter.name } }));
+  expect(created.status).toBe(200);
+  const { session } = await created.json();
   expect(session).toMatchObject({ name: starter.name, goal: 'Draft a workflow', configVersion: 1 });
-  const route = `/ar/${session.id}`;
-  const save = JSON.stringify({ action: 'save', revision: session.revision, doc: starter });
+  const save = { action: 'save' as const, revision: session.revision, doc: starter };
 
-  expect(await (await request('/ar', 'GET', 'admin-a')).json()).toEqual({ sessions: [session] });
-  expect(await (await request('/ar', 'GET', 'admin-b')).json()).toEqual({ sessions: [] });
-  expect((await request(route, 'POST', 'admin-b', save)).status).toBe(404);
-  const saved = await request(route, 'POST', 'admin-a', save);
+  expect(await callerOf(app, viewerOf('admin-a')).arList()).toEqual({ sessions: [session] });
+  expect(await callerOf(app, viewerOf('admin-b')).arList()).toEqual({ sessions: [] });
+  expect((await rest(callerOf(app, viewerOf('admin-b')).arAct({ id: session.id, input: save }))).status).toBe(404);
+  const saved = await rest(callerOf(app, viewerOf('admin-a')).arAct({ id: session.id, input: save }));
   expect(saved.status).toBe(200);
   expect(await saved.json()).toMatchObject({ session: { id: session.id, revision: session.revision + 1, doc: starter } });
-  expect((await request(route, 'POST', 'admin-a', save)).status).toBe(409);
+  expect((await rest(callerOf(app, viewerOf('admin-a')).arAct({ id: session.id, input: save }))).status).toBe(409);
 });
 
 it('keeps the same administrator’s sessions in their project namespace', async () => {
@@ -103,35 +100,21 @@ it('keeps the same administrator’s sessions in their project namespace', async
     return { name, repoRoot: root };
   });
   const multi = await boot({ ...opts, registry });
-  const send = (route: string, method: 'GET' | 'POST', body?: unknown) => request(route, method, 'admin-a', JSON.stringify(body), undefined, multi);
-  expect((await send('/ar', 'GET')).status).toBe(404);
-  const create = await send('/p/alpha/ar', 'POST', { goal: 'Alpha only', name: starter.name });
-  expect(create.status).toBe(201);
-  const { session } = await create.json();
-  expect(await (await send('/p/alpha/ar', 'GET')).json()).toEqual({ sessions: [session] });
-  expect(await (await send('/p/beta/ar', 'GET')).json()).toEqual({ sessions: [] });
-  expect((await send(`/p/beta/ar/${session.id}`, 'POST', { action: 'confirm', revision: session.revision })).status).toBe(404);
+  const admin = callerOf(multi, viewerOf('admin-a'));
+  // 多项目模式下不带 project：人话 400（旧 REST 是命名空间外的 404——同一个「没有全局入口」的意思）
+  const bare = await rest(admin.arList());
+  expect(bare.status).toBe(400);
+  expect(((await bare.json()) as { error: string }).error).toContain('project');
+  const { session } = await admin.arCreate({ project: 'alpha', input: { goal: 'Alpha only', name: starter.name } });
+  expect(await admin.arList({ project: 'alpha' })).toEqual({ sessions: [session] });
+  expect(await admin.arList({ project: 'beta' })).toEqual({ sessions: [] });
+  expect((await rest(admin.arAct({ project: 'beta', id: session.id, input: { action: 'confirm', revision: session.revision } }))).status).toBe(404);
 });
 
-it('returns sanitized JSON errors for malformed, invalid, and oversized requests', async () => {
-  const malformed = await request('/ar', 'POST', 'admin', '{"fakeSensitiveMarker":');
-  expect(malformed.status).toBe(400);
-  expect(await malformed.json()).toEqual({ error: 'AR 请求体必须是有效的 JSON' });
-  const invalid = await request('/ar', 'POST', 'admin', '{}');
+it('rejects an input that is not a session request with a human-readable error', async () => {
+  const invalid = await rest(callerOf(app, viewerOf('admin')).arCreate({ input: {} }));
   expect(invalid.status).toBe(400);
   expect(await invalid.json()).toEqual({ error: expect.any(String) });
-  expect((await request('/ar', 'POST', 'admin', JSON.stringify('中'.repeat(400_000)))).status).toBe(413);
-
-  // node:http sends this body with chunked transfer encoding and no Content-Length.
-  await expect(new Promise<number | undefined>((resolve, reject) => {
-    const req = nodeRequest(`${base}/api/ar/missing`, { method: 'POST', headers: { 'x-test-user': 'admin' } }, res => {
-      res.resume();
-      resolve(res.statusCode);
-    });
-    req.on('error', reject);
-    req.write('"');
-    req.end('x'.repeat(1024 * 1024));
-  })).resolves.toBe(413);
 });
 
 it('publishes a complete new workflow, never replaces it, and rejects unsafe names', () => {

@@ -26,7 +26,7 @@ export function tasksProcedures(core: TrpcCore) {
   return {
     // —— 变更面（任务动作）————————————————————————————————————
     /** 选卡直接问（M12 泛化）：{q, slug?}——slug 缺省=PM 卡；问谁带谁的上下文。
-     *  权限=file（与 REST /ask 同级：花模型钱的成员级动作）。 */
+     *  权限=file（花模型钱的成员级动作）。 */
     ask: t.procedure
       .input(askInput)
       .mutation(async ({ ctx, input }) => {
@@ -64,7 +64,7 @@ export function tasksProcedures(core: TrpcCore) {
         const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null, materials.materials);
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
-    /** 补交材料（批 2 新 procedure，镜像 REST POST /tasks/:id/materials）：任务因缺进件材料停下时补上；
+    /** 补交材料（批 2 新 procedure，取代已删 REST POST /tasks/:id/materials）：任务因缺进件材料停下时补上；
      *  这次停下列出的缺项都齐了，就从停下的节点继续。权限=file（成员级）。 */
     addMaterials: t.procedure
       .input(addMaterialsInput)
@@ -102,7 +102,7 @@ export function tasksProcedures(core: TrpcCore) {
           const { task, mergeCommit } = await mergeAndCloseAsync(proj.db, proj.cfg, id, judgeOf(viewer, proj));
           return { merged: task.id, mergeCommit };
         } catch (err) {
-          // 2026-11-13 幂等闸：进行中第二发 CONFLICT（原生映射 HTTP 409，与 REST 轨同义）；其余维持 400 旧契约
+          // 2026-11-13 幂等闸：进行中第二发 CONFLICT（原生映射 HTTP 409）；其余维持 400 旧契约
           if (err instanceof MergeInProgressError) fail('CONFLICT', String((err as Error).message ?? err));
           bad(String((err as Error).message ?? err)); // 守卫人话直传（含 非 awaiting_merge/门禁未绿）
         }
@@ -111,7 +111,7 @@ export function tasksProcedures(core: TrpcCore) {
     mergeRetry: t.procedure
       .input(byIdInput)
       .mutation(async ({ ctx, input }) => {
-        // 「重试合并」：合并失败升级单环境处置后重跑（≠ resume 定向重做）——镜像 REST /retry-merge/:id
+        // 「重试合并」：合并失败升级单环境处置后重跑（≠ resume 定向重做）——取代已删 REST /retry-merge/:id
         const { proj, viewer } = await open(ctx.viewer, 'approve', input.project);
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
@@ -137,7 +137,7 @@ export function tasksProcedures(core: TrpcCore) {
           bad(String((err as Error).message ?? err));
         }
       }),
-    /** 人工节点签收=approve（手搭管线）：通过沿通过出口走；打回必填意见。镜像 REST POST /signoff/:id */
+    /** 人工节点签收=approve（手搭管线）：通过沿通过出口走；打回必填意见。取代已删 REST POST /signoff/:id */
     signoff: t.procedure
       .input(signoffInput)
       .mutation(async ({ ctx, input }) => {
@@ -203,7 +203,7 @@ export function tasksProcedures(core: TrpcCore) {
         }
       }),
     /** 归档（Slice 2.8 hub archivedAt 对位）：仅终态可归档——做完留档≠废弃。权限=file（成员级簿记，
-     *  与 REST 'ack' 同级；不动状态机只做隐显）。 */
+     *  不动状态机只做隐显）。 */
     archive: t.procedure
       .input(byIdInput)
       .mutation(async ({ ctx, input }) => {

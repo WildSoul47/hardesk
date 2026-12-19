@@ -1,5 +1,5 @@
-// 会话与项目上下文（原生认证批）：/api/identity/me 是唯一真相源——
-// - 401 由 lib/api 的 j() 全局硬跳 /login（带 redirect），这里暴露 isUnauthorized 供根闸兜底 <Navigate>；
+// 会话与项目上下文（原生认证批）：tRPC identityMe 是唯一真相源——
+// - 401 由 lib/api 的 toApiError 全局硬跳 /login（带 redirect），这里暴露 isUnauthorized 供根闸兜底 <Navigate>；
 // - 当前项目（路由别名）持久化 localStorage；键失效/缺失回退 default → 首个别名；
 // - 能力判定只认 /me：projects[alias].approve=签字权（签字/打回族操作闸），user.isAdmin=管理权（成员/设置闸）。
 //   服务端是真相源，前端不做「管理员默认可签」之类的推断。
@@ -17,7 +17,7 @@ interface AuthContextValue {
   isPending: boolean
   isError: boolean
   error: unknown
-  /** 401=未登录（正常流已被 j() 硬跳 /login 拦截，此处供根闸兜底） */
+  /** 401=未登录（正常流已被 toApiError 硬跳 /login 拦截，此处供根闸兜底） */
   isUnauthorized: boolean
   refetch: () => void
   /** 可选项目别名（me 到位后非空数组） */

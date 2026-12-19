@@ -1,5 +1,5 @@
 // 军团页（批 6 实装，对照 Vue 版 legion/index.vue）：Agent 卡网格（点击进全维度编辑弹窗）
-// + HR 巡检/提案人审。保存 = PUT /api/config（全链校验后生效）。
+// + HR 巡检/提案人审。保存 = tRPC putConfig（全链校验后生效）。
 import { useMemo, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'

@@ -1,6 +1,6 @@
 // 看板页：统计三卡 + 单列表（根单/子单两层缩进）+ 闸徽章 + 任务台/拆解草案入口。Plane 桥退役后不再按来源分组。
 // 2026-12 增补：顶部引擎状态条（运行/空闲，/stats）、状态徽章人话、带故障标记的行内「最近问题」——
-// 事件流（/api/events/:id）只给这些行按需取且不轮询（key 带 updatedAt，行没变不重拉），其余行零请求。
+// 事件流（tRPC events）只给这些行按需取且不轮询（key 带 updatedAt，行没变不重拉），其余行零请求。
 import { useEffect, useMemo, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'

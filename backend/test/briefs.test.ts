@@ -1,5 +1,5 @@
 // Slice 2.8（抄 hub briefs/agent_operations/resolvedAt/findStuck）测试：
-// 战报往返与闭环 / 升级单闭环 / human-waiting 卡自动提案 / 执行台账 / 坞位对账 / 归档正交 / serve 端点。
+// 战报往返与闭环 / 升级单闭环 / human-waiting 卡自动提案 / 执行台账 / 坞位对账 / 归档正交 / tRPC 面的战报与归档。
 import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,16 +11,14 @@ import {
 } from '../db.js';
 import { createTask, transitionTask, escalateTask, engineTick, mergeBrief, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { parseWorktreeList, auditWorktrees } from '../worktree.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const servers: Server[] = [];
-async function boot(opts: any): Promise<string> {
+async function boot(opts: any): Promise<Server> {
   const s = await createTestServer(opts);
   servers.push(s);
-  await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
-  const addr = s.address() as { port: number };
-  return `http://127.0.0.1:${addr.port}`;
+  return s;
 }
 afterAll(async () => { for (const s of servers) s.close(); await shutdownPool(); });
 
@@ -184,12 +182,13 @@ describe('废单出口与循环整树停（首跑事故修刀）', () => {
     return { db, cfg: { repoRoot: '/nonexistent', baseBranch: 'master', checks: [] }, policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 }, overrides: {} };
   }
 
-  it('POST /api/abandon：intake 可废（废因落档+战报闭环）；终态 400 人话', async () => {
+  it('abandon：intake 可废（废因落档+战报闭环）；终态 400 人话', async () => {
     const db = await memDb();
     const t = await createTask(db, '废单样例', '验收');
     await insertBrief(db, { task_id: t.id, type: 'decision', priority: 'normal', title: '待签战报', summary: 'x' });
-    const base = await boot(opts2(db));
-    const ok = await (await fetch(`${base}/api/abandon/${t.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: '提案撞车' }) })).json();
+    const s = await boot(opts2(db));
+    const c = callerOf(s);
+    const ok = await c.abandon({ id: t.id, note: '提案撞车' });
     expect(ok).toMatchObject({ abandoned: t.id, note: '提案撞车' });
     const row = (await db.sql`SELECT status FROM tasks WHERE id=${t.id}`)[0] as any;
     expect(row.status).toBe('abandoned');
@@ -197,7 +196,7 @@ describe('废单出口与循环整树停（首跑事故修刀）', () => {
     expect(cnt[0]!.c).toBeGreaterThan(0);
     expect((await listBriefs(db)).length).toBe(0); // 战报随废弃闭环
     // 终态再废 → 400
-    const again = await fetch(`${base}/api/abandon/${t.id}`, { method: 'POST' });
+    const again = await rest(c.abandon({ id: t.id }));
     expect(again.status).toBe(400);
     expect(await again.json()).toMatchObject({ error: expect.stringContaining('终态') });
   });
@@ -218,7 +217,7 @@ describe('废单出口与循环整树停（首跑事故修刀）', () => {
   });
 });
 
-describe('serve 战报/归档端点（Slice 2.8）', () => {
+describe('tRPC 战报/归档（Slice 2.8）', () => {
   function opts(db: DB, repo?: string) {
     return {
       db,
@@ -228,26 +227,26 @@ describe('serve 战报/归档端点（Slice 2.8）', () => {
     };
   }
 
-  it('GET /api/briefs + resolve 闭环 + openUrgent 联动；stats 出台账段', async () => {
+  it('briefs + resolveBrief 闭环 + openUrgent 联动；stats 出台账段', async () => {
     const db = await memDb();
     const id = await insertBrief(db, { type: 'error', priority: 'urgent', title: 'A', summary: 'x' });
     await insertBrief(db, { type: 'result', priority: 'normal', title: 'B', summary: 'y' });
-    const base = await boot(opts(db));
-    const list = await (await fetch(`${base}/api/briefs`)).json();
+    const c = callerOf(await boot(opts(db)));
+    const list = await c.briefs();
     expect(list.entries).toHaveLength(2);
     expect(list.openUrgent).toBe(1);
-    const bad = await fetch(`${base}/api/briefs/${id}/resolve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'maybe' }) });
+    const bad = await rest(c.resolveBrief({ id, action: 'maybe' as never }));
     expect(bad.status).toBe(400);
-    const ok = await (await fetch(`${base}/api/briefs/${id}/resolve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ack' }) })).json();
+    const ok = await c.resolveBrief({ id, action: 'ack' });
     expect(ok.brief.status).toBe('resolved');
     expect(ok.openUrgent).toBe(0);
-    const after = await (await fetch(`${base}/api/briefs?status=open`)).json();
+    const after = await c.briefs({ status: 'open' });
     expect(after.entries).toHaveLength(1);
-    const stats = await (await fetch(`${base}/api/stats`)).json();
+    const stats = await c.stats();
     expect(stats).toMatchObject({ openUrgent: 0, ops24h: 0, tokens24h: { input: 0, output: 0 } });
   });
 
-  it('归档：非终态 400 人话；merged 可归档且板面默认隐、?archived=1 可见', async () => {
+  it('归档：非终态 400 人话；merged 可归档且板面默认隐、archived=true 可见', async () => {
     const db = await memDb();
     const live = await createTask(db, '在途', '验收');
     const done = await createTask(db, '完单', '验收');
@@ -256,16 +255,16 @@ describe('serve 战报/归档端点（Slice 2.8）', () => {
     await transitionTask(db, done.id, 'reviewing');
     await transitionTask(db, done.id, 'awaiting_merge');
     await db.sql`UPDATE tasks SET status='merged' WHERE id=${done.id}`;
-    const base = await boot(opts(db));
-    const bad = await fetch(`${base}/api/archive/${live.id}`, { method: 'POST' });
+    const c = callerOf(await boot(opts(db)));
+    const bad = await rest(c.archive({ id: live.id }));
     expect(bad.status).toBe(400);
     expect(await bad.json()).toMatchObject({ error: expect.stringContaining('终态') });
-    const ok = await (await fetch(`${base}/api/archive/${done.id}`, { method: 'POST' })).json();
+    const ok = await c.archive({ id: done.id });
     expect(ok.archivedAt).toBeTruthy();
-    const board = await (await fetch(`${base}/api/board`)).json();
+    const board = await c.board();
     expect(board.some((t: any) => t.id === done.id)).toBe(false); // 默认隐
-    const full = await (await fetch(`${base}/api/board?archived=1`)).json();
-    const archived = full.find((t: any) => t.id === done.id);
+    const full = await c.board({ archived: true });
+    const archived = full.find((t: any) => t.id === done.id)!;
     expect(archived.archivedAt).toBeTruthy(); // 全见+带归档戳
   });
 });

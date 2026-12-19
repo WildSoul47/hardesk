@@ -1,6 +1,8 @@
-// Pi OpenAI 兼容 provider 一步落库（POST /api/harness/providers）+ 未保存 provider 先测后存（POST /api/harness/probe）。
+// Pi OpenAI 兼容 provider 一步落库（tRPC harnessProvidersSave）+ 未保存 provider 先测后存（harnessProbe）。
 // 覆盖：管理员闸 / 入参与模型歧义校验 / 键引用 distinct+stable 与占用守卫 / 回滚（配置与 vault 两边要么都成要么都不动）/
 // 本地假上游连通 / 零泄密（key 不进 hardesk.json、回包、留痕）/ 首跑仓 agents 声明补种。
+// 批 5 REST 收口：原 REST 调用点经 post()/getJson() 两个辅助函数转成 createCaller（断言原样保留）；
+// 跨站写入被拒属 HTTP 层，归 http-surface.test.ts。
 // 铁律：vault 指到临时文件（绝不读写真凭据）、假 key 只进 127.0.0.1 假上游、零外联、零真钥。
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
@@ -11,7 +13,7 @@ import { openDb, syncAgentCards, listAgents, defaultAgentCards, insertEvent, typ
 import { dropPg, schemaKeyOfPath, shutdownPool } from '../db/pg.js';
 import { makeIdentity, type Identity, type Viewer } from '../auth.js';
 import { createHardeskServer, type ServeOpts } from '../serve.js';
-import { createTestServer } from './serve-fixture.js';
+import { callerOf, createTestServer, rest, TEST_VIEWER } from './serve-fixture.js';
 import { setKey, maskKey } from '../credentials.js';
 import { providerKeyRef } from '../harness/provider-config.js';
 
@@ -38,6 +40,8 @@ let realInsertEvent: typeof insertEvent;
 const servers: Server[] = [];
 const repos: string[] = [];
 const dbPaths: string[] = [];
+/** 起服地址 → 调用身份（post/getJson 按 base 找回对应 server 的 createCaller） */
+const booted = new Map<string, { server: Server; viewer: Viewer | null }>();
 
 beforeAll(async () => {
   credPrev = process.env.HARDESK_CREDENTIALS;
@@ -59,6 +63,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.mocked(setKey).mockImplementation(realSetKey); // 失败用例注入的实现绝不外溢到后续用例
   vi.mocked(insertEvent).mockImplementation(realInsertEvent);
+  booted.clear();
   for (const s of servers.splice(0)) await new Promise<void>(r => s.close(() => r()));
   for (const p of dbPaths.splice(0)) { try { await dropPg(schemaKeyOfPath(p)); await dropPg(schemaKeyOfPath(p)); } catch { /* 清理尽力而为 */ } }
   for (const d of repos.splice(0)) { try { rmSync(d, { recursive: true, force: true }); } catch { /* Windows 锁残留容忍 */ } }
@@ -74,30 +79,44 @@ function tmpRepo(conf?: unknown): { repo: string; dbPath: string } {
 const confPath = (repo: string) => path.join(repo, 'hardesk.json');
 const readVault = (): Record<string, string> => JSON.parse(readFileSync(vault, 'utf8'));
 
-async function boot(repo: string, dbPath: string, identity?: Identity): Promise<{ base: string; db: DB; repo: string; dbPath: string }> {
+/** viewer 传了（含 null=未登录）就走真闸 identity（requireAccess 走真实代码：非管理员/未登录由闸本身判定，不靠桩）；
+ *  不传=夹具里的实例管理员 */
+async function boot(repo: string, dbPath: string, viewer?: Viewer | null): Promise<{ base: string; db: DB; repo: string; dbPath: string }> {
   const db = await openDb(dbPath); // 与 writeHardeskConfig 内 resolveCfg 同路径派生同一 PG schema（缓存同实例）
   dbPaths.push(dbPath);
   const opts: ServeOpts = {
     db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } as never,
     policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 } as never, overrides: {},
   };
+  const identity: Identity | undefined = viewer === undefined ? undefined : { ...makeIdentity(), viewer: async () => viewer };
   const s = identity ? await createHardeskServer({ ...opts, identity }) : await createTestServer(opts); // 缺省=实例管理员
   servers.push(s);
   await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
-  return { base: `http://127.0.0.1:${(s.address() as { port: number }).port}`, db, repo, dbPath };
+  const base = `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+  booted.set(base, { server: s, viewer: viewer === undefined ? TEST_VIEWER : viewer });
+  return { base, db, repo, dbPath };
 }
+const callerOfBase = (base: string) => {
+  const b = booted.get(base);
+  if (!b) throw new Error(`未起服的地址 ${base}`);
+  return callerOf(b.server, b.viewer);
+};
 
-/** 真闸（requireAccess 走真实代码）：只换 viewer——非管理员/未登录由闸本身判定，不靠桩 */
-function asViewer(viewer: Viewer | null): Identity {
-  return { ...makeIdentity(), viewer: async () => viewer };
+/** 原 REST 写调用的 tRPC 等价（调用点不动）：/harness/providers → harnessProvidersSave；/harness/probe → harnessProbe。
+ *  返回形状照旧 { status, text, json }——status 由 tRPC 码表折出，json.error=人话。 */
+async function post(base: string, route: string, body: unknown): Promise<{ status: number; text: string; json: any }> {
+  const c = callerOfBase(base);
+  const r = route === '/harness/providers'
+    ? await rest(c.harnessProvidersSave({ body }))
+    : route === '/harness/probe'
+      ? await rest(c.harnessProbe(body as never))
+      : (() => { throw new Error(`无此调用 ${route}`); })();
+  const json = await r.json();
+  return { status: r.status, text: JSON.stringify(json), json };
 }
-
-async function post(base: string, route: string, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; text: string; json: any }> {
-  const res = await fetch(`${base}/api${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  const text = await res.text();
-  return { status: res.status, text, json: JSON.parse(text) };
-}
+/** 原 REST 读调用的 tRPC 等价：/harness/list → harnessList；/config 仍在 REST（文件合同） */
 async function getJson(base: string, route: string): Promise<any> {
+  if (route === '/harness/list') return callerOfBase(base).harnessList();
   return (await fetch(`${base}/api${route}`)).json();
 }
 
@@ -125,30 +144,26 @@ async function providerEvents(db: DB): Promise<string[]> {
   return ((await db.sql`SELECT payload FROM events WHERE kind = 'harness_provider_updated' ORDER BY id`) as unknown as { payload: string }[]).map(r => r.payload);
 }
 
-describe('POST /api/harness/providers：管理员闸', () => {
-  it('非管理员 → 403；未登录 → 401；跨站 → 403——三者均零落盘、零泄密', async () => {
+describe('harnessProvidersSave：管理员闸', () => {
+  it('非管理员 → 403；未登录 → 401——两者均零落盘、零泄密（跨站拒绝见 http-surface）', async () => {
     const { repo, dbPath } = tmpRepo({});
     const before = readFileSync(confPath(repo), 'utf8');
     const body = { name: 'relay', baseURL: DEAD, models: ['relay-model'], apiKey: KEY };
-    const member = await boot(repo, dbPath, asViewer({ id: 'u-member', name: '成员', email: 'member@example.test', isAdmin: false }));
+    const member = await boot(repo, dbPath, { id: 'u-member', name: '成员', email: 'member@example.test', isAdmin: false });
     const r1 = await post(member.base, '/harness/providers', body);
     expect(r1.status).toBe(403);
     expect(r1.json.error).toBe('没有此操作的权限'); // manage 闸只放 isAdmin：项目成员身份不够
-    const anon = await boot(repo, dbPath, asViewer(null));
+    const anon = await boot(repo, dbPath, null);
     const r2 = await post(anon.base, '/harness/providers', body);
     expect(r2.status).toBe(401);
     expect(r2.json.error).toBe('请先登录');
-    const admin = await boot(repo, dbPath);
-    const r3 = await post(admin.base, '/harness/providers', body, { origin: 'https://evil.example' });
-    expect(r3.status).toBe(403);
-    expect(r3.json.error).toContain('跨站');
     expect(readFileSync(confPath(repo), 'utf8')).toBe(before); // 配置一字未动
     expect(readVault()).toEqual({ HARDESK_GLM_KEY: SENTINEL }); // vault 一键未动
-    expect(r1.text + r2.text + r3.text).not.toContain(KEY);
+    expect(r1.text + r2.text).not.toContain(KEY);
   });
 });
 
-describe('POST /api/harness/probe：未保存 provider 先测后存', () => {
+describe('harnessProbe：未保存 provider 先测后存', () => {
   it('明文 key + baseURL → connected：key 只发往随单地址；探测不落配置、不落 vault', async () => {
     const up = fakeUpstream(['relay-a', 'relay-b']);
     const port = await listen(up.server);
@@ -206,7 +221,7 @@ describe('POST /api/harness/probe：未保存 provider 先测后存', () => {
   });
 });
 
-describe('POST /api/harness/providers：落库', () => {
+describe('harnessProvidersSave：落库', () => {
   it('本地假上游先测后存：配置只有键引用、key 进 vault、回包/文件/留痕零明文、共用 GLM 键不被覆盖、存后探针走已存 key', async () => {
     const up = fakeUpstream(['relay-a', 'relay-b']);
     const port = await listen(up.server);
@@ -329,7 +344,7 @@ describe('POST /api/harness/providers：落库', () => {
 describe('思考档位声明（2026-12-13）', () => {
   const body = { name: 'relay', baseURL: DEAD, apiKey: KEY };
 
-  it('落库时带上 thinking 段；回包与 GET /harness/list 都看得到', async () => {
+  it('落库时带上 thinking 段；回包与 harnessList 都看得到', async () => {
     const { repo, dbPath } = tmpRepo({});
     const { base } = await boot(repo, dbPath);
     const r = await post(base, '/harness/providers', { ...body, models: ['relay-model', 'relay-lite'], thinking: { 'relay-model': ['low', 'high', 'max'] } });

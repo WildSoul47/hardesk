@@ -192,7 +192,7 @@ const flow: typeof zhFlow = {
   agentTaskOverrideHint: 'In-flight tasks may keep older cards — each task recorded its card when it was filed.',
   agentSaveBtn: 'Save agent card',
   agentSharedSaveTitle: 'Save shared agent card?',
-  agentSharedSaveCopy: 'This change applies to every station using “{slug}” (via /api/config full validation; card-level fields apply without restart).',
+  agentSharedSaveCopy: 'This change applies to every station using “{slug}” (through the full config-save validation; card-level fields apply without restart).',
   agentDirtyTitle: 'Discard unsaved card edits?',
   agentDirtyCopy: 'Only the unsaved agent-card edits in the drawer are discarded; workflow drafts on the canvas are kept.',
   agentDirtyConfirm: 'Discard edits',

@@ -139,23 +139,21 @@ describe('L4 安全杀闸', () => {
   });
 });
 
-describe('serve /api/ports（M9b 集成）', () => {
-  it('多项目模式：/api/ports 全局路由可用（机器级视图）', { timeout: 20_000 }, async () => {
-    const { createTestServer } = await import('./serve-fixture.js');
+describe('tRPC ports（M9b 集成）', () => {
+  it('多项目模式：ports 按 project 取机器级视图（listeners/claims/forbidden）', { timeout: 20_000 }, async () => {
+    const { createTestServer, callerOf } = await import('./serve-fixture.js');
     const { openDb } = await import('../db.js');
     const repo = makeTempRoot();
     useLedgerFixture(repo);
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     const s = await createTestServer({ db: await openDb(':memory:'), cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, registry: [{ name: 'p1', repoRoot: repo }] });
-    const p = path.join(repo, '.hardesk-test-servers');
-    mkdirSync(p, { recursive: true });
-    const server = s;
-    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-    const base = `http://127.0.0.1:${(server.address() as any).port}`;
-    const r = await (await fetch(`${base}/api/ports`)).json();
-    expect(Array.isArray(r.listeners)).toBe(true);
-    expect(Array.isArray(r.claims)).toBe(true);
-    expect(typeof r.forbidden).toBe('object');
-    server.close();
+    try {
+      const r = await callerOf(s).ports({ project: 'p1' });
+      expect(Array.isArray(r.listeners)).toBe(true);
+      expect(Array.isArray(r.claims)).toBe(true);
+      expect(typeof r.forbidden).toBe('object');
+    } finally {
+      s.close();
+    }
   });
 });

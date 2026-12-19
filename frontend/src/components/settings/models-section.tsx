@@ -1,8 +1,8 @@
 // 模型设置分区（master-detail）：provider rail 列表 + ProviderCard 编辑器。
 // 状态面（草稿/探测/保存）与 Vue 版 settings/index.vue 对齐——先测后存，PUT key → PUT config。
 // 新建供应商（Pi / OpenAI 兼容，草稿先测后存）：rail 底「添加供应商」→ 草稿行复用同一张 ProviderCard
-// （名称+地址+key+模型）→ POST /api/harness/probe（草稿未入库：名称/地址/key 三者显式才发）→
-// POST /api/harness/providers。key 只在请求体里走一次：不进 react-query 变量/缓存、不进 toast、落库即抹。
+// （名称+地址+key+模型）→ tRPC harnessProbe（草稿未入库：名称/地址/key 三者显式才发）→
+// harnessProvidersSave。key 只在入参里走一次：不进 react-query 变量/缓存、不进 toast、落库即抹。
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'

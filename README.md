@@ -92,7 +92,7 @@ Use the URL printed by `start`. In **Platform Settings → Models**, add a Pi-co
 
 ```
 ┌─ frontend/  React 19 · TanStack Router/Query · tRPC typed end-to-end · shadcn (Base UI) · Tailwind v4
-├─ backend/   Hono REST + tRPC + Zod
+├─ backend/   Hono · tRPC data plane + 7 REST routes (auth, file contracts) · Zod
 │   ├─ engine DAG executor · state machine · gates · worktrees · merge/revert
 │   ├─ intake local board + CLI tasks (tracker-agnostic)
 │   ├─ auth   Better Auth local accounts, invitations, and per-project sign-off
