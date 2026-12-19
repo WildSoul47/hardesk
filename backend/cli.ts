@@ -18,16 +18,17 @@ import { execFileSync, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface, emitKeypressEvents } from 'node:readline';
 import { createInterface as createPrompter } from 'node:readline/promises';
+import { eq, sql } from 'drizzle-orm';
 import { makeIdentity } from './auth.js';
 import { dbError } from './db/pg.js';
-import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES } from './db.js';
+import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES, getTask, taskCounts } from './db.js';
 import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
 import { createTask, engineTick, mergeAndCloseAsync, retryTaskMerge, realAdapter, transitionTask, syncStation, TickPolicy, TickTimeoutError, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from './engine.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
 import { createHarness } from './harness/adapter.js';
 import { pmReport, statsOverviewLine, legionRoster, tasksBoardLines, askContextFor } from './report.js';
-import { startServe } from './serve.js';
+import { startServe, fullId as fullIdOf } from './serve.js';
 import { addWorkspace, listWorkspaces, removeWorkspace } from './workspace.js';
 import { parseKnowledge, appendKnowledge, searchKnowledge } from './knowledge.js';
 import { loadLedger, snapshotListeners, classifyPort, safeKillPort, executeKillPid } from './ports.js';
@@ -287,7 +288,8 @@ async function main(): Promise<void> {
       const taskId = await fullId(db, String(arg('task') ?? positionalArg(4) ?? ''));
       if (!taskId) throw new Error('用法: hardesk knowledge draft --task <taskId>');
       if (!policy?.pm) throw new Error('未声明 PM 卡：hardesk.json 加 { "pm": "<slug>" }');
-      const task = ((await db.sql`SELECT * FROM tasks WHERE id = ${taskId}`) as unknown as TaskRow[])[0];
+      const task = await getTask(db, taskId);
+      if (!task) throw new Error(`找不到任务 ${taskId}`);
       const material = (await listEvents(db, taskId))
         .filter(e => e.kind === 'cost' || e.kind === 'gate_result' || e.kind === 'state_change')
         .slice(-20)
@@ -511,11 +513,12 @@ async function main(): Promise<void> {
     if (!id) throw new Error('用法: hardesk archive <taskId>（仅终态 merged/abandoned）');
     const { db } = await resolveCfg(arg('repo'));
     const full = await fullId(db, id);
-    const t = ((await db.sql`SELECT * FROM tasks WHERE id = ${full}`) as unknown as TaskRow[])[0];
+    const t = await getTask(db, full);
     if (!t) throw new Error(`找不到任务 ${id}`);
     if (!TERMINAL_STATUSES.includes(t.status)) throw new Error(`只允许归档终态任务（当前 ${t.status}）`);
     const now = new Date().toISOString();
-    await db.sql`UPDATE tasks SET archived_at = ${now}, updated_at = ${now} WHERE id = ${full}`;
+    const tk = db.t.tasks;
+    await db.d.update(tk).set({ archived_at: now, updated_at: now }).where(eq(tk.id, full));
     await insertEvent(db, full, 'transition_note', { from: t.status, to: t.status, note: '归档（板面默认隐）' });
     console.log(`已归档 ${full.slice(0, 8)}（${t.status} 留档；板面 ?archived=1 可见）`);
     return;
@@ -525,13 +528,12 @@ async function main(): Promise<void> {
     if (!id) throw new Error('用法: hardesk revert <taskId>');
     const { cfg, db } = await resolveCfg(arg('repo'));
     const full = await fullId(db, id);
-    const task = ((await db.sql`SELECT * FROM tasks WHERE id = ${full}`) as unknown as TaskRow[])[0];
+    const task = await getTask(db, full);
     if (!task?.merge_commit) throw new Error(`任务 ${id} 无合并记录（未合并或老数据）`);
     const sha = await revertMerge(cfg, task.merge_commit);
     await insertEvent(db, task.id, 'transition_note', { from: 'merged', to: 'merged', note: `已回滚合并 ${task.merge_commit.slice(0, 12)} → revert ${sha.slice(0, 12)}` });
     // 回滚率熔断：达标自动压下 T0（Slice 2.8：带数字 reason + urgent 战报）
-    const merged = ((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status = 'merged'`) as unknown as { c: number }[])[0].c;
-    const reverted = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'transition_note' AND payload LIKE '%已回滚合并%'`) as unknown as { c: number }[])[0].c;
+    const { merged, reverted } = await taskCounts(db);
     if (shouldDowngradeAutoMerge(merged, reverted)) {
       const pct = merged > 0 ? Math.round((reverted / merged) * 100) : 0;
       const why = `回滚率 ${pct}%（已合 ${merged} 单、回滚 ${reverted} 单，阈值 ≥5 单且 ≥20%）`;
@@ -545,13 +547,8 @@ async function main(): Promise<void> {
   }
   if (cmd === 'stats') {
     const { db, policy } = await resolveCfg(arg('repo')); // policy.workflow：军团化工作流绑定（未声明=默认链）
-    const merged = ((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status = 'merged'`) as unknown as { c: number }[])[0].c;
-    const autoMerged = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind='state_change' AND payload LIKE '%"auto":true%'`) as unknown as { c: number }[])[0].c;
-    const reverted = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'transition_note' AND payload LIKE '%已回滚合并%'`) as unknown as { c: number }[])[0].c;
-    // 等人拍板：老线待签＋手搭流程停下等人（与 serve 的 statsJson 同口径）
-    const awaiting = ((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status IN ('awaiting_merge', 'awaiting_human')`) as unknown as { c: number }[])[0].c;
-    const escalated = ((await db.sql`SELECT COUNT(*)::int AS c FROM escalations WHERE status = 'open'`) as unknown as { c: number }[])[0].c;
-    const rejects = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind='gate_result' AND payload LIKE '%"gate":"review"%' AND payload LIKE '%"passed":false%'`) as unknown as { c: number }[])[0].c;
+    // 战况六项与 serve 的战况卡同一口径（db.taskCounts）
+    const { merged, autoMerged, reverted, awaiting, escalated, rejects } = await taskCounts(db);
     const autoOff = (await getSetting(db, 'autoMergeDisabled')) === '1';
     console.log(await statsOverviewLine(db, { merged, autoMerged, reverted, awaiting, escalated, rejects }, { autoOff, wf: policy.workflow })); // 总览行吸收军团：卡数+绑定链，其余区块不动
     return;
@@ -583,8 +580,9 @@ async function main(): Promise<void> {
     }
     const signed = recent.filter(t => t.status === 'merged').length - auto.length;
     console.log(`近24h：合入 ${auto.length + signed}（自动 ${auto.length} + 签字 ${signed}）｜父单聚合含内`);
-    const propTotal = ((await db.sql`SELECT COUNT(*)::int AS c FROM proposals`) as unknown as { c: number }[])[0].c;
-    const propPass = ((await db.sql`SELECT COUNT(*)::int AS c FROM proposals WHERE verdict='pass'`) as unknown as { c: number }[])[0].c;
+    const pr = db.t.proposals;
+    const propTotal = (await db.d.select({ c: sql<number>`count(*)::int` }).from(pr))[0]!.c;
+    const propPass = (await db.d.select({ c: sql<number>`count(*)::int` }).from(pr).where(eq(pr.verdict, 'pass')))[0]!.c;
     console.log(`自主提案：累计 ${propTotal}（过 ${propPass} / 毙 ${propTotal - propPass}）——hardesk proposals 看案底`);
     for (const t of auto) console.log(`  [自动] ${t.id.slice(0, 8)} ${t.title.slice(0, 40)}`);
     for (const t of (await listTasks(db, false)).filter(t => t.status === 'awaiting_merge')) console.log(`  [待签] ${t.id.slice(0, 8)} ${t.title.slice(0, 40)}`);
@@ -623,11 +621,11 @@ async function main(): Promise<void> {
   throw new Error(`未知命令 ${cmd}`);
 }
 
+/** CLI 侧的短号展开：找不到就报人话（serve 导出的 fullId 返回 null，由各自的调用方决定怎么处置） */
 async function fullId(db: DB, short: string): Promise<string> {
-  const rows = await db.sql`SELECT id FROM tasks WHERE id LIKE ${short + '%'}`;
-  const row = (rows as unknown as { id: string }[])[0];
-  if (!row) throw new Error(`找不到任务 ${short}`);
-  return row.id;
+  const id = await fullIdOf(db, short);
+  if (!id) throw new Error(`找不到任务 ${short}`);
+  return id;
 }
 
 main().then(async () => {

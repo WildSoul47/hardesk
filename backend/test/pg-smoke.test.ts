@@ -129,25 +129,27 @@ describe('PG 地基（批 0 冒烟）', () => {
     const fixtures = [[legacy, legacyLogin], [unrelated, unrelatedLogin], [crossScope, crossScopeLogin]] as const;
     try {
       await admin`CREATE DATABASE ${admin(otherDatabase)}`;
-      // 夹具的创建与清理都排在引导锁后面（2026-12-19 修）：这套夹具和真实的历史项目长得一模一样，别的测试
-      // 文件在并行 worker 里一开库，引导流程就会扫到它、当成历史项目去迁移。不拿锁的话，迁移做到一半这里
-      // 正好清场，对方就撞上「schema does not exist」（card-edit 那次假红）。拿锁后两边串行：要么迁移先做完，
-      // 要么清场先做完、对方再扫时夹具已经不在。
+      // 夹具创建不占引导锁（2026-12-19 两次返工）：引导扫描（LEGACY_PROJECTS）认出「历史项目」的关键只有
+      // 下面的 `ALTER ROLE … IN DATABASE … SET search_path`——建表、建角色这些重活儿先做（此时扫描扫不到这套
+      // 夹具），最后才打那几句。不这么做而把整个创建排进引导锁，磁盘慢时占锁数秒，所有 worker 的开库都排在后面，
+      // 这个用例自己也要开库，反被插队饿死到超时。清场同样不用锁：清场时夹具要么没人动、要么已被迁移并登记
+      // （登记过的扫描不再命中），不会撞上别人做到一半的迁移（card-edit 那次「schema does not exist」）。
+      for (const [schema, role] of fixtures) {
+        await admin.unsafe(projectDdl(schema));
+        await admin.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
+        await admin`GRANT hardesk TO ${admin(role)}`;
+      }
+      await admin`INSERT INTO ${admin(legacy)}.settings VALUES ('legacy', 'preserved')`;
+      await admin`GRANT TRUNCATE ON ${admin(legacy)}.settings TO ${admin(legacyLogin)}`;
+      // public 认证表是全库共享的：并行的别的测试文件一开库，就在引导锁保护的事务里对它做 REVOKE（grantDdl）。
+      // 这一句授权排到引导锁后面，否则撞出 tuple concurrently updated（2026-12-09 CI 偶发红）。
       await admin.begin(async (tx) => {
         await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
-        for (const [schema, role] of fixtures) {
-          await tx.unsafe(projectDdl(schema));
-          await tx.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
-          await tx`GRANT hardesk TO ${tx(role)}`;
-        }
-        await tx`ALTER ROLE ${tx(legacyLogin)} IN DATABASE ${tx(context.database)} SET search_path TO ${tx(legacy)}`;
-        await tx`ALTER ROLE ${tx(crossScopeLogin)} IN DATABASE ${tx(context.database)} SET search_path TO ${tx(crossScope)}`;
-        await tx`INSERT INTO ${tx(legacy)}.settings VALUES ('legacy', 'preserved')`;
-        await tx`GRANT TRUNCATE ON ${tx(legacy)}.settings TO ${tx(legacyLogin)}`;
-        // public 认证表是全库共享的：并行的别的测试文件一开库，就在引导锁保护的事务里对它做 REVOKE（grantDdl）。
-        // 授权同样排到引导锁后面，否则撞出 tuple concurrently updated（2026-12-09 CI 偶发红）。
         await tx`GRANT SELECT ON public.hardesk_auth_secret TO ${tx(legacyLogin)}`;
       });
+      // 现在才让这两个角色「像」历史项目（扫描命中所需的最后一块）；随后的开库随即触发迁移
+      await admin`ALTER ROLE ${admin(legacyLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(legacy)}`;
+      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(crossScope)}`;
       await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
 
       await openPg(trigger); // no call to openPg(legacyProject) yet
@@ -168,14 +170,10 @@ describe('PG 地基（批 0 冒烟）', () => {
       await dropPg(trigger);
       await dropPg(legacyProject);
       await admin`DROP DATABASE IF EXISTS ${admin(otherDatabase)}`;
-      // 清场同样排在引导锁后面（见创建处注释）：与别的 worker 的历史角色迁移串行
-      await admin.begin(async (tx) => {
-        await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
-        for (const [schema, role] of fixtures) {
-          await tx`DROP SCHEMA IF EXISTS ${tx(schema)} CASCADE`;
-          await tx`DROP ROLE IF EXISTS ${tx(role)}`;
-        }
-      });
+      for (const [schema, role] of fixtures) {
+        await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`;
+        await admin`DROP ROLE IF EXISTS ${admin(role)}`;
+      }
       if (!legacyOwner.present) await admin`DROP ROLE hardesk`;
     }
   }, 30_000);

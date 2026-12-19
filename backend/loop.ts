@@ -7,10 +7,14 @@
 // ② watchdog 被动探活：不监听端口不常驻不写心跳（并行会话纪律），外部 schtasks/cron 驱动。
 //    三分支：新鲜→退出；超时+有非终态任务→记事件+detached 拉起新 start；从无心跳→提示不动。
 // ③ 重启命令镜像仓库现行启动习惯：npx tsx --env-file=.env src/cli.ts start --repo <root>。
+// 批 6 数据层重写：settings 表的读写与三段事务（认领/心跳/释放）全走 Drizzle 构造器；事务经 d.transaction
+// （底层仍是 sql.begin：独占连接并进 postgres:pool 仪表，与原先一致）。
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { DB, getSetting, insertEvent, listTasks, setSetting } from './db.js';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { getSetting, insertEvent, listTasks, setSetting } from './db.js';
+import type { DbHandle } from './db/pg.js';
 import { randomUUID } from 'node:crypto';
 
 export const HEARTBEAT_KEY = 'loop_heartbeat';
@@ -24,9 +28,9 @@ export const DEFAULT_GRACE_MS = 360_000;
 
 const LOOP_OWNER_KEY = 'loop_owner';
 
-export async function readLoopStatus(db: DB): Promise<{ heartbeat: string | null; loopRunning: boolean }> {
-  const rows = await db.sql<{ key: string; value: string }[]>`
-    SELECT key, value FROM settings WHERE key IN (${HEARTBEAT_KEY}, ${LOOP_STOPPED_KEY})`;
+export async function readLoopStatus(db: DbHandle): Promise<{ heartbeat: string | null; loopRunning: boolean }> {
+  const s = db.t.settings;
+  const rows = await db.d.select({ key: s.key, value: s.value }).from(s).where(inArray(s.key, [HEARTBEAT_KEY, LOOP_STOPPED_KEY]));
   const times = Object.fromEntries(rows.map(r => [r.key, r.value]));
   const heartbeat = times[HEARTBEAT_KEY] ?? null;
   const time = Date.parse(heartbeat ?? '');
@@ -34,37 +38,45 @@ export async function readLoopStatus(db: DB): Promise<{ heartbeat: string | null
 }
 
 /** Claim the single project worker without reserving a connection across an engine tick. */
-export async function claimLoop(db: DB): Promise<(() => Promise<void>) & { beat: () => Promise<boolean> }> {
+export async function claimLoop(db: DbHandle): Promise<(() => Promise<void>) & { beat: () => Promise<boolean> }> {
   const token = randomUUID();
   const value = (time: string) => `${token}|${time}`;
-  await db.sql.begin(async sql => {
+  const s = db.t.settings;
+  await db.d.transaction(async (tx) => {
     const time = new Date().toISOString();
     const cutoff = new Date(Date.now() - DEFAULT_GRACE_MS).toISOString();
-    const acquired = await sql`
-      INSERT INTO settings (key, value) VALUES (${LOOP_OWNER_KEY}, ${value(time)})
-      ON CONFLICT (key) DO UPDATE SET value = excluded.value
-        WHERE split_part(settings.value, '|', 2) < ${cutoff}
-      RETURNING key`;
+    const acquired = await tx.insert(s).values({ key: LOOP_OWNER_KEY, value: value(time) })
+      .onConflictDoUpdate({
+        target: s.key,
+        set: { value: value(time) },
+        setWhere: sql`split_part(${s.value}, '|', 2) < ${cutoff}`,
+      })
+      .returning({ key: s.key });
     if (!acquired.length) throw new Error('此项目的执行引擎已在运行，请勿重复启动');
-    await sql`INSERT INTO settings (key, value) VALUES (${LOOP_PID_KEY}, ${String(process.pid)}), (${HEARTBEAT_KEY}, ${time})
-      ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
-    await sql`DELETE FROM settings WHERE key = ${LOOP_STOPPED_KEY}`;
+    await tx.insert(s).values([
+      { key: LOOP_PID_KEY, value: String(process.pid) },
+      { key: HEARTBEAT_KEY, value: time },
+    ]).onConflictDoUpdate({ target: s.key, set: { value: sql`excluded.value` } });
+    await tx.delete(s).where(eq(s.key, LOOP_STOPPED_KEY));
   });
-  const beat = () => db.sql.begin(async sql => {
+  const beat = () => db.d.transaction(async (tx) => {
     const time = new Date().toISOString();
-    const claimed = await sql`UPDATE settings SET value = ${value(time)}
-      WHERE key = ${LOOP_OWNER_KEY} AND split_part(value, '|', 1) = ${token} RETURNING key`;
+    const claimed = await tx.update(s).set({ value: value(time) })
+      .where(and(eq(s.key, LOOP_OWNER_KEY), sql`split_part(${s.value}, '|', 1) = ${token}`))
+      .returning({ key: s.key });
     if (!claimed.length) return false;
-    await sql`UPDATE settings SET value = ${time} WHERE key = ${HEARTBEAT_KEY}`;
+    await tx.update(s).set({ value: time }).where(eq(s.key, HEARTBEAT_KEY));
     return true;
   });
   const close = async () => {
-    await db.sql.begin(async sql => {
-      const claimed = await sql`DELETE FROM settings WHERE key = ${LOOP_OWNER_KEY} AND split_part(value, '|', 1) = ${token} RETURNING key`;
+    await db.d.transaction(async (tx) => {
+      const claimed = await tx.delete(s)
+        .where(and(eq(s.key, LOOP_OWNER_KEY), sql`split_part(${s.value}, '|', 1) = ${token}`))
+        .returning({ key: s.key });
       if (!claimed.length) return;
-      await sql`DELETE FROM settings WHERE key = ${LOOP_PID_KEY}`;
-      await sql`INSERT INTO settings (key, value) VALUES (${LOOP_STOPPED_KEY}, ${new Date().toISOString()})
-        ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+      await tx.delete(s).where(eq(s.key, LOOP_PID_KEY));
+      await tx.insert(s).values({ key: LOOP_STOPPED_KEY, value: new Date().toISOString() })
+        .onConflictDoUpdate({ target: s.key, set: { value: sql`excluded.value` } });
     });
   };
   return Object.assign(close, { beat });
@@ -75,9 +87,9 @@ export interface StopLoopResult { stopped: boolean; detail: string }
 /** 整树停循环：Windows taskkill /T /F（杀穿 zcode 孙进程），其他平台进程组 kill。
  *  killImpl 可注入（测试）；杀后验尸（process.kill(pid,0)）——报成功必须真死。
  *  实证坑：execFileSync('taskkill') 无 .exe 在 Windows ENOENT 被吞=假成功，故全路径。 */
-export async function stopLoop(db: DB, killImpl?: (pid: number) => void, expectedPid?: number): Promise<StopLoopResult> {
-  const rows = await db.sql<{ key: string; value: string }[]>`
-    SELECT key, value FROM settings WHERE key IN (${LOOP_PID_KEY}, ${LOOP_OWNER_KEY})`;
+export async function stopLoop(db: DbHandle, killImpl?: (pid: number) => void, expectedPid?: number): Promise<StopLoopResult> {
+  const s = db.t.settings;
+  const rows = await db.d.select({ key: s.key, value: s.value }).from(s).where(inArray(s.key, [LOOP_PID_KEY, LOOP_OWNER_KEY]));
   const settings = Object.fromEntries(rows.map(r => [r.key, r.value]));
   const raw = settings[LOOP_PID_KEY];
   const pid = raw ? Number(raw) : NaN;
@@ -102,37 +114,39 @@ export async function stopLoop(db: DB, killImpl?: (pid: number) => void, expecte
   } catch (err) {
     return { stopped: false, detail: `停止失败：${err instanceof Error ? err.message : String(err)}——手动执行 taskkill /T /F /PID ${pid}` };
   }
-  await db.sql.begin(async sql => {
+  await db.d.transaction(async (tx) => {
     if (owner) {
-      const released = await sql`DELETE FROM settings WHERE key = ${LOOP_OWNER_KEY} AND split_part(value, '|', 1) = ${owner} RETURNING key`;
+      const released = await tx.delete(s)
+        .where(and(eq(s.key, LOOP_OWNER_KEY), sql`split_part(${s.value}, '|', 1) = ${owner}`))
+        .returning({ key: s.key });
       if (!released.length) return; // 已退出或已有新一轮，不覆写新状态
     } else {
-      const active = await sql`SELECT 1 FROM settings WHERE key = ${LOOP_OWNER_KEY}`;
+      const active = await tx.select({ key: s.key }).from(s).where(eq(s.key, LOOP_OWNER_KEY));
       if (active.length) return;
     }
-    await sql`DELETE FROM settings WHERE key = ${LOOP_PID_KEY} AND value = ${raw}`;
-    await sql`INSERT INTO settings (key, value) VALUES (${LOOP_STOPPED_KEY}, ${new Date().toISOString()})
-      ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    await tx.delete(s).where(and(eq(s.key, LOOP_PID_KEY), eq(s.value, raw)));
+    await tx.insert(s).values({ key: LOOP_STOPPED_KEY, value: new Date().toISOString() })
+      .onConflictDoUpdate({ target: s.key, set: { value: sql`excluded.value` } });
   });
   return { stopped: true, detail: `已整树停止循环进程 ${pid}（含在途子进程）` };
 }
 
 /** start 循环每拍/定时刷新调用：写心跳（ISO 时间戳） */
-export async function writeHeartbeat(db: DB): Promise<string> {
+export async function writeHeartbeat(db: DbHandle): Promise<string> {
   const ts = new Date().toISOString();
   await setSetting(db, HEARTBEAT_KEY, ts);
   return ts;
 }
 
 /** 循环退出路径（SIGINT/SIGTERM 优雅停机）留痕 */
-export async function markLoopStopped(db: DB): Promise<string> {
+export async function markLoopStopped(db: DbHandle): Promise<string> {
   const ts = new Date().toISOString();
   await setSetting(db, LOOP_STOPPED_KEY, ts);
   return ts;
 }
 
 /** 读心跳：无记录或不可解析返回 null（不可解析按无记录处理，不触发重启） */
-export async function readHeartbeat(db: DB, now: number = Date.now()): Promise<{ ts: string; ageMs: number } | null> {
+export async function readHeartbeat(db: DbHandle, now: number = Date.now()): Promise<{ ts: string; ageMs: number } | null> {
   const raw = await getSetting(db, HEARTBEAT_KEY);
   if (!raw) return null;
   const t = Date.parse(raw);
@@ -162,7 +176,7 @@ export type WatchdogVerdict = 'fresh' | 'no-heartbeat' | 'stale-idle' | 'restart
  * - restarted：心跳超时 + 有非终态任务 → 记 events(kind=watchdog_restart) + detached 拉起新 start
  */
 export async function runWatchdog(opts: {
-  db: DB;
+  db: DbHandle;
   repoRoot: string;
   graceMs?: number;
   now?: number;

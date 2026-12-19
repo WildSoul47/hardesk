@@ -4,7 +4,7 @@
 // 批 6：全部读写走 Drizzle 查询构造器（本文件不再有手写 SQL）。行类型由表定义推导（backend/db/project-schema.ts，
 // 属性名=列名），读出的行与原先 SELECT * 逐一同形；JSON 文本列（事件载荷、卡片的 props/mcps/skills、产物 files）
 // 仍在访问函数里解析。各函数只依赖句柄的 d（构造器）与 t（表对象）——根句柄与事务句柄都能传（见 pg.ts 的 DbHandle）。
-import { and, asc, desc, eq, gte, inArray, isNotNull, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, sql, type SQL } from 'drizzle-orm';
 import { resolveZcodeEntrySafe, resolveZcodeBuiltinProviderConfig, resolveZcodePersonalProviderConfig } from './harness/zcode.js';
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
 import type { AgentMode, AgentSource, AgentStatus, BriefPriority, BriefStatus, BriefType, ProfileRole, ProfileStatus, ProjectSchema, TaskStatus } from './db/project-schema.js';
@@ -392,6 +392,26 @@ export async function recordOp(
     ...(opts.skills?.length ? { skills: opts.skills } : {}),
     ...(opts.extra ?? {}),
   });
+}
+
+// —— 战况计数（Slice 3.5 起多处各抄一份；批 6 收成一处：serve 的战况卡、CLI stats、回滚熔断、tRPC revert 共用）———
+
+/** 口径（与原 serve.statsJson / CLI stats 逐条相同）：
+ *  merged=已合入任务数；autoMerged=自动合入（state_change 事件带 auto:true）；reverted=回滚合并次数
+ *  （transition_note 文案「已回滚合并」——回滚率熔断的 LIKE 统计口径，勿改文案）；
+ *  awaiting=等人拍板（老线待签 + 手搭流程停下等人）；escalated=未决升级单；rejects=评审闸未过次数 */
+export async function taskCounts(db: DbHandle): Promise<{ merged: number; autoMerged: number; reverted: number; awaiting: number; escalated: number; rejects: number }> {
+  const { tasks: tk, events: ev, escalations: es } = db.t;
+  const count = async (table: typeof tk | typeof ev | typeof es, where: SQL | undefined) =>
+    (await db.d.select({ c: sql<number>`count(*)::int` }).from(table).where(where))[0]!.c;
+  return {
+    merged: await count(tk, eq(tk.status, 'merged')),
+    autoMerged: await count(ev, and(eq(ev.kind, 'state_change'), like(ev.payload, '%"auto":true%'))),
+    reverted: await count(ev, and(eq(ev.kind, 'transition_note'), like(ev.payload, '%已回滚合并%'))),
+    awaiting: await count(tk, inArray(tk.status, ['awaiting_merge', 'awaiting_human'])),
+    escalated: await count(es, eq(es.status, 'open')),
+    rejects: await count(ev, and(eq(ev.kind, 'gate_result'), like(ev.payload, '%"gate":"review"%'), like(ev.payload, '%"passed":false%'))),
+  };
 }
 
 // —— Agent 卡注册表（军团化地基）———
