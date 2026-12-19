@@ -4,6 +4,7 @@
 import { t, bad, contract, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../schemas/common.js';
 import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../schemas/board.js';
+import { desc, eq, isNotNull, sql } from 'drizzle-orm';
 import {
   listAgents, listProposals, proposerStatus, listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
 } from '../../db.js';
@@ -119,12 +120,18 @@ export function boardProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         // 成本对比（Slice 3.5）：stage×模型 聚合，credit 口径优先（÷1.5 zcode 加成/÷1.0 pi）
         const mult = (har: string | null) => (har === 'pi' ? 1 : 1.5);
-        const rows = (await proj.db.sql`
-          SELECT stage, model_ref, harness, COUNT(*)::int n,
-                 COALESCE(SUM(input_tokens),0)::float i, COALESCE(SUM(output_tokens),0)::float o,
-                 AVG(duration_ms)::float avg_ms, AVG(ok)::float ok_rate, AVG(score)::float avg_score
-          FROM operations GROUP BY stage, model_ref, harness ORDER BY (COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0)) DESC`) as unknown as any[];
-        const workflowOf = (await proj.db.sql`SELECT workflow, COUNT(*)::int c FROM tasks WHERE workflow IS NOT NULL GROUP BY workflow`) as unknown as any[];
+        const op = proj.db.t.operations;
+        const rows = await proj.db.d.select({
+          stage: op.stage, model_ref: op.model_ref, harness: op.harness,
+          n: sql<number>`count(*)::int`,
+          i: sql<number>`coalesce(sum(${op.input_tokens}), 0)::float`, o: sql<number>`coalesce(sum(${op.output_tokens}), 0)::float`,
+          avg_ms: sql<number | null>`avg(${op.duration_ms})::float`, ok_rate: sql<number | null>`avg(${op.ok})::float`, avg_score: sql<number | null>`avg(${op.score})::float`,
+        }).from(op).groupBy(op.stage, op.model_ref, op.harness)
+          .orderBy(desc(sql`(coalesce(sum(${op.input_tokens}), 0) + coalesce(sum(${op.output_tokens}), 0))`)); // 花得多的排前
+        const tk = proj.db.t.tasks;
+        // WHERE workflow IS NOT NULL 已经滤掉空值；类型上把这个不变量说出来（页面的标签参数只收字符串）
+        const workflowOf = (await proj.db.d.select({ workflow: tk.workflow, c: sql<number>`count(*)::int` }).from(tk)
+          .where(isNotNull(tk.workflow)).groupBy(tk.workflow)).map(w => ({ workflow: w.workflow as string, c: w.c }));
         return {
           rows: rows.map(r => ({
             stage: r.stage,
@@ -169,7 +176,8 @@ export function boardProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
-        const task = ((await proj.db.sql`SELECT id, title, status FROM tasks WHERE id = ${id}`) as unknown as { id: string; title: string; status: string }[])[0];
+        const tk = proj.db.t.tasks;
+        const [task] = await proj.db.d.select({ id: tk.id, title: tk.title, status: tk.status }).from(tk).where(eq(tk.id, id));
         return { task, draft: await latestDecomposeDraft(proj.db, id) };
       }),
     events: t.procedure

@@ -23,9 +23,10 @@ import { createAdaptorServer } from '@hono/node-server';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { buildAppRouter } from './trpc/router.js';
+import { and, desc, eq, gte, like, sql } from 'drizzle-orm';
 import { putConfigInput, workflowDocInput } from './trpc/schemas/settings.js';
 import { workflowShape } from './trpc/schemas/board.js';
-import { DB, listTasks, listEvents, listAgents, getSetting, openUrgentBriefs, TaskRow } from './db.js';
+import { DB, listTasks, listEvents, listAgents, getSetting, openUrgentBriefs, taskCounts, TaskRow } from './db.js';
 import { foldGateStatus, TickPolicy } from './engine.js';
 import { mergeLeases } from './merge-lock.js';
 import { RepoConfig } from './worktree.js';
@@ -34,7 +35,7 @@ import { createHarness, type HarnessAdapter, type HarnessKind } from './harness/
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
-import { dbError } from './db/pg.js';
+import { dbError, type DbHandle } from './db/pg.js';
 import { ContractError } from './contract-error.js';
 import { createArConfigStore, pgArConfigPort, type ArConfigStore } from './ar-config.js';
 import type { ArRun } from './ar.js';
@@ -168,9 +169,9 @@ function contractBody(err: ContractError): Record<string, unknown> {
 // AR 请求体上限（tRPC arCreate/arAct 在 procedure 入口守；REST 轨已退役，常量留给 router 用）
 export const AR_MAX_BODY_BYTES = 1024 * 1024;
 
-export async function fullId(db: DB, short: string): Promise<string | null> {
-  const rows = await db.sql`SELECT id FROM tasks WHERE id LIKE ${short + '%'}`;
-  const row = (rows as unknown as { id: string }[])[0];
+export async function fullId(db: DbHandle, short: string): Promise<string | null> {
+  const tk = db.t.tasks;
+  const [row] = await db.d.select({ id: tk.id }).from(tk).where(like(tk.id, `${short}%`));
   return row?.id ?? null;
 }
 
@@ -195,20 +196,23 @@ export interface BoardTask {
   merging: { since: string } | null;
 }
 
-export async function boardJson(db: DB, includeArchived = false): Promise<BoardTask[]> {
+export async function boardJson(db: DbHandle, includeArchived = false): Promise<BoardTask[]> {
   const tasks = (await listTasks(db, false)).filter(t => includeArchived || !t.archived_at); // Slice 2.8：归档正交——默认不显，?archived=1 全见
-  const esc = (await db.sql`SELECT task_id, severity FROM escalations WHERE status='open'`) as unknown as any[];
+  const { escalations: es, events: ev } = db.t;
+  const esc = await db.d.select({ task_id: es.task_id, severity: es.severity }).from(es).where(eq(es.status, 'open'));
   const merging = await mergeLeases(db); // 活租约（含 CLI 独立进程持有的）：瞬态信号同源
   const skillsOf = async (taskId: string): Promise<string[]> => { // Slice 3.5：任务最近一次带技能的工位（显形徽章）
-    const evs = (await db.sql`SELECT payload FROM events WHERE task_id=${taskId} AND kind='cost' ORDER BY id DESC LIMIT 20`) as unknown as any[];
+    const evs = await db.d.select({ payload: ev.payload }).from(ev)
+      .where(and(eq(ev.task_id, taskId), eq(ev.kind, 'cost'))).orderBy(desc(ev.id)).limit(20);
     for (const e of evs) { try { const p = JSON.parse(e.payload); if (Array.isArray(p.skills) && p.skills.length > 0) return p.skills; } catch { /* 跳过 */ } }
     return [];
   };
   const integrationOf = async (taskId: string) => { // 整合判定书取最近一份（无则 null；板面一行一签不堆历史）
-    const rs = (await db.sql`SELECT payload FROM events WHERE task_id=${taskId} AND kind='integration_verdict' ORDER BY id DESC LIMIT 1`) as unknown as any[];
-    if (!rs.length) return null;
+    const [rs] = await db.d.select({ payload: ev.payload }).from(ev)
+      .where(and(eq(ev.task_id, taskId), eq(ev.kind, 'integration_verdict'))).orderBy(desc(ev.id)).limit(1);
+    if (!rs) return null;
     try {
-      const p = JSON.parse(rs[0].payload);
+      const p = JSON.parse(rs.payload);
       return { strategy: String(p.strategy ?? ''), intents: { base: String(p.intents?.base ?? ''), branch: String(p.intents?.branch ?? '') }, safety: String(p.safety ?? ''), verification: String(p.verification ?? ''), ...(p.resolution ? { resolution: String(p.resolution) } : {}) };
     } catch { return null; }
   };
@@ -258,20 +262,20 @@ export interface StatsJson {
   projectName: string;
 }
 
-export async function statsJson(db: DB, policy?: TickPolicy, cfg?: RepoConfig): Promise<StatsJson> {
-  const merged = ((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status = 'merged'`) as unknown as { c: number }[])[0].c;
-  const autoMerged = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind='state_change' AND payload LIKE '%"auto":true%'`) as unknown as { c: number }[])[0].c;
-  const reverted = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'transition_note' AND payload LIKE '%已回滚合并%'`) as unknown as { c: number }[])[0].c;
-  // 等人拍板的单：老线的待签（awaiting_merge）＋手搭流程里停下等人的（awaiting_human——人工签收、交付不齐、
-  // 连续退回……都要人拍板）。以前只数 awaiting_merge，手搭流程停在人工节点时看板「待签」仍是 0（2026-12-04 验收踩到）
-  const awaiting = ((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status IN ('awaiting_merge', 'awaiting_human')`) as unknown as { c: number }[])[0].c;
-  const escalated = ((await db.sql`SELECT COUNT(*)::int AS c FROM escalations WHERE status = 'open'`) as unknown as { c: number }[])[0].c;
-  const rejects = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind='gate_result' AND payload LIKE '%"gate":"review"%' AND payload LIKE '%"passed":false%'`) as unknown as { c: number }[])[0].c;
+export async function statsJson(db: DbHandle, policy?: TickPolicy, cfg?: RepoConfig): Promise<StatsJson> {
+  // 战况六格收成 db.taskCounts（CLI stats、回滚熔断、tRPC revert 同一口径）。等人拍板的单含手搭流程里停下等人的
+  // （awaiting_human）——以前只数 awaiting_merge，手搭流程停在人工节点时看板「待签」仍是 0（2026-12-04 验收踩到）
+  const { merged, autoMerged, reverted, awaiting, escalated, rejects } = await taskCounts(db);
   // Slice 2.8：战报与台账（human-waiting 判据 + 24h 执行/成本）
   const openUrgent = await openUrgentBriefs(db);
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  const ops = ((await db.sql`SELECT COUNT(*)::int AS c, COALESCE(SUM(input_tokens),0)::float i, COALESCE(SUM(output_tokens),0)::float o FROM operations WHERE created_at >= ${since}`) as unknown as any[])[0];
-  const lastOp = ((await db.sql`SELECT created_at FROM operations ORDER BY id DESC LIMIT 1`) as unknown as any[])[0]?.created_at ?? null;
+  const op = db.t.operations;
+  const [ops] = await db.d.select({
+    c: sql<number>`count(*)::int`,
+    i: sql<number>`coalesce(sum(${op.input_tokens}), 0)::float`,
+    o: sql<number>`coalesce(sum(${op.output_tokens}), 0)::float`,
+  }).from(op).where(gte(op.created_at, since));
+  const lastOp = (await db.d.select({ created_at: op.created_at }).from(op).orderBy(desc(op.id)).limit(1))[0]?.created_at ?? null;
   const autoOff = (await getSetting(db, 'autoMergeDisabled')) === '1';
   return {
     merged, autoMerged, signed: merged - autoMerged, reverted, awaiting, escalated, rejects,
@@ -280,7 +284,7 @@ export async function statsJson(db: DB, policy?: TickPolicy, cfg?: RepoConfig): 
     workflow: policy?.workflow ? '自定义' : '默认链',
     ...await readLoopStatus(db),
     openUrgent,
-    ops24h: ops.c, tokens24h: { input: ops.i, output: ops.o }, lastOpAt: lastOp,
+    ops24h: ops!.c, tokens24h: { input: ops!.i, output: ops!.o }, lastOpAt: lastOp,
     credits24h: await creditsOf(db, since), // Slice 3.5：额度口径（÷1.5 zcode 加成/÷1.0 pi）
     projectName: cfg ? path.basename(cfg.repoRoot) : 'hardesk', // 桥退役：项目名=仓目录名（Plane 拉取轨已删）
   };
@@ -288,12 +292,12 @@ export async function statsJson(db: DB, policy?: TickPolicy, cfg?: RepoConfig): 
 
 /** Slice 3.5 额度换算：GLM 自家 plan 走 zcode=加成通道（1 credit 花 1.5 用量→÷1.5）；pi 直连 1:1。
  *  轨道判据=ops.harness（存量 NULL 视同 zcode——M11 后全程 zcode 实况）。 */
-export async function creditsOf(db: DB, since?: string): Promise<number> {
+export async function creditsOf(db: DbHandle, since?: string): Promise<number> {
   const mult = (h: string | null) => (h === 'pi' ? 1 : 1.5);
-  const rows = since
-    ? await db.sql`SELECT harness, input_tokens i, output_tokens o FROM operations WHERE created_at >= ${since}`
-    : await db.sql`SELECT harness, input_tokens i, output_tokens o FROM operations`;
-  return (rows as unknown as any[]).reduce((sum, r) => sum + (r.i + r.o) / mult(r.harness), 0);
+  const op = db.t.operations;
+  const query = db.d.select({ harness: op.harness, i: op.input_tokens, o: op.output_tokens }).from(op);
+  const rows = since ? await query.where(gte(op.created_at, since)) : await query;
+  return rows.reduce((sum, r) => sum + ((r.i ?? 0) + (r.o ?? 0)) / mult(r.harness), 0);
 }
 
 /** 日报（批 4 tRPC 起给类型；字段与 digestJson 字面量编译期对齐） */
@@ -304,7 +308,7 @@ export interface DigestJson {
   report: PmReport;
 }
 
-export async function digestJson(db: DB, pmSlug?: string): Promise<DigestJson> {
+export async function digestJson(db: DbHandle, pmSlug?: string): Promise<DigestJson> {
   const day = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 10);
   const recent = (await listTasks(db, false)).filter(t => t.updated_at >= day);
   const auto: TaskRow[] = [];

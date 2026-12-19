@@ -1,5 +1,6 @@
 // 设置页数据契约（平移自 Vue 版 settings/index.vue + ProviderCard.vue 的接口定义）。
 import type { ModelThinking } from '@/lib/thinking'
+import type { Outputs } from '@/lib/trpc'
 
 /** tRPC harnessList → harness.providers[] */
 export interface HarnessProvider {
@@ -96,21 +97,10 @@ export interface StatsInfo {
   tokens24h?: { input: number; output: number }
 }
 
-/** tRPC opsInsights → rows[]（使用统计表取前 10） */
-export interface InsightRow {
-  stage: string
-  model: string
-  harness: string
-  n: number
-  credits: number
-  inTokens: number
-  outTokens: number
-}
-export interface InsightsResponse {
-  rows: InsightRow[]
-  byWorkflow: { workflow: string; c: number }[]
-  creditsTotal: number
-}
+/** tRPC opsInsights → rows[]（使用统计表取前 10）。从 tRPC 输出推导，不再手抄：工位（stage）在库里是可空列——
+ *  没记工位的台账行界面显示「—」。原先手抄成 stage: string，批 6 行类型换成表定义推导后当场对不上。 */
+export type InsightRow = Outputs['opsInsights']['rows'][number]
+export type InsightsResponse = Outputs['opsInsights']
 
 /** 平台设置登记的命令（config.commands；脚本节点从这里按名称选） */
 export interface RegisteredCommand {

@@ -1,4 +1,5 @@
 // tRPC 任务动作面（批 2 从 router.ts 拆出；12 个既有 procedure 逐字保留 + 1 个新增 addMaterials）。
+import { eq } from 'drizzle-orm';
 import { t, bad, fail, type TrpcCore } from '../base.js';
 import { byIdInput } from '../schemas/common.js';
 import {
@@ -6,7 +7,7 @@ import {
 } from '../schemas/tasks.js';
 import {
   TaskRow, TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
-  insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp,
+  insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp, taskCounts,
 } from '../../db.js';
 import {
   createTask, resolveSlot, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff, resolveDecompose, resolveNovel,
@@ -158,15 +159,14 @@ export function tasksProcedures(core: TrpcCore) {
         const { proj, viewer } = await open(ctx.viewer, 'manage', input.project);
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
-        const task = ((await proj.db.sql`SELECT * FROM tasks WHERE id = ${id}`) as unknown as TaskRow[])[0];
+        const task = await getTask(proj.db, id);
         if (!task?.merge_commit) bad(`任务 ${input.id} 无合并记录（未合并或老数据）`);
         try {
           const sha = await revertMerge(proj.cfg, task.merge_commit);
           // 留痕双轨：human_decision 审计行（与判官动词同面）+ transition_note（回滚率 LIKE 统计口径，勿改文案）
           await recordHumanDecision(proj.db, task.id, 'revert', judgeOf(viewer, proj), { sha, mergeCommit: task.merge_commit });
           await insertEvent(proj.db, task.id, 'transition_note', { from: 'merged', to: 'merged', note: `已回滚合并 ${task.merge_commit.slice(0, 12)} → revert ${sha.slice(0, 12)}`, actor: judgeOf(viewer, proj) });
-          const merged = ((await proj.db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE status = 'merged'`) as unknown as { c: number }[])[0].c;
-          const reverted = ((await proj.db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'transition_note' AND payload LIKE '%已回滚合并%'`) as unknown as { c: number }[])[0].c;
+          const { merged, reverted } = await taskCounts(proj.db);
           if (shouldDowngradeAutoMerge(merged, reverted)) {
             // Slice 2.8：熔断留数字（镜像 proposerPausedReason）+ urgent 战报（human-waiting 卡自动提案）
             const pct = merged > 0 ? Math.round((reverted / merged) * 100) : 0;
@@ -210,11 +210,12 @@ export function tasksProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'file', input.project);
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
-        const tk = ((await proj.db.sql`SELECT * FROM tasks WHERE id = ${id}`) as unknown as TaskRow[])[0];
+        const tk = await getTask(proj.db, id);
         if (!tk) bad(`找不到任务 ${input.id}`);
         if (!TERMINAL_STATUSES.includes(tk.status)) bad(`只允许归档终态任务（当前 ${tk.status}；做完留档用归档，废弃走 abandoned）`);
         const now = new Date().toISOString();
-        await proj.db.sql`UPDATE tasks SET archived_at = ${now}, updated_at = ${now} WHERE id = ${id}`;
+        const tasks = proj.db.t.tasks;
+        await proj.db.d.update(tasks).set({ archived_at: now, updated_at: now }).where(eq(tasks.id, id));
         await insertEvent(proj.db, id, 'transition_note', { from: tk.status, to: tk.status, note: '归档（板面默认隐）' });
         return { archived: id, archivedAt: now };
       }),

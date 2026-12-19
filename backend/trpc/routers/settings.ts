@@ -3,6 +3,7 @@
 // 新增 8 个：validateWorkflow、harnessProvidersSave、harnessList、mcpCreate、mcpUpdate、mcpDiscover、mcpApprove、mcpEmergencyDisable。
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import { t, bad, fail, failStatus, contract, contractSync, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../schemas/common.js';
 import {
@@ -138,10 +139,11 @@ export function settingsProcedures(core: TrpcCore) {
         await resolveHrProposal(proj.db, evId, input.action);
         if (input.action === 'approve') {
           // 找提案→把 proposals 应用到 hardesk.json（走 putConfig 同一校验链）
-          const ev = ((await proj.db.sql`SELECT payload FROM events WHERE id = ${evId}`) as unknown as any[])[0];
-          if (ev) {
+          const ev = proj.db.t.events;
+          const [found] = await proj.db.d.select({ payload: ev.payload }).from(ev).where(eq(ev.id, evId));
+          if (found) {
             try {
-              const parsed = JSON.parse(ev.payload) as HrAnalysisResult;
+              const parsed = JSON.parse(found.payload) as HrAnalysisResult;
               const conf = JSON.parse(readFileSync(path.join(proj.cfg.repoRoot, 'hardesk.json'), 'utf8'));
               for (const prop of parsed.proposals) {
                 const idx = (conf.agents ?? []).findIndex((a: any) => a.slug === prop.card.slug);

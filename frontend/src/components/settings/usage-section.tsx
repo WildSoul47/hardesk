@@ -48,7 +48,7 @@ export function UsageSection({ stats, insightRows }: { stats: StatsInfo | undefi
             <TableBody>
               {rows.map((r, i) => (
                 <TableRow key={i}>
-                  <TableCell>{r.stage}</TableCell>
+                  <TableCell>{r.stage ?? '—'}</TableCell>
                   <TableCell className="font-mono text-xs">{r.model}</TableCell>
                   <TableCell>{r.harness}</TableCell>
                   <TableCell className="text-right tabular-nums">{r.n}</TableCell>
