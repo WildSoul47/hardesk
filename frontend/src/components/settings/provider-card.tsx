@@ -36,6 +36,8 @@ export function ProviderCard(p: ProviderCardProps) {
   const [revealKey, setRevealKey] = useState(false)
 
   const { provider: pr, draft: d } = p
+  // 探测结果是联合类型：只有真连上去的那一支带 models（「已保存的 key 不发往未保存地址」的拒发分支只有 detail）
+  const found = p.probe && 'models' in p.probe ? p.probe.models ?? [] : []
   const creating = p.creating
   const isNew = creating !== undefined
   // 思考档位：只比还在模型表里的声明（移出模型表的旧声明不算未保存改动）
@@ -198,7 +200,7 @@ export function ProviderCard(p: ProviderCardProps) {
                 {t('page.settings.provider.addModel')}
               </Button>
             </div>
-            {(p.probe?.models?.length ?? 0) > 0 && (
+            {found.length > 0 && (
               <div className="text-xs">
                 <button
                   type="button"
@@ -206,11 +208,11 @@ export function ProviderCard(p: ProviderCardProps) {
                   onClick={() => p.onDraftChange({ showFound: !d.showFound })}
                 >
                   {d.showFound ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                  {t('page.settings.provider.foundToggle', { n: p.probe?.models?.length })}
+                  {t('page.settings.provider.foundToggle', { n: found.length })}
                 </button>
                 {d.showFound && (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {(p.probe?.models ?? []).map(m => {
+                    {found.map(m => {
                       const on = d.models.includes(m)
                       return (
                         <button

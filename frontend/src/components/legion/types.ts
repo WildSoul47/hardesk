@@ -1,4 +1,7 @@
-// 军团页数据契约（平移自 Vue 版 legion/index.vue + service/api/hardesk.ts 相关类型）。
+// 军团页数据契约。凡是描述「服务端回包」的类型一律从 tRPC 输出推导（lib/trpc 的 Outputs）：接口变了编译器当场指出，
+// 不再手抄一份等着漂移。这里留下的只有 hardesk.json 的声明形态（AgentCardDecl 等——批 8 入口校验 Zod 化后改由
+// schema 推导）和编辑弹窗提交的表单体。
+import type { Outputs } from '@/lib/trpc'
 
 /** 技能绑定三态：pinned=全文注入 / auto=按需取用 / disabled=保留绑定不注入 */
 export type SkillMode = 'pinned' | 'auto' | 'disabled'
@@ -7,6 +10,7 @@ export interface AgentSkillRef {
   mode?: SkillMode
 }
 
+/** hardesk.json 里一张卡的 props */
 export interface AgentProps {
   systemPrompt?: string
   /** 思考档位（如 'low'）：这张卡自己选的；没有＝执行器缺省 */
@@ -17,20 +21,7 @@ export interface AgentProps {
 }
 
 /** tRPC agents → AgentCard[]（snake_case 是引擎吐的形态） */
-export interface AgentCard {
-  slug: string
-  name: string
-  role: string
-  description?: string | null
-  model_ref: string
-  harness: string
-  source: string
-  status: string
-  props?: AgentProps | null
-  skills?: (string | AgentSkillRef)[] | null
-  mcps?: string[] | null
-  mode?: 'auto' | 'plan' | 'ask' | 'implement' | null
-}
+export type AgentCard = Outputs['agents'][number]
 
 /** hardesk.json 的 agents[] 声明形态（camelCase） */
 export interface AgentCardDecl {
@@ -46,56 +37,25 @@ export interface AgentCardDecl {
   mode?: 'auto' | 'plan' | 'ask' | 'implement'
 }
 
-/** GET/PUT /api/config 的 config 体 */
+/** hardesk.json 的 config 体 */
 export interface HardeskConfig extends Record<string, unknown> {
   agents?: AgentCardDecl[]
   harnesses?: Record<string, { providers?: Record<string, { models?: string[] }> }>
 }
 
-export interface ConfigResponse {
-  config: HardeskConfig
-  warnings: string[]
-}
+/** tRPC config 的回包。config 服务端只保证是个 JSON 对象，这里按前端用到的字段收窄（同 settings/types.ts） */
+export type ConfigResponse = Omit<Outputs['config'], 'config'> & { config: HardeskConfig }
 
-/** tRPC skills（军团只取清单做选项） */
-/** PUT /api/config 响应（军团卡编辑产道）：saved+warnings 原样；
+/** tRPC putConfig 响应（军团卡编辑产道）：saved+warnings 原样；
  *  restartRequired=false=卡级字段已免重启生效（resolveSlot 每拍现读 DB）；
  *  true=触及启动快照段（workflow/PM 指向/顶层 harness 等），需重启引擎才全生效。 */
-export interface SaveConfigResponse {
-  saved: boolean
-  warnings: string[]
-  restartRequired: boolean
-}
+export type SaveConfigResponse = Outputs['putConfig']
 
-export interface SkillsResponse {
-  skills: { identifier: string; name: string; description: string; resources: string[] }[]
-  bindings: { card: string; identifier: string; mode: string }[]
-  pool: string[]
-}
-
-/** HR 元层：tRPC hrProposals → entries[] */
-export interface HrProposalItem {
-  action: string
-  card: Record<string, unknown>
-  reason: string
-}
-export interface HrProposal {
-  eventId: number
-  analysis: string
-  proposals: HrProposalItem[]
-  createdAt: string
-}
-export interface HrProposalsResponse {
-  entries: HrProposal[]
-}
+/** HR 元层：tRPC hrProposals → entries[]（尚未处理的提案，最新在前） */
+export type HrProposal = Outputs['hrProposals']['entries'][number]
 
 /** tRPC hrAnalyze */
-export interface HrAnalyzeResponse {
-  eventId: number | null
-  analysis: string
-  proposalCount: number
-  raw?: boolean
-}
+export type HrAnalyzeResponse = Outputs['hrAnalyze']
 
 /** 编辑弹窗提交的表单体（route 层转成 config.agents[] 写入） */
 export interface AgentEditPayload {

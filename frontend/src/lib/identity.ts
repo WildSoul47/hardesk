@@ -4,13 +4,13 @@
 import { ApiError, toApiError } from './api';
 import { trpc, type Outputs } from './trpc';
 
-export type ProjectRole = 'member' | 'approver';
-
 export type Me = Outputs['identityMe'];
 export type Viewer = Me['user'];
 /** 单个项目的能力位（read=可见/提单，approve=签本项目的单）；真相源在服务端 identityMe */
 export type ProjectCaps = Me['projects'][string];
 export type Member = Outputs['identityMembers']['users'][number];
+/** 项目成员的角色（成员表 role 列的值域）：从成员行推导，不再手抄 */
+export type ProjectRole = NonNullable<Member['role']>;
 
 /** 本会话内生成过的一次性邀请（token 只在生成时可见——留在内存里供重复复制，不落盘） */
 export interface IssuedInvite {

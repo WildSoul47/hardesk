@@ -3,10 +3,11 @@
 import { toApiError } from '@/lib/api'
 import { trpc, type Outputs } from '@/lib/trpc'
 
-export type ArConfigRole = 'arbp' | 'coe' | 'services'
-export const AR_CONFIG_ROLES: ArConfigRole[] = ['arbp', 'coe', 'services']
-
 type ArConfigApi = Outputs['arConfig']
+/** 三根支柱的名字：从配置状态的 checks 推导（它的键就是角色名），不再手抄一份 */
+export type ArConfigRole = keyof ArConfigApi['state']['checks']
+/** 界面上的固定顺序 */
+export const AR_CONFIG_ROLES: ArConfigRole[] = ['arbp', 'coe', 'services']
 export type ArConfigResponse = ArConfigApi
 export type ArConfigState = ArConfigApi['state']
 export type ArPillarSet = NonNullable<ArConfigState['draft']>

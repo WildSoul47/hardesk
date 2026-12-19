@@ -18,7 +18,7 @@ import { useTRPC } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { thinkingChoices, type ModelThinking } from '@/lib/thinking'
 import { ThinkingSelect } from '@/components/thinking-select'
-import type { AgentCard, AgentEditPayload, SkillMode } from './types'
+import type { AgentCard, AgentEditPayload, AgentProps, SkillMode } from './types'
 
 interface EditForm {
   name: string
@@ -43,6 +43,9 @@ export function formOf(card: AgentCard | null): EditForm {
       description: '', systemPrompt: '', thinking: '', skills: [], mcps: [], params: '', maxCredits: '', maxRetries: '',
     }
   }
+  // props 按配置文件里的形状读（AgentProps）：卡片的 props 在库里是一段 JSON，后端类型只认 systemPrompt/thinking/params；
+  // maxCredits/maxRetries 是这个编辑器自己写进 hardesk.json 的两项，后端类型里没有（引擎目前也不按它们限制——待定事项）
+  const props: AgentProps = card.props ?? {}
   return {
     name: card.name,
     role: card.role,
@@ -50,15 +53,15 @@ export function formOf(card: AgentCard | null): EditForm {
     harness: card.harness || 'pi',
     mode: card.mode || 'auto',
     description: card.description ?? '',
-    systemPrompt: card.props?.systemPrompt ?? '',
-    thinking: card.props?.thinking ?? '',
+    systemPrompt: props.systemPrompt ?? '',
+    thinking: props.thinking ?? '',
     skills: (card.skills ?? []).map(s =>
       typeof s === 'string' ? { identifier: s, mode: 'pinned' as SkillMode } : { identifier: s.identifier, mode: s.mode ?? 'pinned' },
     ),
     mcps: card.mcps ?? [],
-    params: JSON.stringify(card.props?.params ?? {}, null, 2),
-    maxCredits: card.props?.maxCredits != null ? String(card.props.maxCredits) : '',
-    maxRetries: card.props?.maxRetries != null ? String(card.props.maxRetries) : '',
+    params: JSON.stringify(props.params ?? {}, null, 2),
+    maxCredits: props.maxCredits != null ? String(props.maxCredits) : '',
+    maxRetries: props.maxRetries != null ? String(props.maxRetries) : '',
   }
 }
 
