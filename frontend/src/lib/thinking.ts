@@ -1,9 +1,8 @@
-// 思考强度（与 backend/thinking.ts 同一套口径）：档位在模型设置里按模型声明，每个 Agent（卡片／管线节点／AR 支柱）自己选。
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+// 思考强度：档位在模型设置里按模型声明，每个 Agent（卡片／管线节点／AR 支柱）自己选。
+// 档位常量与类型取自 shared/schemas/thinking（后端校验用同一份），前端不再抄一遍。
+import { THINKING_LEVELS, type ModelThinking, type ThinkingLevel } from '@shared/schemas/thinking'
 
-/** 一个供应商的 thinking 段：{ "<模型 id>": ["low","high","max"] }，第一个是该模型的缺省档 */
-export type ModelThinking = Record<string, string[]>
+export { THINKING_LEVELS, type ModelThinking, type ThinkingLevel }
 
 /** 下拉里「没选档位」那一项的值（空串不能当 SelectItem 的 value） */
 export const THINKING_INHERIT = '__inherit__'
@@ -27,6 +26,7 @@ export function modelThinkingOf(
 
 /** 一个模型可选的档位：声明了的照声明；没声明的放开 Pi 的全部档位。卡上现选的那个值永远保留在选项里，不让人看着空白 */
 export function thinkingChoices(declared: ModelThinking, model: string, current?: string): string[] {
-  const base = declared[model]?.length ? [...declared[model]] : [...THINKING_LEVELS]
+  // 现选的值可能是旧配置里留下的、不在档位表里的字符串：选项按字符串数组算，原样保留它
+  const base: string[] = declared[model]?.length ? [...declared[model]] : [...THINKING_LEVELS]
   return current && !base.includes(current) ? [current, ...base] : base
 }

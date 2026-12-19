@@ -4,6 +4,10 @@ import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { projectChildEnv } from './child-env.js';
+import type { ProjectCommand } from '../shared/schemas/commands.js';
+
+// 登记命令的形状在仓库根 shared/schemas/commands.ts（Zod schema）；这里原样转出，调用方的导入路径不变。
+export type { ProjectCommand };
 
 const exec = promisify(execFile);
 
@@ -17,13 +21,6 @@ export interface RepoConfig {
   checks: string[]; // 门禁命令（默认 pnpm typecheck / pnpm test）
   checkDir?: string; // 包清单子目录（相对 repoRoot，如 "hardesk"）——install/checks 的执行目录；缺省=坞位根
   commands?: ProjectCommand[]; // 项目登记的命令：手搭流程的脚本节点按名称选（全流程共用）
-}
-
-/** 登记的命令：name=流程里选用的名字，command=在工作区里执行的命令行，cwd=工作区内的相对目录（缺省根目录） */
-export interface ProjectCommand {
-  name: string;
-  command: string;
-  cwd?: string;
 }
 
 export function worktreeRoot(cfg: RepoConfig): string {

@@ -1,6 +1,6 @@
-// 进件材料编辑器（2026-12-11）：提单时附带的文本材料，每份「名称＋正文」，各成一份产物。
-// 聊天页「进件」、画布「提单到此流程」、任务台「补交材料」共用。校验口径与后端 parseIntakeMaterials 一致
-// （空名、重名、叫「任务单」、空正文都拦下并就地说明），提交前先在前端拦一遍省一次 400。
+// 进件材料编辑器（2026-11-11）：提单时附带的文本材料，每份「名称＋正文」，各成一份产物。
+// 聊天页「进件」、画布「提单到此流程」、任务台「补交材料」共用。形状与上限来自 shared 的 schema（后端
+// parseIntakeMaterials 用同一份）；下面逐行预检的提示走 i18n 文案，提交前先在前端拦一遍省一次 400。
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
@@ -8,11 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from 'cn'
-import { INTAKE_MATERIALS_MAX, TASK_SHEET_ARTIFACT } from '@shared/schemas/intake'
+import { INTAKE_MATERIALS_MAX, TASK_SHEET_ARTIFACT, type IntakeMaterial } from '@shared/schemas/intake'
 
-export interface IntakeMaterial { name: string; content: string }
+export type { IntakeMaterial }
 
-/** 上限与「任务单」这个名字在 shared（后端 parseIntakeMaterials 用同一份）；这里原样转出，调用方的导入路径不变 */
+/** 上限与「任务单」这个名字在 shared；这里原样转出，调用方的导入路径不变 */
 export { INTAKE_MATERIALS_MAX, TASK_SHEET_ARTIFACT }
 
 /** 逐行校验：返回每行的问题（索引对齐，无问题的行是空串） */

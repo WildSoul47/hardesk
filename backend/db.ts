@@ -7,6 +7,9 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, sql, type SQL } from 'drizzle-orm';
 import { resolveZcodeEntrySafe, resolveZcodeBuiltinProviderConfig, resolveZcodePersonalProviderConfig } from './harness/zcode.js';
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
+import type { ZodType } from 'zod';
+import { agentPropsSchema, artifactFilesSchema, stringListSchema, type AgentProps } from '../shared/schemas/agent.js';
+import { storedSkillBindings, type SkillBinding } from '../shared/schemas/skills.js';
 import type { AgentMode, AgentSource, AgentStatus, BriefPriority, BriefStatus, BriefType, ProfileRole, ProfileStatus, ProjectSchema, TaskStatus } from './db/project-schema.js';
 import { TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, ARTIFACT_MAX_CHARS, taskSheetContent, type IntakeMaterial } from './intake.js';
 
@@ -71,14 +74,17 @@ export type ProfileRow = Omit<ProfilesRow, 'name' | 'role' | 'domain' | 'harness
 /** 提案行：title/acceptance 建表语句允许空，但唯一的写入口 insertProposal 恒写文本——按这个不变量收窄 */
 export type ProposalRow = Omit<ProjectSchema['proposals']['$inferSelect'], 'title' | 'acceptance'> & { title: string; acceptance: string };
 
-export interface AgentProps {
-  systemPrompt?: string;
-  thinking?: string; // 思考档位（2026-12-13）：这张卡自己选的，如 'low'；没有＝执行器缺省
-  params?: Record<string, unknown>;
+/** 卡的 props：形状在仓库根 shared/schemas/agent.ts（前端用同一份） */
+export type { AgentProps };
+
+/** JSON 文本列 → 值：语法坏了照旧抛（数据损坏不该悄悄吞掉）；形状不对=null（那一列当没写） */
+function parseJsonColumn<T>(raw: string, schema: ZodType<T>): T | null {
+  const parsed = schema.safeParse(JSON.parse(raw));
+  return parsed.success ? parsed.data : null;
 }
 
-/** 技能绑定（Slice 2.8 照 hub 懒升级式）：裸字符串=pinned；对象可指三态 */
-export type SkillBinding = string | { identifier: string; mode?: 'pinned' | 'auto' | 'disabled' };
+/** 技能绑定（Slice 2.8 照 hub 懒升级式）：裸字符串=pinned；对象可指三态。形状与读法在仓库根 shared/schemas/skills.ts */
+export type { SkillBinding };
 
 /** hardesk.json 声明式 Agent 卡（camelCase；DB 落 snake_case 列） */
 export interface AgentCardDecl {
@@ -203,7 +209,8 @@ type ArtifactWithContent = Omit<ArtifactsRow, 'files'> & { files: string | null;
 /** 清单行不带正文（listArtifacts 不取 content 列） */
 type ArtifactListRow = Omit<ArtifactsRow, 'files' | 'content'> & { files: string | null; size: number };
 function rowToArtifact(r: ArtifactWithContent | ArtifactListRow): ArtifactRow {
-  return { ...r, files: r.files ? (JSON.parse(r.files) as string[]) : null } as ArtifactRow;
+  // 清单行不带 content（listArtifacts 不取那一列）：返回类型仍按整行算——沿用原有的这一处断言
+  return { ...r, files: r.files ? parseJsonColumn(r.files, artifactFilesSchema) : null } as ArtifactRow;
 }
 
 export async function insertArtifact(db: DbHandle, a: { taskId: string; name: string; kind: ArtifactRow['kind']; producer?: string | null; content?: string | null; files?: string[] | null }): Promise<ArtifactRow> {
@@ -469,9 +476,10 @@ function rowToAgent(r: AgentsRow): AgentRow {
     harness: r.harness ?? 'pi',
     source: r.source ?? 'declared',
     status: r.status ?? 'active',
-    props: r.props ? (JSON.parse(r.props) as AgentProps) : null,
-    mcps: r.mcps ? (JSON.parse(r.mcps) as string[]) : null,
-    skills: r.skills ? (JSON.parse(r.skills) as string[] as SkillBinding[]) : null,
+    // 三个 JSON 列读出时过 shared 的 schema：形状不对的当没写（null），不带着假类型往下走
+    props: r.props ? parseJsonColumn(r.props, agentPropsSchema) : null,
+    mcps: r.mcps ? parseJsonColumn(r.mcps, stringListSchema) : null,
+    skills: storedSkillBindings(r.skills),
   };
 }
 

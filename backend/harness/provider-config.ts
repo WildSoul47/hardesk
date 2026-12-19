@@ -9,6 +9,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import type { ZodError } from 'zod';
+import { formatZodError } from '../../shared/schemas/format.js';
+import { API_KEY_RE, MAX_KEY_LEN, providerBaseURLSchema, providerInputSchema, providerModelsSchema, providerNameSchema } from '../../shared/schemas/provider.js';
 import { defaultAgentCards, insertEvent, listAgents, type AgentCardDecl, type AgentRow, type DB } from '../db.js';
 import { writeHardeskConfig, type WriteConfigResult } from '../config-write.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from '../credentials.js';
@@ -50,15 +53,40 @@ export interface SavePiProviderResult {
 /** provider 落库留痕的 events kind（task_id='legion'；payload 只含引用与掩码，永不含 key） */
 export const PROVIDER_EVENT_KIND = 'harness_provider_updated';
 
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // 与前端名称规则同款；Pi 只把 provider id 当 Map 键（点号无碍）
-const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor']);
-/** Bearer token 形状：可见 ASCII、无空白/控制字符（换行会砸 authorization 头）——实例级供应商（ar-config.ts）同口径 */
-export const API_KEY_RE = /^[\x21-\x7e]+$/;
-const MAX_MODELS = 200;
-export const MAX_KEY_LEN = 4096;
+export { API_KEY_RE, MAX_KEY_LEN };
 
 function plain(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+}
+
+/** 入参的规则（provider id、baseURL、模型列表）在仓库根 shared/schemas/provider.ts，与实例级供应商共用。
+ *  这里的出口保持 `{ ok, … }` 形状；消息里自己点明了是哪个字段，所以不再带位置。 */
+function reject(error: ZodError): { ok: false; error: string } {
+  return { ok: false, error: formatZodError(error, { locate: false }).error };
+}
+
+/** provider id 校验（tRPC harnessProvidersSave 与实例级供应商共用） */
+export function validateProviderName(raw: unknown): { ok: true; name: string } | { ok: false; error: string } {
+  const parsed = providerNameSchema.safeParse(raw);
+  return parsed.success ? { ok: true, name: parsed.data } : reject(parsed.error);
+}
+
+/** provider baseURL 校验（与上拆开：未保存地址的先测后存只验地址）；本入口只收 OpenAI 兼容轨 */
+export function validateProviderBaseURL(raw: unknown): { ok: true; baseURL: string } | { ok: false; error: string } {
+  const parsed = providerBaseURLSchema.safeParse(raw);
+  return parsed.success ? { ok: true, baseURL: parsed.data } : reject(parsed.error);
+}
+
+/** provider id + baseURL 校验（tRPC harnessProvidersSave 与未保存 provider 的探针共用——测什么=存什么） */
+export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }): { ok: true; name: string; baseURL: string } | { ok: false; error: string } {
+  const parsed = providerInputSchema.safeParse(raw);
+  return parsed.success ? { ok: true, ...parsed.data } : reject(parsed.error);
+}
+
+/** models 校验：去首尾空白、去重（保序） */
+export function validateProviderModels(raw: unknown): { ok: true; models: string[] } | { ok: false; error: string } {
+  const parsed = providerModelsSchema.safeParse(raw);
+  return parsed.success ? { ok: true, models: parsed.data } : reject(parsed.error);
 }
 
 /**
@@ -71,56 +99,6 @@ export function providerKeyRef(project: string, provider: string): string {
   const slug = provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'PROVIDER';
   const h = createHash('sha1').update(`${project}\u0000${provider}`).digest('hex').slice(0, 8).toUpperCase();
   return `HARDESK_PI_KEY_${slug}_${h}`;
-}
-
-/** provider id 校验（tRPC harnessProvidersSave 与实例级供应商共用） */
-export function validateProviderName(raw: unknown): { ok: true; name: string } | { ok: false; error: string } {
-  const name = typeof raw === 'string' ? raw.trim() : '';
-  if (!name) return { ok: false, error: 'body 缺 name（provider id）' };
-  if (!NAME_RE.test(name) || RESERVED_NAMES.has(name)) {
-    return { ok: false, error: `provider name 只认字母/数字开头的字母、数字、.、-、_（≤64 字符，收到 ${JSON.stringify(name)}）` };
-  }
-  return { ok: true, name };
-}
-
-/** provider baseURL 校验（与上拆开：未保存地址的先测后存只验地址）；本入口只收 OpenAI 兼容轨 */
-export function validateProviderBaseURL(raw: unknown): { ok: true; baseURL: string } | { ok: false; error: string } {
-  const baseURL = typeof raw === 'string' ? raw.trim() : '';
-  if (!baseURL) return { ok: false, error: 'body 缺 baseURL' };
-  if (baseURL.length > 2048) return { ok: false, error: 'baseURL 过长（≤2048 字符）' };
-  let u: URL;
-  try { u = new URL(baseURL); } catch { return { ok: false, error: `baseURL 须为完整 http(s) 地址（收到 ${JSON.stringify(baseURL)}）` }; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: `baseURL 只认 http/https（收到 ${u.protocol}//）` };
-  if (u.username || u.password) return { ok: false, error: 'baseURL 不得内嵌账号密码（key 只走 apiKey 进 vault，不进配置文件）' };
-  if (u.search || u.hash) return { ok: false, error: 'baseURL 不得带查询串或 #（只填 API 根地址）' };
-  // 本入口只收 OpenAI 兼容轨：runner 以 baseURL 含 /anthropic 判走 anthropic-messages——这种地址请走模型设置页原有流程
-  if (baseURL.includes('/anthropic')) return { ok: false, error: 'baseURL 含 /anthropic（Anthropic 兼容轨）——本入口只收 OpenAI 兼容地址' };
-  return { ok: true, baseURL };
-}
-
-/** provider id + baseURL 校验（tRPC harnessProvidersSave 与未保存 provider 的探针共用——测什么=存什么） */
-export function validateProviderInput(raw: { name?: unknown; baseURL?: unknown }): { ok: true; name: string; baseURL: string } | { ok: false; error: string } {
-  const id = validateProviderName(raw.name);
-  if (!id.ok) return id;
-  const url = validateProviderBaseURL(raw.baseURL);
-  return url.ok ? { ok: true, name: id.name, baseURL: url.baseURL } : url;
-}
-
-/** models 校验：非空字符串数组，trim + 去重（保序） */
-export function validateProviderModels(raw: unknown): { ok: true; models: string[] } | { ok: false; error: string } {
-  if (!Array.isArray(raw)) return { ok: false, error: 'models 须为数组（模型 id 列表，如 ["relay-model"]）' };
-  if (raw.length === 0) return { ok: false, error: 'models 不能为空——至少一个模型 id' };
-  if (raw.length > MAX_MODELS) return { ok: false, error: `models 过多（≤${MAX_MODELS}）` };
-  const out: string[] = [];
-  for (const m of raw) {
-    if (typeof m !== 'string') return { ok: false, error: 'models 每项须为字符串（模型 id）' };
-    const id = m.trim();
-    if (!id) return { ok: false, error: 'models 含空模型 id' };
-    if (/\s/.test(id)) return { ok: false, error: `模型 id 不能含空白（收到 ${JSON.stringify(id)}）` };
-    if (id.length > 200) return { ok: false, error: '模型 id 过长（≤200 字符）' };
-    if (!out.includes(id)) out.push(id);
-  }
-  return { ok: true, models: out };
 }
 
 /** 模型歧义（Pi runner 按「模型名 → 唯一 provider」选路，同名模型配置在多个供应商即拒跑）：

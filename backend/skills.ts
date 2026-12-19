@@ -5,7 +5,10 @@
 // auto 技能进军团技能池（界面展示，activateSkill 惰性加载随 Slice 3 工具层）。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { SkillBinding } from './db.js';
+import { formatZodError } from '../shared/schemas/format.js';
+import { skillBindingSchema, type NormalizedSkillBinding, type SkillBinding } from '../shared/schemas/skills.js';
+
+export type { NormalizedSkillBinding, SkillBinding };
 
 const RETIRED_SKILLS = new Set(['plane-tools', 'plane-signoff']);
 
@@ -88,10 +91,13 @@ export function loadSkills(repoRoot: string, opts: { warn?: (msg: string) => voi
   return out;
 }
 
-/** 绑一化：裸字符串=pinned（懒升级，hub 同款）；对象 mode 缺省 pinned */
-export function normalizeBindings(bindings: SkillBinding[] | null | undefined): { identifier: string; mode: 'pinned' | 'auto' | 'disabled' }[] {
-  return activeSkillBindings(bindings ?? [])
-    .map(b => (typeof b === 'string' ? { identifier: b, mode: 'pinned' as const } : { identifier: b.identifier, mode: b.mode ?? 'pinned' }));
+/** 绑一化：裸字符串=pinned（懒升级，hub 同款）；对象 mode 缺省 pinned。规则在 shared 的 schema；
+ *  不合规的条目与已退役的技能都跳过（配置入口另有 validateBindings 指路）。 */
+export function normalizeBindings(bindings: SkillBinding[] | null | undefined): NormalizedSkillBinding[] {
+  return (bindings ?? []).flatMap((binding) => {
+    const parsed = skillBindingSchema.safeParse(binding);
+    return parsed.success && !RETIRED_SKILLS.has(parsed.data.identifier) ? [parsed.data] : [];
+  });
 }
 
 /** pinned 技能正文 → systemPrompt 附加段（hub SkillContextProvider 同款：全文直注） */
@@ -117,17 +123,21 @@ export function modePrompt(mode: 'auto' | 'plan' | 'ask' | 'implement'): string 
   return `【行为模式：${mode}】${lines[mode]}`;
 }
 
-/** 绑定校验（config 入口用）：identifier 必须在 SKILLS/ 里、mode 枚举合法 → 人话报错 */
+/** 绑定校验（config 入口用）：每条先过 shared 的 schema（标识非空、mode 只认三态），identifier 必须在 SKILLS/ 里 → 人话报错 */
 export function validateBindings(repoRoot: string, bindingsBySlug: { slug: string; bindings: SkillBinding[] | null | undefined }[]): string[] {
   const problems: string[] = [];
   const skills = loadSkills(repoRoot);
   const known = new Set(skills.map(s => s.identifier));
   for (const { slug, bindings } of bindingsBySlug) {
-    for (const b of activeSkillBindings(bindings ?? [])) {
-      const identifier = typeof b === 'string' ? b : b.identifier;
-      const mode = typeof b === 'string' ? 'pinned' : b.mode ?? 'pinned';
-      if (!known.has(identifier)) problems.push(`agents.${slug}.skills 引用未知技能「${identifier}」（SKILLS/ 目录查名，或先建目录）`);
-      if (mode !== 'pinned' && mode !== 'auto' && mode !== 'disabled') problems.push(`agents.${slug}.skills「${identifier}」mode 只认 pinned/auto/disabled（收到 ${JSON.stringify(mode)}）`);
+    for (const binding of bindings ?? []) {
+      const identifier = typeof binding === 'string' ? binding : (binding?.identifier ?? '');
+      if (RETIRED_SKILLS.has(identifier)) continue;
+      const parsed = skillBindingSchema.safeParse(binding);
+      if (!parsed.success) {
+        for (const problem of formatZodError(parsed.error, { locate: false }).errors) problems.push(`agents.${slug}.skills「${identifier}」${problem}`);
+        continue;
+      }
+      if (!known.has(parsed.data.identifier)) problems.push(`agents.${slug}.skills 引用未知技能「${parsed.data.identifier}」（SKILLS/ 目录查名，或先建目录）`);
     }
   }
   return problems;

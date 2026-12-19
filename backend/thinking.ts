@@ -1,41 +1,21 @@
 // 思考强度（2026-12-13）：档位在模型设置里按模型声明，每个 Agent（卡片／管线节点／AR 支柱）自己选。
-// 本模块只放档位的定义和校验，不依赖任何其它模块——模型设置、卡片编辑、运行器、AR 都从这里取。
+// 批 8 起档位定义与「模型／供应商声明档位」的 Zod schema 在仓库根 shared/schemas/thinking.ts（前端用同一份）；
+// 本模块只留解析的出口与围绕配置的判定，不依赖任何其它模块——模型设置、卡片编辑、运行器、AR 都从这里取。
+import { formatZodError } from '../shared/schemas/format.js';
+import { THINKING_LEVELS, isThinkingLevel, modelLevelsSchema, providerThinkingSchema, type ModelThinking, type ThinkingLevel } from '../shared/schemas/thinking.js';
 
-/** Pi 公开命令行 `--thinking` 的取值，由低到高。不同模型支持的子集不同，由管理员在模型设置里声明。 */
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+export { THINKING_LEVELS, isThinkingLevel, type ModelThinking, type ThinkingLevel };
 
-export function isThinkingLevel(value: unknown): value is ThinkingLevel {
-  return typeof value === 'string' && (THINKING_LEVELS as readonly string[]).includes(value);
-}
-
-/** 一个模型声明的思考档位：非空、不重复；数组是有序的，第一个是该模型的缺省档 */
+/** 一个模型声明的思考档位（规则在 shared 的 schema）；不通过=人话，一次列全 */
 export function parseModelLevels(raw: unknown, at: string): { ok: true; levels: ThinkingLevel[] } | { ok: false; error: string } {
-  if (!Array.isArray(raw)) return { ok: false, error: `${at} 须为档位数组，如 ["low","high","max"]` };
-  if (raw.length === 0) return { ok: false, error: `${at} 至少声明一个档位` };
-  const levels: ThinkingLevel[] = [];
-  for (const [i, x] of raw.entries()) {
-    if (!isThinkingLevel(x)) return { ok: false, error: `${at}[${i}]「${String(x)}」不是思考档位（可选：${THINKING_LEVELS.join('、')}）` };
-    if (levels.includes(x)) return { ok: false, error: `${at}[${i}]「${x}」重复了` };
-    levels.push(x);
-  }
-  return { ok: true, levels };
+  const parsed = modelLevelsSchema.safeParse(raw);
+  return parsed.success ? { ok: true, levels: parsed.data } : { ok: false, error: formatZodError(parsed.error, { root: at }).error };
 }
 
 /** 供应商配置里的 thinking 段：{ "<模型 id>": ["low","high","max"] }。键必须是该供应商已列出的模型。 */
-export type ModelThinking = Record<string, ThinkingLevel[]>;
-
 export function parseProviderThinking(raw: unknown, models: string[]): { ok: true; thinking: ModelThinking } | { ok: false; error: string } {
-  if (raw === undefined || raw === null) return { ok: true, thinking: {} };
-  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'thinking 须为对象：{ "<模型 id>": ["low","high"] }' };
-  const thinking: ModelThinking = {};
-  for (const [model, levels] of Object.entries(raw as Record<string, unknown>)) {
-    if (!models.includes(model)) return { ok: false, error: `thinking 里的「${model}」不在该供应商的模型列表中` };
-    const parsed = parseModelLevels(levels, `thinking.${model}`);
-    if (!parsed.ok) return parsed;
-    thinking[model] = parsed.levels;
-  }
-  return { ok: true, thinking };
+  const parsed = providerThinkingSchema(models).safeParse(raw);
+  return parsed.success ? { ok: true, thinking: parsed.data } : { ok: false, error: formatZodError(parsed.error, { root: 'thinking' }).error };
 }
 
 /** 在一组供应商里找拥有这个模型的供应商，返回它声明的档位；没声明或找不到供应商＝null */

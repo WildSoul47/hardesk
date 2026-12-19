@@ -3,6 +3,8 @@
 // 这里留下的只有视图/表单态（provider 行、编辑草稿）和 hardesk.json 里的形状（登记命令、config 体）。
 import type { ModelThinking } from '@/lib/thinking'
 import type { Outputs } from '@/lib/trpc'
+import type { z } from 'zod'
+import type { projectCommandSchema } from '@shared/schemas/commands'
 
 /** tRPC harnessList → harnesses[]（各执行器的安装状态与已配的供应商） */
 export type HarnessInfo = Outputs['harnessList']['harnesses'][number]
@@ -50,12 +52,8 @@ export type StatsInfo = Pick<Outputs['stats'],
 export type InsightRow = Outputs['opsInsights']['rows'][number]
 export type InsightsResponse = Outputs['opsInsights']
 
-/** hardesk.json 里登记的命令（config.commands；脚本节点从这里按名称选，后端全链校验） */
-export interface RegisteredCommand {
-  name: string
-  command: string
-  cwd?: string
-}
+/** hardesk.json 里登记的命令（config.commands；脚本节点从这里按名称选）。形状取自 shared 的 schema（后端校验用同一份） */
+export type RegisteredCommand = z.infer<typeof projectCommandSchema>
 
 /** tRPC config 的回包。config 是 hardesk.json 全量——服务端读文件只保证是个 JSON 对象，这里按前端用到的字段收窄
  *  （commands = 已登记命令，脚本节点选择器用）。批 8 入口校验 Zod 化后改由 schema 推导。 */

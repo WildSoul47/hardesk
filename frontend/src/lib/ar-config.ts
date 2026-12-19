@@ -1,7 +1,9 @@
 // AR 三支柱的实例级配置（tRPC：arConfig / arConfigDraft / arConfigCheck / arConfigEnable / arProvider*）。
 // 形状从路由器推导（Outputs），不再手抄后端接口；错误经 toApiError 转 ApiError（保留 status/code）。
+import type { z } from 'zod'
 import { toApiError } from '@/lib/api'
 import { trpc, type Outputs } from '@/lib/trpc'
+import type { providerInputSchema, providerModelsSchema } from '@shared/schemas/provider'
 
 type ArConfigApi = Outputs['arConfig']
 /** 三根支柱的名字：从配置状态的 checks 推导（它的键就是角色名），不再手抄一份 */
@@ -18,7 +20,8 @@ export type ArProviderView = ArConfigApi['providers'][number]
 export type ArReadiness = ArConfigApi['readiness']
 export type ArProblem = Extract<ArReadiness, { ready: false }>['problems'][number]
 export type ArProbeResult = Outputs['arProviderProbe']
-export type ArProviderInput = { name: string; baseURL: string; models: string[]; apiKey?: string }
+/** 提交的供应商入参：形状取自 shared 的 schema（后端校验用同一份）；apiKey 只在本次请求里带着 */
+export type ArProviderInput = z.infer<typeof providerInputSchema> & { models: z.infer<typeof providerModelsSchema>; apiKey?: string }
 
 export const saveArDraft = async (config: ArPillarSet, revision: number) => {
   try {

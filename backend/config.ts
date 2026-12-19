@@ -10,25 +10,16 @@ import { parseRelations, type LegionMeta } from './relations.js';
 import { activeSkillBindings, validateBindings } from './skills.js';
 import { HARNESS_SPECS, readProjectHarnessConfig } from './harness/registry.js';
 import { checkAgentThinking, parseProviderThinking } from './thinking.js';
+import { formatZodError } from '../shared/schemas/format.js';
+import { projectCommandsSchema } from '../shared/schemas/commands.js';
 
-/** hardesk.json 的 commands 段：手搭流程的脚本节点可选的登记命令（名称全项目唯一）。缺段=空表 */
+/** hardesk.json 的 commands 段：手搭流程的脚本节点可选的登记命令（名称全项目唯一）。缺段=空表。
+ *  规则在仓库根 shared/schemas/commands.ts；不合法=人话（一次列全，分号隔开）。 */
 export function parseCommands(raw: unknown): ProjectCommand[] {
   if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) throw new Error('hardesk.json commands 须为数组：[{ name, command, cwd? }]');
-  const out: ProjectCommand[] = [];
-  const seen = new Set<string>();
-  for (const item of raw as Record<string, unknown>[]) {
-    const name = typeof item?.name === 'string' ? item.name.trim() : '';
-    const command = typeof item?.command === 'string' ? item.command.trim() : '';
-    if (!name || name.length > 60) throw new Error('hardesk.json commands[].name 须为 1–60 个字符');
-    if (seen.has(name)) throw new Error(`hardesk.json commands 名称重复：「${name}」`);
-    if (!command) throw new Error(`hardesk.json commands「${name}」缺 command`);
-    const cwd = typeof item.cwd === 'string' ? item.cwd.trim() : '';
-    if (cwd && (path.isAbsolute(cwd) || /(^|\/)\.\.(\/|$)/.test(cwd))) throw new Error(`hardesk.json commands「${name}」的 cwd 须为仓库内的相对目录`);
-    seen.add(name);
-    out.push({ name, command, ...(cwd ? { cwd: cwd.replace(/\\/g, '/').replace(/\/+$/, '') } : {}) });
-  }
-  return out;
+  const parsed = projectCommandsSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  throw new Error(formatZodError(parsed.error, { locate: false }).error);
 }
 
 /** 门禁命令的缺省：package.json（或 checkDir 下）的 scripts 里真有的 typecheck／test；没有 package.json＝没有缺省。

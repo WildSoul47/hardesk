@@ -2,23 +2,18 @@
 // 不再手抄一份等着漂移。这里留下的只有 hardesk.json 的声明形态（AgentCardDecl 等——批 8 入口校验 Zod 化后改由
 // schema 推导）和编辑弹窗提交的表单体。
 import type { Outputs } from '@/lib/trpc'
+import type { z } from 'zod'
+import type { agentPropsSchema } from '@shared/schemas/agent'
+import type { SkillBinding, SkillMode } from '@shared/schemas/skills'
 
-/** 技能绑定三态：pinned=全文注入 / auto=按需取用 / disabled=保留绑定不注入 */
-export type SkillMode = 'pinned' | 'auto' | 'disabled'
-export interface AgentSkillRef {
-  identifier: string
-  mode?: SkillMode
-}
+export type { SkillMode }
 
-/** hardesk.json 里一张卡的 props */
-export interface AgentProps {
-  systemPrompt?: string
-  /** 思考档位（如 'low'）：这张卡自己选的；没有＝执行器缺省 */
-  thinking?: string
-  params?: Record<string, unknown>
-  maxCredits?: number
-  maxRetries?: number
-}
+/** 技能绑定里「对象」的写法（绑定的读法在 shared/schemas/skills：裸字符串=pinned） */
+export type AgentSkillRef = Extract<SkillBinding, object>
+
+/** hardesk.json 里一张卡的 props。已知键取自 shared 的 schema；maxCredits / maxRetries 是卡编辑器自己写进
+ *  配置的两项——引擎目前并不按它们限制（待定事项） */
+export type AgentProps = z.infer<typeof agentPropsSchema> & { maxCredits?: number; maxRetries?: number }
 
 /** tRPC agents → AgentCard[]（snake_case 是引擎吐的形态） */
 export type AgentCard = Outputs['agents'][number]

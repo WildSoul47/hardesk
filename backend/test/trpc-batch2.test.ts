@@ -152,8 +152,9 @@ describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
     await expect(caller.arConfigEnable({ revision: 99 }))
       .rejects.toMatchObject({ code: 'CONFLICT', message: '三支柱配置已被更新，请刷新后重试' });
 
+    // 批 8：入参走 Zod，一次列全（原先只报第一条）
     await expect(caller.arProviderUpsert({ body: {} }))
-      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'body 缺 name（provider id）' });
+      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'body 缺 name（provider id）；body 缺 baseURL' });
     await expect(caller.arProviderDelete({ name: 'nope' }))
       .rejects.toMatchObject({ code: 'NOT_FOUND', message: '未找到该供应商' });
     await expect(caller.arProviderProbe({ body: {} })).rejects.toMatchObject({ code: 'BAD_REQUEST' });

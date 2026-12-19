@@ -70,15 +70,19 @@ describe('进件产物：任务单与材料', () => {
     expect(parseIntakeMaterials(undefined)).toEqual({ ok: true, materials: [] });
     expect(parseIntakeMaterials([])).toEqual({ ok: true, materials: [] });
     expect(parseIntakeMaterials([{ name: '甲', content: '文' }])).toEqual({ ok: true, materials: [{ name: '甲', content: '文' }] });
+    expect(parseIntakeMaterials([{ name: '  甲  ', content: ' 文 ' }])).toEqual({ ok: true, materials: [{ name: '甲', content: ' 文 ' }] }); // 名称去首尾空白，正文原样
     expect(err('x')).toContain('须为数组');
-    expect(err([{ name: ' ', content: 'x' }])).toContain('materials[0] 缺名称');
+    expect(err([{ name: ' ', content: 'x' }])).toBe('materials[0].name 缺名称');
     expect(err([{ name: '甲', content: '1' }, { name: '甲', content: '2' }])).toContain('和另一份材料重名');
     expect(err([{ name: TASK_SHEET_ARTIFACT, content: 'x' }])).toContain('任务自带的那份产物');
-    expect(err([{ name: '甲', content: '  ' }])).toContain('正文是空的');
+    expect(err([{ name: '甲', content: '  ' }])).toBe('materials[0].content 正文是空的');
     expect(err([{ name: '乙', content: '字'.repeat(ARTIFACT_MAX_CHARS / 3 + 10) }])).toContain('超过 64KB 上限');
     expect(err([{ name: '丙' }])).toContain('缺正文');
-    expect(err([{ content: 'x' }])).toContain('materials[0] 缺名称');
-    expect(err(Array.from({ length: INTAKE_MATERIALS_MAX + 1 }, (_, i) => ({ name: `m${i}`, content: 'x' })))).toContain('最多 20 份');
+    expect(err([{ content: 'x' }])).toBe('materials[0].name 缺名称');
+    expect(err([{ name: '长'.repeat(201), content: 'x' }])).toBe('materials[0].name 名称过长（≤200 字）');
+    expect(err(Array.from({ length: INTAKE_MATERIALS_MAX + 1 }, (_, i) => ({ name: `m${i}`, content: 'x' })))).toBe('材料最多 20 份');
+    // 批 8：一次列全（原先只报第一条），每条带位置，分号隔开
+    expect(err([{ name: ' ', content: 'x' }, { name: '丁', content: ' ' }])).toBe('materials[0].name 缺名称；materials[1].content 正文是空的');
   });
 
   it('带父单的任务（PM 拆出的子单走同一函数）同样自带任务单', async () => {

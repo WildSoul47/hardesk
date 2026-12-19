@@ -8,18 +8,16 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
+import {
+  DEFAULT_SERVE_PORT, HARDESK_PORT_RANGE, forbiddenPortSchema, listenerSchema, livePortEntrySchema, livePortsFileSchema, portClaimSchema,
+  type ForbiddenPort, type Listener, type LivePortEntry, type PortClaim,
+} from '../shared/schemas/ports.js';
 
-export const HARDESK_PORT_RANGE = [4319, 4339] as const;
-export const DEFAULT_SERVE_PORT = 4319;
+// 数据形状与常量在仓库根 shared/schemas/ports.ts（Zod schema）；这里原样转出，调用方的导入路径不变。
+export { DEFAULT_SERVE_PORT, HARDESK_PORT_RANGE };
+export type { ForbiddenPort, Listener, LivePortEntry, PortClaim };
 
 // —— L1 自登记 ————————————————————————————
-
-export interface LivePortEntry {
-  port: number;
-  pid: number;
-  component: string; // serve / web-dev / ...
-  startedAt: string;
-}
 
 function livePortsPath(repoRoot: string): string {
   return path.join(repoRoot, '.hardesk', 'live-ports.json');
@@ -29,10 +27,15 @@ export function readLivePorts(repoRoot: string): LivePortEntry[] {
   const p = livePortsPath(repoRoot);
   if (!existsSync(p)) return [];
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf8')) as { ports?: LivePortEntry[] };
-    return (raw.ports ?? []).filter(e => e && typeof e.port === 'number' && typeof e.pid === 'number');
+    const file = livePortsFileSchema.safeParse(JSON.parse(readFileSync(p, 'utf8')));
+    if (!file.success) return [];
+    // 条目逐条校验：烂条目丢弃，不连累整份名册——安全靠拒杀兜底而非名册完整性
+    return file.data.ports.flatMap((entry) => {
+      const parsed = livePortEntrySchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    });
   } catch {
-    return []; // 名册烂了当没有——安全靠拒杀兜底而非名册完整性
+    return []; // 名册烂了当没有
   }
 }
 
@@ -80,35 +83,19 @@ export function decidePort(explicit: number | undefined, listeners: Listener[]):
 
 // —— L3 活扫 + 领海声明 ——————————————————————
 
-export interface Listener {
-  port: number;
-  pid: number;
-  process: string;
-  cmdline: string;
-}
-
-export interface PortClaim {
-  project: string;
-  repoPath?: string;
-  ports: number[];
-  note?: string;
-}
-
-export interface ForbiddenPort {
-  port: number;
-  process: string;
-  note: string;
-}
-
 export function portLedgerPath(): string {
   return process.env.HARDESK_PORT_LEDGER ?? path.join(os.homedir(), 'Desktop', 'Projects', 'docker-ports.md');
 }
 
 /** 解析 docker-ports.md 目录表（| # | 项目 | 简介 | 路径 | 占用端口 |）与「已知被非 docker 进程占用」表。
- *  任何格式漂移=跳过该行容错；整体失败=空+告警（领海标注只是显示增强，不承重）。 */
+ *  逐行解析后每一行过 shared 里的 schema：格式漂移的行跳过；整体失败=空+告警（领海标注只是显示增强，不承重）。 */
 export function parsePortClaims(mdText: string): { claims: PortClaim[]; forbidden: ForbiddenPort[] } {
   const claims: PortClaim[] = [];
   const forbidden: ForbiddenPort[] = [];
+  const keep = <T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }, value: unknown, into: T[]): void => {
+    const row = schema.safeParse(value);
+    if (row.success) into.push(row.data);
+  };
   let inForbiddenSection = false;
   for (const line of mdText.split('\n')) {
     if (line.includes('已知被非 docker 进程占用')) inForbiddenSection = true;
@@ -116,18 +103,16 @@ export function parsePortClaims(mdText: string): { claims: PortClaim[]; forbidde
     const cells = line.split('|').map(c => c.trim());
     if (inForbiddenSection) {
       // | 端口 | 进程 | PID | 说明 |
-      const port = Number(cells[1]);
-      if (Number.isInteger(port) && port > 0 && cells[2] && !/^-+$/.test(cells[2])) {
-        forbidden.push({ port, process: cells[2], note: cells[4] ?? '' });
-      }
+      keep(forbiddenPortSchema, { port: Number(cells[1]), process: cells[2], note: cells[4] ?? '' }, forbidden);
       continue;
     }
     // 目录表：| # | **项目** | 简介 | `路径` | 5432, 6379 |
-    if (cells.length >= 6 && /^\d+$/.test(cells[1]) && cells[2] && cells[5] && /\d/.test(cells[5])) {
-      const ports = cells[5].split(/[,，、]/).map(x => Number(x.trim())).filter(n => Number.isInteger(n) && n > 0);
-      const project = cells[2].replace(/\*\*/g, '').trim();
-      const repoPath = cells[4].replace(/[`*]/g, '').trim();
-      if (ports.length > 0 && project) claims.push({ project, repoPath: repoPath || undefined, ports });
+    if (cells.length >= 6 && /^\d+$/.test(cells[1] ?? '')) {
+      keep(portClaimSchema, {
+        project: (cells[2] ?? '').replace(/\*\*/g, '').trim(),
+        repoPath: (cells[4] ?? '').replace(/[`*]/g, '').trim() || undefined,
+        ports: (cells[5] ?? '').split(/[,，、]/).map(x => Number(x.trim())).filter(n => Number.isInteger(n) && n > 0),
+      }, claims);
     }
   }
   return { claims, forbidden };
@@ -165,10 +150,10 @@ function snapshotListenersLinux(): Listener[] {
     for (const line of raw.split('\n').slice(1)) {
       const cols = line.trim().split(/\s+/);
       if (cols.length < 4 || cols[3] !== '0A') continue; // 0A=LISTEN
-      const port = parseInt(cols[1].split(':')[1] ?? '', 16);
-      if (!Number.isInteger(port) || port <= 0 || seen.has(port)) continue;
-      seen.add(port);
-      listeners.push({ port, pid: 0, process: '(proc)', cmdline: '' });
+      const parsed = listenerSchema.safeParse({ port: parseInt(cols[1].split(':')[1] ?? '', 16), pid: 0, process: '(proc)', cmdline: '' });
+      if (!parsed.success || seen.has(parsed.data.port)) continue;
+      seen.add(parsed.data.port);
+      listeners.push(parsed.data);
     }
   }
   return listeners.sort((a, b) => a.port - b.port);
@@ -194,10 +179,8 @@ function snapshotListenersWindows(): Listener[] {
   const seen = new Map<number, Listener>();
   for (const line of raw.split('\n')) {
     const [portS, pidS, process, cmdline] = line.trim().split('\t');
-    const port = Number(portS);
-    const pid = Number(pidS);
-    if (!Number.isInteger(port) || port <= 0 || !Number.isInteger(pid)) continue;
-    if (!seen.has(port)) seen.set(port, { port, pid, process: process ?? '?', cmdline: (cmdline ?? '').slice(0, 300) });
+    const parsed = listenerSchema.safeParse({ port: Number(portS), pid: Number(pidS), process: process ?? '?', cmdline: (cmdline ?? '').slice(0, 300) });
+    if (parsed.success && !seen.has(parsed.data.port)) seen.set(parsed.data.port, parsed.data);
   }
   return [...seen.values()].sort((a, b) => a.port - b.port);
 }

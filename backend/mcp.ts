@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { getIdentityDb } from './db/pg.js';
 import { identitySchema } from './db/project-schema.js';
 import { discoverTools, matchesTool, readTool, validToolArgs, withMcpClient, type McpTool } from './mcp-http.js';
+import { verifiedToolSchema, type VerifiedTool } from '../shared/schemas/mcp.js';
 
 interface McpSettings {
   name: string;
@@ -81,27 +82,20 @@ export async function updateMcpServer(id: string, body: unknown): Promise<McpSer
   return publicServer(row);
 }
 
-export async function enabledMcpIds(ids: string[]): Promise<Set<string>> {
-  if (ids.length === 0) return new Set(); // 原生 `= ANY('{}')` 的空集语义（构造器的 inArray 不收空数组）
+export async function enabledMcpIds(ids: string[]): Promise<Set<string>> {  if (ids.length === 0) return new Set(); // 原生 `= ANY('{}')` 的空集语义（构造器的 inArray 不收空数组）
   const rows = await getIdentityDb().select({ id: registry.id }).from(registry)
     .where(and(eq(registry.enabled, true), inArray(registry.id, ids)));
   return new Set(rows.map(row => row.id));
 }
 
-interface VerifiedTool extends McpTool {
-  approvedBy: string;
-  approvedAt: string;
-  grantId: string;
-}
-
 type RuntimeRow = ServerRow & { verified: unknown };
+/** 登记表里核实过的工具：逐条过 shared 的 schema，不合规范的条目不认（整列不是数组=一条都没核实过） */
 function verifiedTools(row: RuntimeRow): VerifiedTool[] {
   if (!Array.isArray(row.verified)) return [];
-  return row.verified.filter((entry): entry is VerifiedTool => entry && typeof entry === 'object' &&
-    typeof entry.name === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(entry.name) &&
-    typeof entry.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(entry.fingerprint) &&
-    typeof entry.grantId === 'string' && typeof entry.approvedBy === 'string' &&
-    typeof entry.approvedAt === 'string' && entry.inputSchema?.type === 'object');
+  return row.verified.flatMap((entry) => {
+    const parsed = verifiedToolSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 async function findServer(id: string): Promise<RuntimeRow | undefined> {
