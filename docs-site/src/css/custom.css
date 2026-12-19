@@ -1,6 +1,11 @@
 /*
-  hardesk 文档站的样式。配色、字体照官网（hardesk-site 的 src/styles.css）的「中性工作台」：
-  白底、炭黑字、克制的灰边线；官网的强调色就是炭黑本身。这里只覆盖 Infima 的变量，外加几条小规则。
+  hardesk 文档站的样式。
+
+  基调：白底、炭黑字、灰色细线——官网（hardesk-site 的 src/styles.css）的「中性工作台」配色，强调色就是炭黑本身。
+  版式：标题和正文用同一套无衬线字体（Inter 加系统中文字体），等宽字体只留给代码；左侧目录 14px，右侧页内目录 13px，
+  正文行距放宽；留白靠间距和字号层级撑起来，不靠底色块和边框。
+
+  这份文件不在 @layer 里，所以写在这里的规则一律盖过 Docusaurus／Infima 自带的样式。
 */
 
 @font-face {
@@ -11,83 +16,132 @@
   font-display: swap;
 }
 
+/* ------------------------------------------------------------------ */
+/* 色板与基础变量                                                      */
+/* ------------------------------------------------------------------ */
+
 :root {
-  /* 主色＝炭黑：链接、按钮、当前项都用它（Infima 的悬停色是从 -dark 到 -lightest 这一组推出来的，所以整组都给全） */
-  --ifm-color-primary: #202124;
-  --ifm-color-primary-dark: #111113;
-  --ifm-color-primary-darker: #0c0c0e;
-  --ifm-color-primary-darkest: #080809;
-  --ifm-color-primary-light: #3f3f46;
-  --ifm-color-primary-lighter: #4b4b52;
-  --ifm-color-primary-lightest: #6b6b73;
+  /* 色板按用途起名。色值只写在这里和下面深色的 :root 块里，别处一律引用变量 */
+  --hd-ink: #202124;         /* 标题、正文、当前项 */
+  --hd-ink-soft: #52525b;    /* 次要文字：侧栏条目、表头、页内目录 */
+  --hd-ink-faint: #71717a;   /* 更淡的一层：分隔符、列表圆点 */
+  --hd-paper: #ffffff;       /* 页面底色 */
+  --hd-paper-soft: #fafafa;  /* 引用块 */
+  --hd-paper-tint: #f4f4f5;  /* 行内代码、侧栏当前项 */
+  --hd-code-bg: #f6f6f7;     /* 代码块 */
+  --hd-line: #e4e4e7;        /* 边线 */
+  --hd-line-soft: #f0f0f1;   /* 更淡的分隔线 */
+  --hd-line-strong: #d4d4d8; /* 表头下的线、悬停时加深的边线 */
+  --hd-hover: rgba(0, 0, 0, 0.045);
+  --hd-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --hd-diagram-node: #f4f4f5;   /* 流程图的节点底色 */
+  --hd-diagram-border: #a1a1aa; /* 节点边线 */
+  --hd-diagram-line: #71717a;   /* 连线、箭头 */
 
-  --ifm-color-content: #202124;
-  --ifm-color-content-secondary: #52525b;
-  --ifm-color-emphasis-800: #52525b;
+  /* Infima 的颜色变量，全部指到上面的色板 */
+  --ifm-color-primary: var(--hd-ink);
+  --ifm-color-primary-dark: var(--hd-ink);
+  --ifm-color-primary-darker: var(--hd-ink);
+  --ifm-color-primary-darkest: var(--hd-ink);
+  --ifm-color-primary-light: var(--hd-ink-soft);
+  --ifm-color-primary-lighter: var(--hd-ink-soft);
+  --ifm-color-primary-lightest: var(--hd-ink-soft);
+  --ifm-color-content: var(--hd-ink);
+  --ifm-color-content-secondary: var(--hd-ink-soft);
 
-  --ifm-background-color: #ffffff;
-  --ifm-background-surface-color: #ffffff;
-  --ifm-card-background-color: #ffffff;
+  /* 中性灰阶（框架缺省带一点蓝），改成炭灰 */
+  --ifm-color-emphasis-0: #ffffff;
+  --ifm-color-emphasis-100: #f4f4f5;
+  --ifm-color-emphasis-200: #e4e4e7;
+  --ifm-color-emphasis-300: #d4d4d8;
+  --ifm-color-emphasis-400: #a1a1aa;
+  --ifm-color-emphasis-500: #71717a;
+  --ifm-color-emphasis-600: #52525b;
+  --ifm-color-emphasis-700: #3f3f46;
+  --ifm-color-emphasis-800: #27272a;
+  --ifm-color-emphasis-900: #18181b;
+  --ifm-color-emphasis-1000: #09090b;
 
-  /* 边线、分隔线：官网的 line 色 */
-  --ifm-hr-background-color: #e4e4e7;
-  --ifm-table-border-color: #e4e4e7;
-  --ifm-toc-border-color: #e4e4e7;
-  --ifm-navbar-shadow: 0 1px 0 #e4e4e7;
-  --ifm-menu-color-background: #f5f5f5;
-  --ifm-menu-color-background-active: #f0f0f1;
-  --ifm-menu-color-active: #202124;
+  --ifm-background-color: var(--hd-paper);
+  --ifm-background-surface-color: var(--hd-paper);
+  --ifm-card-background-color: var(--hd-paper);
+  --ifm-hover-overlay: var(--hd-hover);
+  --ifm-navbar-shadow: 0 1px 0 var(--hd-line-soft);
+  --ifm-hr-background-color: var(--hd-line);
+  --ifm-toc-border-color: var(--hd-line-soft);
+  --ifm-table-border-color: var(--hd-line);
+  --ifm-code-background: var(--hd-paper-tint);
+  --ifm-code-font-size: 0.875em;
+  --ifm-code-border-radius: 8px;
+  --ifm-pre-background: var(--hd-code-bg);
+  --prism-background-color: var(--hd-code-bg);
+  --ifm-global-shadow-lw: 0 0 0 1px var(--hd-line);
 
-  /* 行内代码：官网是浅底加细边 */
-  --ifm-code-background: #f5f5f5;
-  --ifm-code-font-size: 88%;
-
-  /* 标题用等宽字体（官网文档的 h1/h2 也是），正文 Inter 加系统中文字体 */
+  /* 字体：标题和正文同一套无衬线；只用 400／500／600 三个字重 */
   --ifm-font-family-base: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   --ifm-font-family-monospace: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
-  --ifm-heading-font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace, "PingFang SC",
-    "Microsoft YaHei", sans-serif;
-  --ifm-heading-font-weight: 700;
-  --ifm-heading-margin-bottom: 0.5rem;
+  --ifm-heading-font-family: var(--ifm-font-family-base);
+  --ifm-heading-font-weight: 600;
+  --ifm-font-weight-bold: 600;
+  --ifm-heading-line-height: 1.4;
+  --ifm-heading-margin-bottom: 0.75rem;
 
-  --ifm-line-height-base: 1.65;
-  --ifm-global-radius: 4px;
+  /* 标题字号：32 / 24 / 19 / 16 */
+  --ifm-h1-font-size: 2rem;
+  --ifm-h2-font-size: 1.5rem;
+  --ifm-h3-font-size: 1.1875rem;
+  --ifm-h4-font-size: 1rem;
+  --ifm-h5-font-size: 0.9rem;
+  --ifm-h6-font-size: 0.85rem;
+
+  --ifm-line-height-base: 1.6;
+  --ifm-global-radius: 6px;
 }
 
-[data-theme='dark'] {
-  /* 深色下主色反过来用浅灰，炭灰系背景 */
-  --ifm-color-primary: #e4e4e7;
-  --ifm-color-primary-dark: #d4d4d8;
-  --ifm-color-primary-darker: #cbcbd0;
-  --ifm-color-primary-darkest: #b8b8be;
-  --ifm-color-primary-light: #ececf0;
-  --ifm-color-primary-lighter: #f0f0f3;
-  --ifm-color-primary-lightest: #f6f6f8;
+:root[data-theme='dark'] {
+  /* 深色下反过来：炭灰底、浅灰字，边线比底色略亮 */
+  --hd-ink: #e4e4e7;
+  --hd-ink-soft: #a1a1aa;
+  --hd-ink-faint: #85858e;
+  --hd-paper: #1b1b1f;
+  --hd-paper-soft: #202024;
+  --hd-paper-tint: #26262b;
+  --hd-code-bg: #141417;
+  --hd-line: #303036;
+  --hd-line-soft: #26262b;
+  --hd-line-strong: #3f3f46;
+  --hd-hover: rgba(255, 255, 255, 0.06);
+  --hd-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --hd-diagram-node: #27272b;
+  --hd-diagram-border: #6b6b74;
+  --hd-diagram-line: #a1a1aa;
 
-  --ifm-color-content: #e4e4e7;
-  --ifm-color-content-secondary: #a1a1aa;
-  --ifm-color-emphasis-800: #a1a1aa;
-
-  --ifm-background-color: #1b1b1f;
-  --ifm-background-surface-color: #1b1b1f;
-  --ifm-card-background-color: #202024;
-
-  --ifm-hr-background-color: #303036;
-  --ifm-table-border-color: #303036;
-  --ifm-toc-border-color: #303036;
-  --ifm-navbar-shadow: 0 1px 0 #303036;
-  --ifm-menu-color-background: #202024;
-  --ifm-menu-color-background-active: #26262b;
-  --ifm-menu-color-active: #e4e4e7;
-
-  --ifm-code-background: #26262b;
+  --ifm-color-emphasis-0: #18181b;
+  --ifm-color-emphasis-100: #27272a;
+  --ifm-color-emphasis-200: #3f3f46;
+  --ifm-color-emphasis-300: #52525b;
+  --ifm-color-emphasis-400: #71717a;
+  --ifm-color-emphasis-500: #a1a1aa;
+  --ifm-color-emphasis-600: #d4d4d8;
+  --ifm-color-emphasis-700: #e4e4e7;
+  --ifm-color-emphasis-800: #f4f4f5;
+  --ifm-color-emphasis-900: #fafafa;
+  --ifm-color-emphasis-1000: #ffffff;
 }
 
-/* ---------- 顶栏 ---------- */
+/* ------------------------------------------------------------------ */
+/* 顶栏                                                                */
+/* ------------------------------------------------------------------ */
 
-.navbar {
-  box-shadow: var(--ifm-navbar-shadow);
+.navbar__link {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--hd-ink-soft);
+}
+.navbar__link:hover,
+.navbar__link--active {
+  color: var(--hd-ink);
 }
 .navbar__logo img {
   display: block;
@@ -99,52 +153,178 @@
   }
 }
 
-/* 侧栏和上下页的标题会换行，中文的行距不能太紧（框架缺省 1.25） */
+/* ------------------------------------------------------------------ */
+/* 左侧目录                                                            */
+/* ------------------------------------------------------------------ */
+
+.menu {
+  font-size: 0.875rem;
+  font-weight: 400;
+  --ifm-menu-color: var(--hd-ink-soft);
+  --ifm-menu-color-background: transparent;
+  --ifm-menu-color-background-hover: var(--hd-hover);
+  --ifm-menu-color-background-active: var(--hd-paper-tint);
+  --ifm-menu-color-active: var(--hd-ink);
+  --ifm-menu-link-padding-horizontal: 0.75rem;
+  --ifm-menu-link-padding-vertical: 0.35rem;
+}
+/* 目录区的内边距：左边 12px 加条目自带的 12px，文字正好和顶栏标志的左缘对齐。
+   （只认带哈希类名的那一层容器：menu__link 这类类名同样以 menu_ 开头，不能只写前缀选择器） */
+.menu[class*='menu_'] {
+  padding: 1.1rem 0 2rem 0.75rem;
+}
 .menu__link,
-.pagination-nav__label {
+.menu__caret {
+  border-radius: 8px;
   line-height: 1.5;
 }
-/* 右侧页内目录里的行内代码：目录字本来就小，代码再缩就不到 12px 了 */
-.table-of-contents__link code {
-  font-size: 12px;
+/* 当前页：浅灰圆角条加深色字 */
+.menu__link--active:not(.menu__link--sublist) {
+  font-weight: 500;
+}
+/* 分组标题：加粗，和组里的条目左缘对齐；分组本身不整块垫底色 */
+.menu__list-item-collapsible:hover,
+.menu__list-item-collapsible--active {
+  background: transparent;
+}
+.menu__list .menu__list {
+  padding-left: 0;
+}
+.menu__list-item-collapsible > .menu__link {
+  margin-top: 1.5rem;
+  font-weight: 600;
+  color: var(--hd-ink);
+}
+.menu__list > .menu__list-item:first-child > .menu__link {
+  margin-top: 0;
+}
+.menu__link--sublist-caret:after {
+  width: 1rem;
+  height: 1rem;
 }
 
-/* ---------- 正文 ---------- */
+/* ------------------------------------------------------------------ */
+/* 面包屑：当成标题上方的一行小字                                      */
+/* ------------------------------------------------------------------ */
 
+/* 框架给的是三个药丸（首页图标、分组、本页）。这里只留「首页 › 所在分组」——本页的标题紧跟着就是 H1，不重复 */
+[class*='breadcrumbsContainer'] {
+  --ifm-breadcrumb-size-multiplier: 1;
+  --ifm-breadcrumb-padding-horizontal: 0.5rem;
+  --ifm-breadcrumb-padding-vertical: 0.2rem;
+  --ifm-breadcrumb-border-radius: 6px;
+  --ifm-breadcrumb-item-background-active: var(--hd-hover);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.5;
+  margin: 1.1rem 0 0;
+}
+.breadcrumbs__link {
+  color: var(--hd-ink-soft);
+}
+.breadcrumbs__link:hover {
+  color: var(--hd-ink);
+}
+.breadcrumbs__item:first-child .breadcrumbs__link {
+  margin-left: -0.5rem;
+}
+.breadcrumbs__item:not(:last-child):after {
+  content: "/";
+  background: none;
+  filter: none;
+  width: auto;
+  height: auto;
+  margin: 0 0.6rem;
+  opacity: 1;
+  color: var(--hd-ink-faint);
+  font-size: 0.75rem;
+}
+.breadcrumbs__item--active,
+.breadcrumbs__item:nth-last-child(2):after {
+  display: none;
+}
+/* 只有「首页 › 本页」两项时（入口页），整行都不显示 */
+[class*='breadcrumbsContainer']:has(.breadcrumbs__item:first-child:nth-last-child(2)) {
+  display: none;
+}
+[class*='breadcrumbHomeIcon'] {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* 正文                                                                */
+/* ------------------------------------------------------------------ */
+
+/* 一行 47 个汉字上下，右边和页内目录之间留出空当 */
+.markdown {
+  max-width: 47rem;
+  line-height: 1.75;
+  --ifm-list-item-margin: 0.45rem;
+}
 .markdown h1 {
-  font-size: 1.9rem;
+  font-size: 2rem;
+  line-height: 1.3;
   letter-spacing: -0.02em;
+  margin: 0.75rem 0 1.25rem;
 }
-/* 官网文档的 h2 上有一道分隔线，第一个 h2 不画 */
-.markdown > h2,
-.markdown > .theme-admonition + h2 {
-  margin-top: 2.4rem;
-  padding-top: 1.3rem;
-  border-top: 1px solid var(--ifm-hr-background-color);
-  font-size: 1.2rem;
+.markdown h2 {
+  letter-spacing: -0.01em;
+  margin: 2.5rem 0 1rem;
 }
-.markdown > h2:first-of-type {
-  margin-top: 0.4rem;
-  padding-top: 0;
-  border-top: 0;
+.markdown h3 {
+  margin: 2rem 0 0.75rem;
+}
+.markdown h4 {
+  margin: 1.5rem 0 0.5rem;
+}
+@media (max-width: 576px) {
+  .markdown h1 {
+    font-size: 1.75rem;
+  }
 }
 
-/* 行内代码：浅底加细边（ fenced 代码块里的不吃这条） */
+/* 链接就是炭黑，靠一条淡下划线和加粗的文字区分 */
+.markdown a:not(.hash-link) {
+  text-decoration: underline;
+  text-decoration-color: var(--hd-line-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.markdown a:not(.hash-link):hover {
+  text-decoration-color: var(--hd-ink);
+}
+
+.markdown ul li::marker {
+  color: var(--hd-ink-faint);
+}
+
+.markdown hr {
+  height: 1px;
+  margin: 2.5rem 0;
+  background-color: var(--hd-line);
+}
+
+/* 行内代码：浅灰底、无边框（fenced 代码块里的不吃这条） */
 .markdown :not(pre) > code {
-  padding: 1px 5px;
-  border: 1px solid var(--ifm-table-border-color);
-  border-radius: 3px;
-  font-size: 0.85em;
+  padding: 0.15em 0.4em;
+  border: 0;
+  border-radius: 5px;
+  background: var(--hd-paper-tint);
+  color: var(--hd-ink);
+  font-size: 0.875em;
 }
 
-/* 提示块：内容里写的是普通引用块加粗「注意」「提示」，这里给它描边垫底，不动内容 */
+/* 提示块：内容里写的是普通引用块加粗「注意」「提示」，这里给它一圈细边和一层很浅的底，不动内容 */
 .markdown blockquote {
-  margin: 1.1rem 0;
-  padding: 0.7rem 1rem;
-  border-left: 3px solid #a1a1aa;
-  border-radius: 0 4px 4px 0;
-  background: var(--ifm-code-background);
-  color: var(--ifm-color-content);
+  margin: 1.5rem 0;
+  padding: 0.9rem 1.15rem;
+  border: 1px solid var(--hd-line);
+  border-radius: 8px;
+  background: var(--hd-paper-soft);
+  color: var(--hd-ink);
+  font-size: 0.9375rem;
+  line-height: 1.75;
 }
 .markdown blockquote > :first-child {
   margin-top: 0;
@@ -152,70 +332,232 @@
 .markdown blockquote > :last-child {
   margin-bottom: 0;
 }
+.markdown blockquote p {
+  margin-bottom: 0.75rem;
+}
+.markdown blockquote strong {
+  color: var(--hd-ink);
+}
 
-/* 表头：等宽小字大写，和官网文档一致 */
-.markdown table thead th {
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.8rem;
-  font-weight: 700;
-  text-transform: uppercase;
+/* 表格：只画横线、不垫底色；表头是灰字，单元格顶对齐 */
+.markdown table {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  margin: 0.5rem 0 1.5rem;
+}
+.markdown table tr,
+.markdown table tr:nth-child(2n),
+.markdown table thead {
+  background: transparent;
+  border-top: 1px solid var(--hd-line);
+}
+.markdown table thead tr {
+  border-bottom: 1px solid var(--hd-line-strong);
+}
+.markdown table th,
+.markdown table td {
+  padding: 0.65rem 1.25rem 0.65rem 0;
+  border: 0;
+  vertical-align: top;
+}
+.markdown table th {
+  color: var(--hd-ink-soft);
+  font-family: var(--ifm-font-family-base);
+  font-size: 0.8125rem;
+  font-weight: 600;
   letter-spacing: 0.04em;
+  text-align: left;
   white-space: nowrap;
+}
+/* 第一列多是名称、字段名：给个最小宽度，免得被后面几列的长文字挤成一个字一行 */
+.markdown table th:first-child,
+.markdown table td:first-child {
+  min-width: 8.5em;
+}
+.markdown table tbody tr:hover {
+  background: var(--hd-hover);
+}
+.markdown table :not(pre) > code {
+  font-size: 0.9em;
 }
 
 /* 流程图不为了塞进正文列而整体缩小（缩了以后连线上的字小到看不清）：
    按原始大小画（docusaurus.config.ts 里关了 useMaxWidth），放不下时在图的容器里横向滚动。
-   容器有两层：渲染前是 .mermaid，渲染后图落在 .docusaurus-mermaid-container 里，两层都管上。 */
-.markdown .mermaid,
+   容器是 .docusaurus-mermaid-container，图本身是里面那个带 mermaid 类名的 svg——图要撑满，滚动交给容器。 */
+.markdown div.mermaid,
 .markdown .docusaurus-mermaid-container {
   overflow-x: auto;
 }
-.markdown .mermaid svg,
-.markdown .docusaurus-mermaid-container svg {
+.markdown svg.mermaid,
+.markdown div.mermaid svg {
   max-width: none !important;
 }
-/* 「还能滚」的提示：没滚到头的那一侧有一道浅阴影，滚到底就消失。
-   做法是两层随内容滚动的渐变（阴影）加两层固定不动的底色渐变（到头时把阴影盖住）。 */
+/* 「还能滚」的提示：没滚到头的那一侧有一道浅阴影，滚到头就消失；放得下（不用滚）时两侧都不画。
+   四层背景：上两层是随内容滚动的底色遮罩（32px 宽的实色，各贴在内容的两头），下两层是固定在容器两头的阴影。 */
 .markdown .docusaurus-mermaid-container {
-  --scroll-shade: rgba(0, 0, 0, 0.09);
+  --scroll-shade: rgba(0, 0, 0, 0.08);
   background:
-    linear-gradient(to right, var(--ifm-background-color) 50%, var(--scroll-shade)) left center / 28px 100% no-repeat local,
-    linear-gradient(to left, var(--ifm-background-color) 50%, var(--scroll-shade)) right center / 28px 100% no-repeat local,
-    linear-gradient(to right, var(--ifm-background-color) 50%, transparent) left center / 28px 100% no-repeat scroll,
-    linear-gradient(to left, var(--ifm-background-color) 50%, transparent) right center / 28px 100% no-repeat scroll;
+    linear-gradient(var(--ifm-background-color), var(--ifm-background-color)) left center / 32px 100% no-repeat local,
+    linear-gradient(var(--ifm-background-color), var(--ifm-background-color)) right center / 32px 100% no-repeat local,
+    linear-gradient(90deg, var(--scroll-shade), transparent) left center / 32px 100% no-repeat scroll,
+    linear-gradient(270deg, var(--scroll-shade), transparent) right center / 32px 100% no-repeat scroll;
 }
-[data-theme='dark'] .markdown .docusaurus-mermaid-container {
-  --scroll-shade: rgba(255, 255, 255, 0.14);
+:root[data-theme='dark'] .markdown .docusaurus-mermaid-container {
+  --scroll-shade: rgba(255, 255, 255, 0.1);
+}
+/* 宽屏下流程图向右多占一点（正文收窄后空出来的那一截），少滚一点；右边仍给页内目录留着空当 */
+@media (min-width: 1280px) {
+  .markdown div.mermaid,
+  .markdown .docusaurus-mermaid-container {
+    width: calc(100% + 4rem);
+    max-width: none;
+    margin-right: -4rem;
+  }
+}
+/* Mermaid 自带的两套主题（neutral／dark）颜色和这里对不上：深色那套是藏青底加靛蓝描边。
+   Mermaid 11 起把主题色都收成 --mermaid-* 变量，这里全部改成色板里的炭灰。 */
+.markdown svg.mermaid,
+.markdown div.mermaid svg {
+  --mermaid-fontSize: 16px;
+  --mermaid-mainBkg: var(--hd-diagram-node);
+  --mermaid-nodeBorder: var(--hd-diagram-border);
+  --mermaid-nodeTextColor: var(--hd-ink);
+  --mermaid-lineColor: var(--hd-diagram-line);
+  --mermaid-strokeWidth: 1px;
+  --mermaid-dropShadow: none;
+  --mermaid-background: var(--hd-paper);
+  --mermaid-edgeLabelBackground: var(--hd-paper);
+  --mermaid-clusterBkg: var(--hd-paper-soft);
+  --mermaid-clusterBorder: var(--hd-diagram-border);
+  --mermaid-titleColor: var(--hd-ink);
+  --mermaid-primaryTextColor: var(--hd-ink);
 }
 
-/* ---------- 英文说明页的两张入口卡 ---------- */
+/* ------------------------------------------------------------------ */
+/* 右侧页内目录                                                        */
+/* ------------------------------------------------------------------ */
+
+/* 不画左边线，靠颜色和字重标出当前小节；右边留 12px，折行的条目不贴着视口边 */
+.table-of-contents {
+  font-size: 0.8125rem;
+  padding: 0.4rem 0.75rem 0.4rem 0;
+}
+.table-of-contents__left-border {
+  border-left: 0;
+}
+.table-of-contents,
+.table-of-contents ul {
+  padding-left: 0;
+}
+.table-of-contents ul {
+  padding-left: 0.85rem;
+}
+.table-of-contents li {
+  margin: 0;
+}
+.table-of-contents__link {
+  color: var(--hd-ink-soft);
+  padding: 0.3rem 0;
+  line-height: 1.5;
+}
+.table-of-contents__link:hover,
+.table-of-contents__link--active {
+  color: var(--hd-ink);
+  font-weight: 500;
+}
+/* 目录里的行内代码：目录字本来就小，代码再缩就不到 12px 了 */
+.table-of-contents__link code {
+  padding: 0 0.25em;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 上一篇／下一篇                                                      */
+/* ------------------------------------------------------------------ */
+
+.pagination-nav__link {
+  border-color: var(--hd-line);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+}
+.pagination-nav__link:hover {
+  border-color: var(--hd-line-strong);
+}
+.pagination-nav__label {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.pagination-nav__sublabel {
+  color: var(--hd-ink-soft);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+/* ------------------------------------------------------------------ */
+/* 页脚                                                                */
+/* ------------------------------------------------------------------ */
+
+.footer {
+  background-color: var(--hd-paper);
+  border-top: 1px solid var(--hd-line);
+  --ifm-footer-background-color: var(--hd-paper);
+  --ifm-footer-color: var(--hd-ink-soft);
+  --ifm-footer-link-color: var(--hd-ink-soft);
+  --ifm-footer-link-hover-color: var(--hd-ink);
+  --ifm-footer-padding-vertical: 2.5rem;
+}
+.footer__title {
+  color: var(--hd-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.footer__item {
+  margin-top: 0.5rem;
+}
+.footer__link-item {
+  font-size: 0.9rem;
+  line-height: 1.75;
+}
+.footer__bottom {
+  margin-top: 1.5rem;
+  color: var(--hd-ink-soft);
+  font-size: 0.85rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* 英文说明页的两张入口卡                                              */
+/* ------------------------------------------------------------------ */
 
 .en-entry-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1rem;
-  margin: 1.5rem 0;
+  margin: 1.75rem 0;
 }
 .en-entry-card {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  padding: 1.1rem 1.25rem;
-  border: 1px solid var(--ifm-table-border-color);
-  border-radius: 6px;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--hd-line);
+  border-radius: 12px;
+  box-shadow: var(--hd-shadow);
   color: inherit;
   text-decoration: none !important;
   transition: border-color 120ms ease;
 }
 .en-entry-card:hover {
-  border-color: var(--ifm-color-primary);
+  border-color: var(--hd-line-strong);
 }
 .en-entry-card strong {
-  font-family: var(--ifm-heading-font-family);
-  font-size: 1.05rem;
+  font-size: 1rem;
+  font-weight: 600;
 }
 .en-entry-card span {
-  color: var(--ifm-color-content-secondary);
-  font-size: 0.92rem;
-  line-height: 1.55;
+  color: var(--hd-ink-soft);
+  font-size: 0.9rem;
+  line-height: 1.6;
 }
