@@ -23,18 +23,23 @@ const DELIVER = (files: string[]) => ({ role: 'assistant', content: `\`\`\`harde
 const toolCall = (file: string, content = `hello from ${file}\n`) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${file.replace(/\W/g, '')}`, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: file, content }) } }] });
 
 /** 脚本化的模型端点：每个请求交给 reply(data, 第几次请求) 决定回什么。
- *  ok＝一次流式回复（delta＋结束原因＋用量）；否则回一个错误状态码。 */
-function scriptedModel(reply: (data: any, n: number) => { status: number; delta?: object; finish?: string | null; usage?: { prompt_tokens: number; completion_tokens: number } }) {
+ *  ok＝一次流式回复（delta＋结束原因＋用量）；否则回一个错误状态码；hold＝收下请求但不回（吊着，直到测试收尾）。
+ *  served＝实际回了多少次（被吊着的不算）。 */
+type Reply = { status: number; delta?: object; finish?: string | null; usage?: { prompt_tokens: number; completion_tokens: number }; hold?: boolean };
+function scriptedModel(reply: (data: any, n: number) => Reply) {
   const seen: any[] = [];
+  let served = 0;
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
     seen.push(data);
     const r = reply(data, seen.length);
+    if (r.hold) return; // 在途的那一轮：一直等
     if (r.status !== 200 || !r.delta) {
       res.writeHead(r.status, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: `scripted failure ${r.status}`, type: 'invalid_request_error', code: `http_${r.status}` } }));
+      served += 1;
       return;
     }
     const base = { id: 't', object: 'chat.completion.chunk', created: 1, model: 'm' };
@@ -43,8 +48,9 @@ function scriptedModel(reply: (data: any, n: number) => { status: number; delta?
     res.end(chunk([{ index: 0, delta: r.delta, finish_reason: null }])
       + chunk([{ index: 0, delta: {}, finish_reason: r.finish ?? 'stop' }], r.usage)
       + 'data: [DONE]\n\n');
+    served += 1;
   });
-  return { server, seen };
+  return { server, seen, served: () => served };
 }
 
 async function listen(server: Server): Promise<string> {
@@ -152,11 +158,13 @@ describe('手搭管线 × 真实 Pi', () => {
 
 describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
   it('预算：跑的过程中累计用量，一到上限就终止，任务停下等人并写明已用／上限；花掉的照记进台账', async () => {
-    // 每轮模型调用报 900 入＋100 出＝1000 credits；前两轮各写一个文件，第三轮才交付
-    const { server, seen } = scriptedModel((data) => {
+    // 每轮模型调用报 900 入＋100 出＝1000 credits；前两轮各写一个文件，第三轮（交付）吊着不回
+    const model = scriptedModel((data) => {
       const done = data.messages.filter((m: any) => m.role === 'tool').length;
-      return { status: 200, delta: done >= 2 ? DELIVER(['a.txt', 'b.txt']) : toolCall(done === 0 ? 'a.txt' : 'b.txt'), finish: done >= 2 ? 'stop' : 'tool_calls', usage: { prompt_tokens: 900, completion_tokens: 100 } };
+      return done >= 2 ? { status: 200, delta: DELIVER(['a.txt', 'b.txt']), hold: true }
+        : { status: 200, delta: toolCall(done === 0 ? 'a.txt' : 'b.txt'), finish: 'tool_calls', usage: { prompt_tokens: 900, completion_tokens: 100 } };
     });
+    const { server, seen } = model;
     const baseURL = await listen(server);
     try {
       const repo = pilot(baseURL, [
@@ -167,8 +175,12 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
       const db = await openDb(':memory:');
       const t = await createTask(db, '写两个文件', 'a.txt 与 b.txt 都在', undefined, 'p');
       await engineTick(db, realAdapter({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [], commands: [] } }), { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1000 }, { repoRoot: repo });
-      // 第一轮结束累计 1000（未超），第二轮结束累计 2000（超了）→ 立即终止，第三轮（交付）没有发生
-      expect(seen, JSON.stringify(seen.map(s => s.messages.length))).toHaveLength(2);
+      // 第一轮结束累计 1000（未超），第二轮结束累计 2000（超了）→ 立即终止。监听器看到第二轮用量时，在途的第三轮（交付）
+      // 可能已经向端点发出请求——机器慢时就是这样（CI 上先红过一次）；超限量最多在途的那一轮，所以请求是 2 或 3 次，
+      // 但端点只回了两次：交付那一轮始终吊着，进程在它跑完之前被终止
+      expect(seen.length).toBeGreaterThanOrEqual(2);
+      expect(seen.length).toBeLessThanOrEqual(3);
+      expect(model.served()).toBe(2);
       const task = (await getTask(db, t.id))!;
       expect(task.status).toBe('awaiting_human');
       expect(task.station).toBe('写手');
