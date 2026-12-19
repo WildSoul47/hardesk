@@ -138,8 +138,7 @@ describe('PG 地基（批 0 冒烟）', () => {
       // 夹具创建不占引导锁（2026-12-19 两次返工）：引导扫描（LEGACY_PROJECTS）认出「历史项目」的关键只有
       // 下面的 `ALTER ROLE … IN DATABASE … SET search_path`——建表、建角色这些重活儿先做（此时扫描扫不到这套
       // 夹具），最后才打那几句。不这么做而把整个创建排进引导锁，磁盘慢时占锁数秒，所有 worker 的开库都排在后面，
-      // 这个用例自己也要开库，反被插队饿死到超时。清场同样不用锁：清场时夹具要么没人动、要么已被迁移并登记
-      // （登记过的扫描不再命中），不会撞上别人做到一半的迁移（card-edit 那次「schema does not exist」）。
+      // 这个用例自己也要开库，反被插队饿死到超时。清场只在「收回成员资格」这一步占锁（见 finally），其余不占。
       for (const [schema, role] of fixtures) {
         await admin.unsafe(projectDdl(schema));
         await admin.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD '${role}'`);
@@ -153,10 +152,12 @@ describe('PG 地基（批 0 冒烟）', () => {
         await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
         await tx`GRANT SELECT ON public.hardesk_auth_secret TO ${tx(legacyLogin)}`;
       });
-      // 现在才让这两个角色「像」历史项目（扫描命中所需的最后一块）；随后的开库随即触发迁移
+      // 现在才让这两个角色「像」历史项目（扫描命中所需的最后一块）；随后的开库随即触发迁移。
+      // 跨库那个角色先打「另一个库」的设置、再打本库的：扫描靠「没有别的库的设置」排除它，顺序反了会有一瞬间
+      // 它只有本库的设置——并发的开库会把它当成要迁移的历史项目。
       await admin`ALTER ROLE ${admin(legacyLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(legacy)}`;
-      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(crossScope)}`;
       await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(otherDatabase)} SET search_path TO ${admin(crossScope)}`;
+      await admin`ALTER ROLE ${admin(crossScopeLogin)} IN DATABASE ${admin(context.database)} SET search_path TO ${admin(crossScope)}`;
 
       await openPg(trigger); // no call to openPg(legacyProject) yet
       await expect(legacyClient`SELECT 1`).rejects.toMatchObject(wrongPassword);
@@ -173,6 +174,17 @@ describe('PG 地基（批 0 冒烟）', () => {
       await expect(migrated.sql`SELECT 1 FROM public.hardesk_auth_secret`).rejects.toMatchObject(denied);
     } finally {
       await Promise.all([legacyClient.end(), unrelatedClient.end(), crossScopeClient.end()]);
+      // 清场第一步：在引导锁里收回三个夹具角色的 hardesk 成员资格。扫描（LEGACY_PROJECTS）靠它认「历史项目」，
+      // 收回之后并发的开库就不会再把夹具当成要迁移的对象，下面怎么删都安全。必须排在 DROP DATABASE 之前：
+      // 删掉另一个一次性库会连带删掉角色在它上面的设置，角色会瞬间变回「像历史项目」——并发的开库扫描在这个
+      // 窗口里认出它，等要去收权限时角色已经被下面删了（2026-12-19 CI：briefs 的开库撞上这一下，
+      // migrateLegacyProjects 的 REVOKE 报 role does not exist）。
+      const names = fixtures.map(([, role]) => role);
+      const alive = (await admin`SELECT rolname FROM pg_roles WHERE rolname = ANY(${names}::text[])`).map(r => r.rolname);
+      await admin.begin(async (tx) => {
+        await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
+        for (const role of alive) await tx`REVOKE hardesk FROM ${tx(role)}`;
+      });
       await dropPg(trigger);
       await dropPg(legacyProject);
       await admin`DROP DATABASE IF EXISTS ${admin(otherDatabase)}`;

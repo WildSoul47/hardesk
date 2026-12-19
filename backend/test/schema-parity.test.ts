@@ -153,7 +153,8 @@ describe('开库守卫：AUTH_DDL 只在 public 认证表不是终态时才跑',
     const name = `hardesk_guard_${randomBytes(6).toString('hex')}`;
     // 逐个删对象要动公共表：放进单独建的一次性库里做，不碰并行用例正在用的那套
     await admin`CREATE DATABASE ${admin(name)}`;
-    const scratch = postgres(DATABASE_URL.replace(/\/[^/]*$/, `/${name}`), { max: 1 });
+    // onnotice 静默：这个用例反复 DROP SCHEMA … CASCADE，每回都刷十几条「drop cascades to …」提示，会灌满 CI 日志
+    const scratch = postgres(DATABASE_URL.replace(/\/[^/]*$/, `/${name}`), { max: 1, onnotice: () => {} });
     const rebuild = async () => {
       await scratch`DROP SCHEMA public CASCADE`;
       await scratch`CREATE SCHEMA public`;
