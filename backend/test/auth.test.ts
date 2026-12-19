@@ -1,3 +1,4 @@
+import { type PgTable } from 'drizzle-orm/pg-core';
 import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,13 +7,24 @@ import type { Server } from 'node:http';
 import { makeIdentity } from '../auth.js';
 import { insertEvent, openDb } from '../db.js';
 import { createTask, transitionTask } from '../engine.js';
-import { DATABASE_URL, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { DATABASE_URL, getIdentityDb, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { identitySchema, instanceSchema } from '../db/project-schema.js';
 import { createHardeskServer } from '../serve.js';
 
 const baseURL = 'http://localhost:4319';
 const password = 'only-for-isolated-tests';
 
 afterAll(shutdownPool);
+
+/** 夹具用固定 ID（old-user 等），假定公共身份表是空的。库名闸（仅 hardesk_identity_test）保证这些表只属于一次性库，
+ *  所以开跑前清一遍：同一个库连跑两次（本地照 CI 环境复跑）不会再撞 user_pkey。
+ *  按外键的子表在先：成员/邀请引用身份表，身份表引用认证用户表。 */
+async function resetIdentityTables() {
+  const db = getIdentityDb();
+  const tables: PgTable[] = [identitySchema.hardesk_invite, identitySchema.hardesk_membership, identitySchema.hardesk_identity,
+    instanceSchema.session, instanceSchema.account, instanceSchema.verification, instanceSchema.user];
+  for (const table of tables) await db.delete(table);
+}
 
 // 此测试必须独占一次性数据库；首位管理员及公共认证表不能用项目 schema 隔离。
 describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () => {
@@ -29,6 +41,7 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
     const repoA = makeRepo(), repoB = makeRepo();
     const a = await openDb(path.join(repoA, '.hardesk', 'state.db'));
     const b = await openDb(path.join(repoB, '.hardesk', 'state.db'));
+    await resetIdentityTables(); // 建表的 DDL 由上面两次开库幂等带起，之后才清得动
     try {
       const identity = makeIdentity({ baseURL });
       const sql = getIdentitySql();

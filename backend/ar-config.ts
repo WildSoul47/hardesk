@@ -4,8 +4,10 @@
 // 状态机只写一份（createArConfigStore）：持久化收窄成 ArConfigPort——生产用 PG（public 表、admin 池），
 // 测试用内存实现，测试不碰真实实例的那一行。
 import { createHash } from 'node:crypto';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { getIdentitySql } from './db/pg.js';
+import { getIdentityDb } from './db/pg.js';
+import { identitySchema } from './db/project-schema.js';
 import { isThinkingLevel } from './thinking.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from './credentials.js';
 import {
@@ -279,38 +281,49 @@ export function createArConfigStore(port: ArConfigPort, env: ArConfigEnv = realE
   };
 }
 
-type ConfigRow = { revision: number; draft: unknown; enabled: unknown; checks: unknown };
-type ProviderDbRow = { name: string; base_url: string; models: string[]; api_key_env: string; updated_by: string; updated_at: string | Date };
-
-/** 生产端口：public 表、admin 池（与 MCP 注册表同一模式；JSONB 参数走 ::text::jsonb） */
+/** 生产端口：public 表、admin 池（与 MCP 注册表同一模式）。批 6 起读写走 Drizzle 构造器；
+ *  JSONB 参数仍按 ::text::jsonb 送、时间取 now()，这两类用 sql 片段嵌在构造器调用里。 */
 export function pgArConfigPort(): ArConfigPort {
-  const sql = () => getIdentitySql();
+  const db = () => getIdentityDb(); // 每次现取：admin 池会被 restartPools() 重建
+  const config = identitySchema.hardesk_ar_config;
+  const provider = identitySchema.hardesk_ar_provider;
+  const configCols = { revision: config.revision, draft: config.draft, enabled: config.enabled, checks: config.checks };
   return {
     async read() {
-      await sql()`INSERT INTO public.hardesk_ar_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`;
-      const [row] = await sql()<ConfigRow[]>`SELECT revision, draft, enabled, checks FROM public.hardesk_ar_config WHERE id = 1`;
+      const d = db();
+      await d.insert(config).values({ id: 1 }).onConflictDoNothing();
+      const [row] = await d.select(configCols).from(config).where(eq(config.id, 1));
       return row!;
     },
     async update(expectedRevision, next) {
-      const rows = await sql()<ConfigRow[]>`UPDATE public.hardesk_ar_config SET revision = revision + 1,
-        draft = ${JSON.stringify(next.draft)}::text::jsonb, enabled = ${JSON.stringify(next.enabled)}::text::jsonb,
-        checks = ${JSON.stringify(next.checks)}::text::jsonb, updated_at = now()
-        WHERE id = 1 AND revision = ${expectedRevision} RETURNING revision`;
+      const rows = await db().update(config).set({
+        revision: sql`${config.revision} + 1`,
+        draft: sql`${JSON.stringify(next.draft)}::text::jsonb`,
+        enabled: sql`${JSON.stringify(next.enabled)}::text::jsonb`,
+        checks: sql`${JSON.stringify(next.checks)}::text::jsonb`,
+        updated_at: sql`now()`,
+      }).where(and(eq(config.id, 1), eq(config.revision, expectedRevision))).returning({ revision: config.revision });
       return rows.length === 1;
     },
     async listProviderRows() {
-      const rows = await sql()<ProviderDbRow[]>`SELECT name, base_url, models, api_key_env, updated_by, updated_at FROM public.hardesk_ar_provider ORDER BY name`;
+      const rows = await db().select({
+        name: provider.name, base_url: provider.base_url, models: provider.models, api_key_env: provider.api_key_env,
+        updated_by: provider.updated_by, updated_at: provider.updated_at,
+      }).from(provider).orderBy(asc(provider.name));
       return rows.map(r => ({ name: r.name, baseURL: r.base_url, models: r.models, apiKeyEnv: r.api_key_env, updatedBy: r.updated_by,
-        updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at) }));
+        updatedAt: r.updated_at.toISOString() }));
     },
     async upsertProviderRow(row) {
-      await sql()`INSERT INTO public.hardesk_ar_provider (name, base_url, models, api_key_env, updated_by, updated_at)
-        VALUES (${row.name}, ${row.baseURL}, ${JSON.stringify(row.models)}::text::jsonb, ${row.apiKeyEnv}, ${row.updatedBy}, ${row.updatedAt})
-        ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, models = EXCLUDED.models,
-          updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`;
+      await db().insert(provider).values({
+        name: row.name, base_url: row.baseURL, models: sql`${JSON.stringify(row.models)}::text::jsonb`,
+        api_key_env: row.apiKeyEnv, updated_by: row.updatedBy, updated_at: sql`${row.updatedAt}`,
+      }).onConflictDoUpdate({
+        target: provider.name,
+        set: { base_url: sql`excluded.base_url`, models: sql`excluded.models`, updated_by: sql`excluded.updated_by`, updated_at: sql`excluded.updated_at` },
+      });
     },
     async deleteProviderRow(name) {
-      await sql()`DELETE FROM public.hardesk_ar_provider WHERE name = ${name}`;
+      await db().delete(provider).where(eq(provider.name, name));
     },
   };
 }

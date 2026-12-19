@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import { makeProjectSchema, identitySchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema, type IdentitySchema } from './project-schema.js';
+import { makeProjectSchema, instanceSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema } from './project-schema.js';
 
 export const DATABASE_URL = process.env.HARDESK_DATABASE_URL ?? 'postgres://hardesk:hardesk@127.0.0.1:5433/hardesk';
 
@@ -559,10 +559,10 @@ export function getIdentitySql() {
   return getAdmin();
 }
 
-export type IdentityDb = PostgresJsDatabase<IdentitySchema>;
+export type IdentityDb = PostgresJsDatabase<typeof instanceSchema>;
 
-/** 实例级全局表（身份/成员/邀请、MCP 登记、AR 三支柱配置）的 Drizzle 句柄，绑 admin 池。
- *  每次现取不缓存：admin 池会被 restartPools() 重建，缓存下来的句柄会绑在旧池上。表对象从 identitySchema 直接引。 */
+/** 实例级全局表（身份/成员/邀请、MCP 登记、AR 三支柱配置，外加 Better Auth 四表）的 Drizzle 句柄，绑 admin 池。
+ *  每次现取不缓存：admin 池会被 restartPools() 重建，缓存下来的句柄会绑在旧池上。表对象从 instanceSchema 直接引。 */
 export function getIdentityDb(): IdentityDb {
-  return drizzle(getIdentitySql(), { schema: identitySchema });
+  return drizzle(getIdentitySql(), { schema: instanceSchema });
 }

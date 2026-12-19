@@ -183,6 +183,9 @@ export type ProjectSchema = ReturnType<typeof makeProjectSchema>;
 // —— public：实例级全局表（批 6 补定义）——身份/成员/邀请、认证密钥、MCP 登记、AR 三支柱的供应商与配置。
 // 与 AUTH_DDL 一一对应；属性名=列名。外键与 CHECK 约束只留在建表语句里（查询构造器用不到）。
 // 凭据登记表 hardesk_private.project_credentials 不在此列：它只供 pg.ts 的连接引导读写，保持原生 SQL。
+/** 项目成员的角色（成员表、邀请表的 role 列；CHECK 在建表语句里）。auth.ts 原样转出同一个类型，
+ *  成员查询的行类型由这两张表的定义推导。 */
+export type ProjectRole = 'member' | 'approver';
 export const identitySchema = {
   hardesk_auth_secret: pgTable('hardesk_auth_secret', {
     id: boolean('id').primaryKey(),
@@ -195,13 +198,13 @@ export const identitySchema = {
   hardesk_membership: pgTable('hardesk_membership', {
     user_id: text('user_id').notNull(),
     project: text('project').notNull(),
-    role: text('role').notNull(), // member | approver（CHECK 在建表语句里）
+    role: text('role').$type<ProjectRole>().notNull(), // CHECK 在建表语句里
   }, (t) => [primaryKey({ columns: [t.user_id, t.project] })]),
   hardesk_invite: pgTable('hardesk_invite', {
     token_hash: text('token_hash').primaryKey(),
     email: text('email').notNull(),
     project: text('project').notNull(),
-    role: text('role').notNull(), // member | approver
+    role: text('role').$type<ProjectRole>().notNull(), // CHECK 在建表语句里
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumed_at: timestamp('consumed_at', { withTimezone: true }),
   }),
@@ -217,7 +220,7 @@ export const identitySchema = {
   hardesk_ar_provider: pgTable('hardesk_ar_provider', {
     name: text('name').primaryKey(),
     base_url: text('base_url').notNull(),
-    models: jsonb('models').notNull(),
+    models: jsonb('models').$type<string[]>().notNull(), // 写入口只存字符串数组（validateProviderModels）
     api_key_env: text('api_key_env').notNull(),
     updated_by: text('updated_by').notNull(),
     updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -285,6 +288,10 @@ export const authSchema = {
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   }),
 };
+
+/** 实例级句柄（pg.ts 的 getIdentityDb）绑定的全部表：认证四表 + 身份七表——auth.ts 让 Better Auth 的适配器
+ *  和成员/邀请的查询走同一个实例，同一个事务里两边都能用 */
+export const instanceSchema = { ...authSchema, ...identitySchema };
 
 const PROJECT_TABLES = ['tasks', 'events', 'profiles', 'escalations', 'ar_sessions', 'settings',
   'proposals', 'agents', 'briefs', 'operations', 'artifacts'];

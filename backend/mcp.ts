@@ -1,6 +1,8 @@
 // A saved endpoint is neither verified nor a runtime tool grant.
 import { randomUUID } from 'node:crypto';
-import { getIdentitySql } from './db/pg.js';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { getIdentityDb } from './db/pg.js';
+import { identitySchema } from './db/project-schema.js';
 import { discoverTools, matchesTool, readTool, validToolArgs, withMcpClient, type McpTool } from './mcp-http.js';
 
 interface McpSettings {
@@ -16,6 +18,11 @@ export interface McpServer extends McpSettings {
 
 type ServerRow = McpSettings & { id: string };
 const publicServer = ({ id, name, url, enabled }: ServerRow): McpServer => ({ id, name, url, enabled, transport: 'streamable-http' });
+
+/** 登记表（public.hardesk_mcp_server，实例级、admin 池）：批 6 起读写走 Drizzle 构造器；
+ *  JSONB 的拼装与比较（verified_tools）用 sql 片段嵌在构造器调用里。 */
+const registry = identitySchema.hardesk_mcp_server;
+const serverCols = { id: registry.id, name: registry.name, url: registry.url, enabled: registry.enabled };
 
 export class McpRegistryError extends Error {
   constructor(readonly status: 400 | 404 | 409, message: string) { super(message); }
@@ -49,16 +56,15 @@ function settingsOf(body: unknown, create = false): McpSettings {
 }
 
 export async function listMcpServers(): Promise<McpServer[]> {
-  const rows = await getIdentitySql()<ServerRow[]>`SELECT id, name, url, enabled FROM public.hardesk_mcp_server ORDER BY id`;
+  const rows = await getIdentityDb().select(serverCols).from(registry).orderBy(asc(registry.id));
   return rows.map(publicServer);
 }
 
 export async function createMcpServer(body: unknown): Promise<McpServer> {
   const { name, url, enabled } = settingsOf(body, true);
   const id = validateId((body as { id?: unknown }).id);
-  const [row] = await getIdentitySql()<ServerRow[]>`
-    INSERT INTO public.hardesk_mcp_server (id, name, url, enabled) VALUES (${id}, ${name}, ${url}, ${enabled})
-    ON CONFLICT (id) DO NOTHING RETURNING id, name, url, enabled`;
+  const [row] = await getIdentityDb().insert(registry).values({ id, name, url, enabled })
+    .onConflictDoNothing().returning(serverCols);
   if (!row) throw new McpRegistryError(409, 'MCP ID 已存在');
   return publicServer(row);
 }
@@ -66,17 +72,19 @@ export async function createMcpServer(body: unknown): Promise<McpServer> {
 export async function updateMcpServer(id: string, body: unknown): Promise<McpServer> {
   validateId(id);
   const { name, url, enabled } = settingsOf(body);
-  const [row] = await getIdentitySql()<ServerRow[]>`
-    UPDATE public.hardesk_mcp_server SET name = ${name}, url = ${url}, enabled = ${enabled},
-      verified_tools = CASE WHEN name <> ${name} OR url <> ${url} THEN '[]'::jsonb ELSE verified_tools END
-    WHERE id = ${id} RETURNING id, name, url, enabled`;
+  const [row] = await getIdentityDb().update(registry).set({
+    name, url, enabled,
+    // 换了名称或地址：已核实的工具作废（CASE 里的 registry.name/url 取的是更新前的旧值）
+    verified_tools: sql`case when ${registry.name} <> ${name} or ${registry.url} <> ${url} then '[]'::jsonb else ${registry.verified_tools} end`,
+  }).where(eq(registry.id, id)).returning(serverCols);
   if (!row) throw new McpRegistryError(404, '未找到该 MCP 连接');
   return publicServer(row);
 }
 
 export async function enabledMcpIds(ids: string[]): Promise<Set<string>> {
-  const rows = await getIdentitySql()<{ id: string }[]>`
-    SELECT id FROM public.hardesk_mcp_server WHERE enabled AND id = ANY(${ids}::text[])`;
+  if (ids.length === 0) return new Set(); // 原生 `= ANY('{}')` 的空集语义（构造器的 inArray 不收空数组）
+  const rows = await getIdentityDb().select({ id: registry.id }).from(registry)
+    .where(and(eq(registry.enabled, true), inArray(registry.id, ids)));
   return new Set(rows.map(row => row.id));
 }
 
@@ -97,8 +105,7 @@ function verifiedTools(row: RuntimeRow): VerifiedTool[] {
 }
 
 async function findServer(id: string): Promise<RuntimeRow | undefined> {
-  const [row] = await getIdentitySql()<RuntimeRow[]>`
-    SELECT id, name, url, enabled, verified_tools AS verified FROM public.hardesk_mcp_server WHERE id = ${id}`;
+  const [row] = await getIdentityDb().select({ ...serverCols, verified: registry.verified_tools }).from(registry).where(eq(registry.id, id));
   return row;
 }
 
@@ -115,9 +122,9 @@ export async function discoverMcpServer(id: string) {
   const verified = verifiedTools(row);
   const retained = verified.filter(tool => tools.some(discovered => matchesTool(tool, discovered)));
   if (retained.length !== verified.length) {
-    const sql = getIdentitySql();
-    await sql`UPDATE public.hardesk_mcp_server SET verified_tools = ${JSON.stringify(retained)}::text::jsonb
-      WHERE id = ${id} AND url = ${row.url} AND verified_tools = ${JSON.stringify(row.verified)}::text::jsonb`;
+    // 乐观并发：仅当核实清单仍是读到的那份才写回（jsonb 比较是语义相等，不依赖文本序列化）
+    await getIdentityDb().update(registry).set({ verified_tools: sql`${JSON.stringify(retained)}::text::jsonb` })
+      .where(and(eq(registry.id, id), eq(registry.url, row.url), sql`${registry.verified_tools} = ${JSON.stringify(row.verified)}::text::jsonb`));
   }
   return tools.map(tool => ({ ...tool, approved: retained.some(item => matchesTool(item, tool)) }));
 }
@@ -133,18 +140,19 @@ export async function approveMcpTool(id: string, body: unknown, actor: string): 
   const tool = (await listRemote(row)).find(t => t.name === name && t.fingerprint === fingerprint);
   if (!tool) throw new McpRegistryError(409, '工具已变化，请重新发现和核实');
   const approved = { ...tool, approvedBy: actor, approvedAt: new Date().toISOString(), grantId: randomUUID() };
-  const sql = getIdentitySql();
-  const result = await sql`UPDATE public.hardesk_mcp_server SET verified_tools =
-      (SELECT COALESCE(jsonb_agg(item), '[]'::jsonb) FROM jsonb_array_elements(verified_tools) AS entries(item)
-        WHERE item->>'name' <> ${name}) || ${JSON.stringify([approved])}::text::jsonb
-    WHERE id = ${id} AND name = ${row.name} AND url = ${row.url} AND enabled RETURNING id`;
+  // 去掉同名旧条目再并入新核实（jsonb 聚合保留为 sql 片段）；乐观并发：名称/地址/启用态仍是读到的那份才写
+  const result = await getIdentityDb().update(registry).set({
+    verified_tools: sql`(select coalesce(jsonb_agg(item), '[]'::jsonb) from jsonb_array_elements(${registry.verified_tools}) as entries(item)
+      where item->>'name' <> ${name}) || ${JSON.stringify([approved])}::text::jsonb`,
+  }).where(and(eq(registry.id, id), eq(registry.name, row.name), eq(registry.url, row.url), eq(registry.enabled, true)))
+    .returning({ id: registry.id });
   if (!result.length) throw new McpRegistryError(409, '连接已变化，请重新发现和核实');
 }
 
 export async function emergencyDisableMcp(id: string, actor: string): Promise<void> {
-  const sql = getIdentitySql();
-  const result = await sql`UPDATE public.hardesk_mcp_server SET enabled = false, verified_tools = '[]'::jsonb,
-    emergency_disabled_by = ${actor}, emergency_disabled_at = now() WHERE id = ${validateId(id)} RETURNING id`;
+  const result = await getIdentityDb().update(registry).set({
+    enabled: false, verified_tools: sql`'[]'::jsonb`, emergency_disabled_by: actor, emergency_disabled_at: sql`now()`,
+  }).where(eq(registry.id, validateId(id))).returning({ id: registry.id });
   if (!result.length) throw new McpRegistryError(404, '未找到该 MCP 连接');
 }
 
@@ -170,9 +178,8 @@ export interface McpRun {
 
 export async function openMcpRun(readPicks: () => Promise<string[]>, audit: (evidence: McpCallEvidence) => void | Promise<void>): Promise<McpRun> {
   const ids = (await readPicks()).filter(isMcpId);
-  const rows = ids.length ? await getIdentitySql()<RuntimeRow[]>`
-    SELECT id, name, url, enabled, verified_tools AS verified FROM public.hardesk_mcp_server
-    WHERE enabled AND id = ANY(${ids}::text[]) ORDER BY id` : [];
+  const rows = ids.length ? await getIdentityDb().select({ ...serverCols, verified: registry.verified_tools }).from(registry)
+    .where(and(eq(registry.enabled, true), inArray(registry.id, ids))).orderBy(asc(registry.id)) : [];
   const grants = new Map<string, { row: RuntimeRow; tool: VerifiedTool }>();
   const tools: McpRunTool[] = [];
   for (const row of rows) for (const tool of verifiedTools(row)) {
@@ -201,10 +208,11 @@ export async function openMcpRun(readPicks: () => Promise<string[]>, audit: (evi
       const result = await withMcpClient(row.url, async client => {
         const discovered = (await discoverTools(client)).find(t => t.name === tool.name);
         if (!discovered || !matchesTool(tool, discovered)) {
-          const sql = getIdentitySql();
-          await sql`UPDATE public.hardesk_mcp_server SET verified_tools =
-            (SELECT COALESCE(jsonb_agg(item), '[]'::jsonb) FROM jsonb_array_elements(verified_tools) AS entries(item)
-              WHERE item->>'grantId' <> ${tool.grantId}) WHERE id = ${row.id}`;
+          // 工具在远端变了：撤掉这一条授权（jsonb 聚合保留为 sql 片段）
+          await getIdentityDb().update(registry).set({
+            verified_tools: sql`(select coalesce(jsonb_agg(item), '[]'::jsonb) from jsonb_array_elements(${registry.verified_tools}) as entries(item)
+              where item->>'grantId' <> ${tool.grantId})`,
+          }).where(eq(registry.id, row.id));
           return deny('tool_changed');
         }
         await check();

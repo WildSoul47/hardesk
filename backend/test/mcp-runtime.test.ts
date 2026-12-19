@@ -5,13 +5,30 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { eq } from 'drizzle-orm';
 import { afterAll, expect, it, vi } from 'vitest';
 import { runHarness } from '../harness/runner.js';
-import { getIdentitySql, shutdownPool } from '../db/pg.js';
+import { getIdentityDb, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { identitySchema } from '../db/project-schema.js';
 import { openDb } from '../db.js';
-import { approveMcpTool, createMcpServer, discoverMcpServer, emergencyDisableMcp, openMcpRun } from '../mcp.js';
+import { approveMcpTool, createMcpServer, discoverMcpServer, emergencyDisableMcp, enabledMcpIds, listMcpServers, openMcpRun, updateMcpServer } from '../mcp.js';
 
 afterAll(shutdownPool);
+
+/** 起一个只挂一个工具的 MCP 端点；返回它的地址和收尾函数 */
+async function listenToolServer(name: string): Promise<{ url: string; close: () => Promise<void> }> {
+  const endpoint = createServer(async (req, res) => {
+    const mcp = new McpServer({ name: 'fixture', version: '1' });
+    const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+    mcp.registerTool(name, { description: 'Read sample report' }, async () => ({ content: [{ type: 'text', text: 'SAMPLE REPORT' }] }));
+    res.on('close', () => { void mcp.close(); });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res);
+  });
+  await new Promise<void>(resolve => endpoint.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(endpoint.address() as { port: number }).port}/mcp`;
+  return { url, close: () => new Promise<void>(resolve => endpoint.close(() => resolve())) };
+}
 
 it('lets a selected Agent read only an approved tool and cuts off existing handles after disable', async () => {
   await openDb(':memory:');
@@ -102,5 +119,38 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
   } finally {
     if (created) await getIdentitySql()`DELETE FROM public.hardesk_mcp_server WHERE id = ${id}`;
     await new Promise<void>(resolve => endpoint.close(() => resolve()));
+  }
+}, 20_000);
+
+it('drops verified tools when a registry entry is renamed or re-addressed, but keeps them for a plain toggle', async () => {
+  await openDb(':memory:');
+  const endpoint = await listenToolServer('read_report');
+  const id = `test-${randomUUID()}`;
+  const registry = identitySchema.hardesk_mcp_server;
+  const db = () => getIdentityDb();
+  const verified = async () => (await db().select({ tools: registry.verified_tools }).from(registry).where(eq(registry.id, id)))[0]!.tools;
+  try {
+    await createMcpServer({ id, name: 'Rename target', url: endpoint.url, enabled: true });
+    const [tool] = await discoverMcpServer(id);
+    await approveMcpTool(id, { name: tool.name, fingerprint: tool.fingerprint, verifiedReadOnly: true }, 'test-admin');
+    expect(await verified()).toHaveLength(1);
+
+    // 只改启用态：名称和地址都没变，已核实的工具原样保留；停用的连接不算「已启用」
+    await updateMcpServer(id, { name: 'Rename target', url: endpoint.url, enabled: false });
+    expect(await verified()).toHaveLength(1);
+    expect([...await enabledMcpIds([id, 'missing-one'])]).toEqual([]);
+
+    // 改了名称：旧的核实不再可信，整份作废
+    await updateMcpServer(id, { name: 'Renamed', url: endpoint.url, enabled: true });
+    expect(await verified()).toEqual([]);
+    expect([...await enabledMcpIds(['missing-one', id])]).toEqual([id]);
+    // 对外的清单不带核实明细
+    expect((await listMcpServers()).find(server => server.id === id))
+      .toEqual({ id, name: 'Renamed', url: endpoint.url, enabled: true, transport: 'streamable-http' });
+
+    await expect(updateMcpServer('missing-one', { name: 'x', url: endpoint.url, enabled: true })).rejects.toMatchObject({ status: 404 });
+  } finally {
+    await db().delete(registry).where(eq(registry.id, id));
+    await endpoint.close();
   }
 }, 20_000);
