@@ -8,12 +8,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from 'cn'
+import { INTAKE_MATERIALS_MAX, TASK_SHEET_ARTIFACT } from '@shared/schemas/intake'
 
 export interface IntakeMaterial { name: string; content: string }
 
-export const INTAKE_MATERIALS_MAX = 20
-/** 进件固定交付的那份产物名：材料不能叫这个 */
-export const TASK_SHEET_ARTIFACT = '任务单'
+/** 上限与「任务单」这个名字在 shared（后端 parseIntakeMaterials 用同一份）；这里原样转出，调用方的导入路径不变 */
+export { INTAKE_MATERIALS_MAX, TASK_SHEET_ARTIFACT }
 
 /** 逐行校验：返回每行的问题（索引对齐，无问题的行是空串） */
 export function intakeMaterialRowProblems(materials: IntakeMaterial[], messages: { unnamed: string; sheetName: string; dup: (n: number) => string; empty: string }): string[] {

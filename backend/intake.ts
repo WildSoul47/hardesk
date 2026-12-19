@@ -1,14 +1,10 @@
 // 进件产物（2026-12-11）的名称、上限与入参校验——不依赖任何其它模块（db / workflow / 引擎都从这里取）。
 // 任务单一创建就自带一份「任务单」；提单时可附命名的文本材料。二者都是产物（落库见 db.ts writeIntakeArtifacts），
 // 下游节点在 receives 里接收任务单、在 materials 里点名要哪些材料，缺了会停下等人（任务页可补交）。
+// 常量在仓库根 shared/schemas/intake.ts（前端进件表单也用同一份），这里原样转出。
+import { ARTIFACT_MAX_CHARS, INTAKE_MATERIALS_MAX, INTAKE_PRODUCER, TASK_SHEET_ARTIFACT } from '../shared/schemas/intake.js';
 
-/** 进件固定交付的那份产物：提单时的标题＋验收标准 */
-export const TASK_SHEET_ARTIFACT = '任务单';
-/** 进件产物在产物表里的交付方 */
-export const INTAKE_PRODUCER = '进件';
-export const INTAKE_MATERIALS_MAX = 20;
-/** 单份产物正文上限（字节；超限拒收） */
-export const ARTIFACT_MAX_CHARS = 64 * 1024;
+export { ARTIFACT_MAX_CHARS, INTAKE_MATERIALS_MAX, INTAKE_PRODUCER, TASK_SHEET_ARTIFACT };
 
 export interface IntakeMaterial { name: string; content: string }
 

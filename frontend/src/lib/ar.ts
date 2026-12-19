@@ -1,21 +1,26 @@
 // AR 三支柱会话的数据面（tRPC：arList / arCreate / arAct）。错误经 toApiError 转成 ApiError（保留 code/status）。
+import { WIRED_KINDS, type EdgeKinds, type WorkflowConnection, type WorkflowDoc as WorkflowFile, type WorkflowNode } from '@shared/schemas/workflow'
 import { toApiError } from '@/lib/api'
 import { trpc, type Outputs } from '@/lib/trpc'
 
 /** 连线目标（本地草稿允许缺 type/index——引擎与校验器按 main/0 补齐） */
-export type ConnTarget = { node: string; type?: string; index?: number }
+export type ConnTarget = Omit<WorkflowConnection, 'type' | 'index'> & Partial<Pick<WorkflowConnection, 'type' | 'index'>>
 
+/** GET 视图在每个节点上附带的派生字段（解析好的挂卡），文件里没有——所以可选 */
 type WorkflowApi = Outputs['workflow']
-/** 工作流文档（GET 派生字段 edgeKinds/issues 不在文件里——新建草稿没有，故为可选；connections 用宽松的 ConnTarget） */
-export type WorkflowDoc = Omit<WorkflowApi, 'edgeKinds' | 'issues' | 'connections'> & {
+export type WorkflowNodeDoc = WorkflowNode & { resolvedCard?: WorkflowApi['nodes'][number]['resolvedCard'] }
+
+/** 工作流文档：文件形状以 shared 的合同为准。GET 派生字段 edgeKinds/issues 不在文件里——新建草稿没有，故为可选；
+ *  connections 用宽松的 ConnTarget */
+export type WorkflowDoc = Omit<WorkflowFile, 'connections' | 'nodes'> & {
+  nodes: WorkflowNodeDoc[]
   connections: Record<string, Record<string, (ConnTarget[] | null)[]>>
-  edgeKinds?: WorkflowApi['edgeKinds']
+  edgeKinds?: EdgeKinds
   issues?: string[]
 }
-export type WorkflowNodeDoc = WorkflowDoc['nodes'][number]
 
-/** 前端只认已接线的四种边类型（escalate/delegate 未接线；后端派生表已把未接线/未知类型按传递回退） */
-export type EdgeKind = 'flow' | 'reject' | 'approve' | 'trigger'
+/** 画布只认已接线的四种边类型（与引擎同一份常量；派生表已把未接线/未知类型按传递回退） */
+export type EdgeKind = (typeof WIRED_KINDS)[number]
 
 export type ArSession = Outputs['arList']['sessions'][number]
 

@@ -1,7 +1,7 @@
 // 工作流校验器测试（Slice 2.7）：合同执行器——结构/引用完整性/人话报错。
 // SCHEMA.md 的最小骨架样例在此锁定（文档腐烂=测试红）。
 import { describe, it, expect } from 'vitest';
-import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc } from '../workflow.js';
+import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, validateWorkflowDoc, workflowDocSchema, type WorkflowIssue } from '../workflow.js';
 
 function minimal(): unknown {
   return {
@@ -306,3 +306,62 @@ function collectWorkflowDoc_roundtrip(raw: unknown): string[] {
   expect(() => parseWorkflowDoc(raw)).not.toThrow();
   return collectWorkflowIssues(raw);
 }
+
+// 批 8：校验器住在仓库根 shared/，画布在前端跑同一份做即时校验。每条问题除了人话消息还带结构化位置——
+// 画布据此标红与定位，不再拿正则解析消息文字。这里锁住三级位置与 Zod 入口给出的 path。
+describe('校验问题的结构化位置与 Zod 入口', () => {
+  type Doc = { nodes: Record<string, unknown>[]; connections: Record<string, { main: unknown[] }> };
+  const broken = (patch: (d: Doc) => void): WorkflowIssue[] => {
+    const d = minimal() as Doc;
+    patch(d);
+    const r = validateWorkflowDoc(d);
+    return r.ok ? [] : r.issues;
+  };
+
+  it('节点级问题指向那个节点；消息与原口径逐字相同', () => {
+    expect(broken(d => { d.nodes[2]!.typeVersion = 1.5; })).toEqual([
+      { message: 'nodes[2]（评审）.typeVersion 须为整数', where: { node: '评审' } },
+    ]);
+  });
+
+  it('边级问题给出源节点与出口下标；消息里点名了目标就带目标', () => {
+    expect(broken(d => { d.connections['评审']!.main[1] = [{ node: '幽灵', type: 'main', index: 0 }]; })).toEqual([
+      { message: 'connections["评审"].main[1][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里', where: { node: '评审', edge: { source: '评审', outlet: 1, target: '幽灵' } } },
+    ]);
+    expect(broken(d => { d.connections['评审']!.main[1] = [{ node: '施工', type: 'main', index: -1 }]; })).toEqual([
+      { message: 'connections["评审"].main[1][0].index 须为 ≥0 整数', where: { node: '评审', edge: { source: '评审', outlet: 1 } } },
+    ]);
+  });
+
+  it('源头级问题给出从哪个出口起（整条出边表出事）', () => {
+    expect(broken(d => { d.connections['评审']!.main.push([{ node: '施工', type: 'main', index: 0 }]); })).toEqual([
+      { message: 'connections["评审"].main[2] 超出 outputs 声明长度（2，声明为 ["flow:通过","reject:打回"]）——先在 parameters.outputs 补齐下标语义', where: { node: '评审', outletsFrom: 2 } },
+    ]);
+  });
+
+  it('顶层问题没有可标的位置；消息数组与结构化清单一一对应', () => {
+    const r = validateWorkflowDoc({ nodes: [] });
+    expect(r).toEqual({
+      ok: false,
+      issues: [
+        { message: '顶层缺必填字段 name（合同见 workflows/SCHEMA.md）', where: {} },
+        { message: '顶层缺必填字段 connections（合同见 workflows/SCHEMA.md）', where: {} },
+      ],
+    });
+    expect(collectWorkflowIssues({ nodes: [] })).toEqual(['顶层缺必填字段 name（合同见 workflows/SCHEMA.md）', '顶层缺必填字段 connections（合同见 workflows/SCHEMA.md）']);
+  });
+
+  it('Zod 入口：通过给类型化文档；不通过的每条 issue 带指向出错位置的 path 与同一条人话', () => {
+    const ok = workflowDocSchema.safeParse(minimal());
+    expect(ok.success && ok.data.name).toBe('demo');
+    const d = minimal() as Doc;
+    d.nodes[2]!.typeVersion = 1.5;
+    d.connections['评审']!.main[1] = [{ node: '幽灵', type: 'main', index: 0 }];
+    const bad = workflowDocSchema.safeParse(d);
+    expect(bad.success).toBe(false);
+    expect(!bad.success && bad.error.issues.map(i => [i.path, i.message])).toEqual([
+      [['nodes', 2], 'nodes[2]（评审）.typeVersion 须为整数'],
+      [['connections', '评审', 'main', 1], 'connections["评审"].main[1][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里'],
+    ]);
+  });
+});

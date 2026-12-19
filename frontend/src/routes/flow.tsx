@@ -101,6 +101,7 @@ import { useVt } from '@/components/task-action-modal'
 import { MaterialsEditor, TASK_SHEET_ARTIFACT, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
 import { ApiError, toApiError } from '@/lib/api'
 import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
+import { parseOutletString, validateWorkflowDoc, type WorkflowIssue } from '@shared/schemas/workflow'
 import { ArPanel } from '@/components/ar-panel'
 import { ArConfigDialog } from '@/components/ar-config-dialog'
 import { useAuth } from '@/lib/auth'
@@ -201,14 +202,8 @@ const KIND_NAME_KEY: Record<EdgeKind, string> = {
 }
 const kindText = (t: (k: string) => string, kind: EdgeKind) => t(`page.flow.${KIND_NAME_KEY[kind] ?? 'kindFlow'}`)
 
-/** 出口声明文法（与后端 declaredOutlets 同一套）："<kind>[:<中文名字>]"。批 D 的出口表读法：
- *  GET 附带的派生表优先（批 B 单一真相），本地解析只作编辑覆盖层——见 outletsOf。 */
-const WIRED_KINDS: readonly EdgeKind[] = ['flow', 'reject', 'approve', 'trigger']
-function parseOutletString(entry: string): { kind: EdgeKind; label: string | null } {
-  const m = /^([a-z_]+)(?::(.*))?$/.exec(entry.trim())
-  const kind = (m && (WIRED_KINDS as readonly string[]).includes(m[1]) ? m[1] : 'flow') as EdgeKind
-  return { kind, label: m?.[2] || null } // "flow:" 等于没起名字
-}
+/** 出口声明文法 "<kind>[:<中文名字>]" 的读法在 shared（parseOutletString，与引擎的 declaredOutlets 是同一份）。
+ *  批 D 的出口表读法：GET 附带的派生表优先（批 B 单一真相），本地解析只作编辑覆盖层——见 outletsOf。 */
 function declaredStrings(node: WorkflowNodeDoc): string[] | null {
   const out = node.parameters?.outputs
   if (!Array.isArray(out) || !out.every((x) => typeof x === 'string')) return null
@@ -463,8 +458,48 @@ function removeEdgeFromDoc(doc: WorkflowDoc, { src, dst, oi }: FlowEdgeData): Wo
 // —— 即时校验（批 A）——
 type Issue = { message: string; nodeIds: string[]; edgeIds: string[]; flyTo: string[] }
 
-/** 把校验器消息里的路径映射到画布元素（消息模板见 backend/workflow.ts parseWorkflowDoc；校验器遇错即抛，一次一条）。 */
-function locateIssue(message: string, doc: WorkflowDoc | null): Issue {
+/** 把一条校验问题映射到画布元素。位置取校验器给的结构化字段（shared/schemas/workflow.ts 的 WorkflowIssue.where），
+ *  不解析消息文字。 */
+function locateIssue(issue: WorkflowIssue, doc: WorkflowDoc | null): Issue {
+  const nodeIds = new Set<string>()
+  const edgeIds = new Set<string>()
+  const flyTo = new Set<string>()
+  const { node, edge, outletsFrom } = issue.where
+  if (edge) {
+    // 出事的那条连线：源和它的另一端一起框进来——只飞到源节点的话，长连线中点的 ✕ 会落在视口外
+    nodeIds.add(edge.source)
+    flyTo.add(edge.source)
+    if (edge.target) {
+      edgeIds.add(edgeId(edge.source, edge.target, edge.outlet))
+      flyTo.add(edge.target)
+    }
+  } else if (node && outletsFrom !== undefined) {
+    // 源头级（整条出边表出事）：从这个出口起（含）的连线全部标红
+    nodeIds.add(node)
+    flyTo.add(node)
+    ;(doc?.connections[node]?.main ?? []).forEach((targets, oi) => {
+      if (oi < outletsFrom) return
+      for (const tg of targets ?? []) {
+        edgeIds.add(edgeId(node, tg.node, oi))
+        flyTo.add(tg.node)
+      }
+    })
+  } else if (node) {
+    nodeIds.add(node)
+  }
+  const nodes = [...nodeIds]
+  return {
+    message: issue.message,
+    nodeIds: nodes,
+    edgeIds: [...edgeIds],
+    // 「定位」：点名了边就飞向它的两端，否则飞向点名的节点（fitView 只认节点 id）
+    flyTo: flyTo.size ? [...flyTo] : nodes,
+  }
+}
+
+/** AR 会话里服务端只给消息文本（大模型的设计意见没有结构），仍按消息约定定位：以 nodes[k]（名字）或
+ *  connections["源"].main[i][j] 开头，点名目标时目标名在第一个「」里（约定见 shared/schemas/workflow.ts）。 */
+function locateIssueByMessage(message: string, doc: WorkflowDoc | null): Issue {
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
   const flyTo = new Set<string>()
@@ -2419,11 +2454,14 @@ function FlowPage() {
     }
   }
 
-  // —— 即时校验（批 A）：文档脏 → 防抖 300ms 调 tRPC validateWorkflow。校验器只在后端——
-  //    前端只认结论与人话，不抄一份规则（单一真相）。断网/5xx 不冒充校验结论，留给保存时的终审去报。
-  //    结论存成「针对哪份文档」，空闲/校验中靠派生——不在 effect 里同步 setState（免级联渲染）。
-  const [workflowVerdict, setWorkflowVerdict] = useState<{ forDoc: WorkflowDoc; status: 'ok' | 'bad' | 'unknown'; issues: Issue[] } | null>(null)
-  const checkSeq = useRef(0)
+  // —— 即时校验（批 A；批 8 改本地）：文档脏 → 直接在前端跑 shared 的同一份校验器，不再防抖打服务器。
+  //    规则只有一份（shared/schemas/workflow.ts）。保存时服务端仍全量校验，另查三支柱就绪与在途单停着的工位。
+  //    结论是按文档对象缓存的派生值，不进 state（不级联渲染）。
+  const workflowVerdict = useMemo<{ forDoc: WorkflowDoc; status: 'ok' | 'bad'; issues: Issue[] } | null>(() => {
+    if (arMode || !doc || !(dirty || openedBroken)) return null
+    const result = validateWorkflowDoc(toBody(doc))
+    return { forDoc: doc, status: result.ok ? 'ok' : 'bad', issues: result.ok ? [] : result.issues.map((issue) => locateIssue(issue, doc)) }
+  }, [arMode, doc, dirty, openedBroken])
   const flyRef = useRef<((nodeIds: string[]) => void) | null>(null)
   const centerRef = useRef<FlowBridgeApi['center'] | null>(null)
   const onFlowReady = useCallback((api: FlowBridgeApi) => {
@@ -2435,42 +2473,13 @@ function FlowPage() {
   const arVerdict = useMemo(() => {
     if (!arMode || !doc || !arSession || dirty || arOutOfDate) return null
     const messages = [...(arSession.designIssues ?? []), ...arSession.issues]
-    return messages.length ? { forDoc: doc, status: 'bad' as const, issues: messages.map((message) => locateIssue(message, doc)) } : null
+    return messages.length ? { forDoc: doc, status: 'bad' as const, issues: messages.map((message) => locateIssueByMessage(message, doc)) } : null
   }, [arMode, doc, arSession, dirty, arOutOfDate])
   const verdict = arMode ? arVerdict : workflowVerdict
   const needsCheck = arMode ? !!arVerdict : dirty || openedBroken
-  useEffect(() => {
-    const seq = ++checkSeq.current
-    if (arMode || !doc || !needsCheck) return
-    const settle = (status: 'ok' | 'bad' | 'unknown', next: Issue[] = []) => {
-      if (seq !== checkSeq.current) return // 过期响应丢弃
-      setWorkflowVerdict({ forDoc: doc, status, issues: next })
-    }
-    const timer = setTimeout(async () => {
-      try {
-        await trpc.validateWorkflow.mutate({ doc: toBody(doc) })
-        settle('ok')
-      } catch (e) {
-        const err = toApiError(e)
-        if (err.status === 0) return settle('unknown') // 网络失败/无响应：不冒充校验结论
-        // 后端一次回全部问题（errors 数组）；只拿到一句或只有状态码时按一条处理
-        const list = err.errors.length ? err.errors : [err.message]
-        if (list.length === 1 && /^\d+$/.test(list[0])) return settle('unknown') // 只拿到状态码=后端没给人话
-        settle('bad', list.map((message) => locateIssue(message, doc)))
-      }
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [doc, needsCheck, arMode])
   const fresh = !!doc && needsCheck && verdict?.forDoc === doc // 结论是否对得上手上这份文档
   const issues = fresh && verdict?.status === 'bad' ? verdict.issues : []
-  const check: 'idle' | 'checking' | 'ok' | 'bad' =
-    !doc || !needsCheck || (fresh && verdict?.status === 'unknown')
-      ? 'idle'
-      : issues.length
-        ? 'bad'
-        : fresh
-          ? 'ok'
-          : 'checking'
+  const check: 'idle' | 'checking' | 'ok' | 'bad' = !doc || !needsCheck ? 'idle' : issues.length ? 'bad' : fresh ? 'ok' : 'checking'
   // 点名元素从结论（稳定的状态对象）派生；issues 是逐次渲染重算的派生值，不进依赖——否则红标集合每次都是新对象，连带让节点/边的 memo 失效
   const badNodes = useMemo(
     () => new Set(fresh && verdict?.status === 'bad' ? verdict.issues.flatMap((i) => i.nodeIds) : []),
