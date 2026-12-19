@@ -39,6 +39,12 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec tsc -b
           pnpm build
+      # 文档站自成一体（自带 package.json 和锁文件，和 frontend 一样）：构建前会把仓库 docs/ 里的中文文档接进来，坏链接会让构建失败
+      - name: Docs site build
+        working-directory: docs-site
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
       - name: Docker image builds
         run: docker build -t hardesk-engine:ci .
       - name: Smoke test Compose first deployment

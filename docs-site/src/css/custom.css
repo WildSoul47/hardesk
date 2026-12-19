@@ -1,0 +1,221 @@
+/*
+  hardesk 文档站的样式。配色、字体照官网（hardesk-site 的 src/styles.css）的「中性工作台」：
+  白底、炭黑字、克制的灰边线；官网的强调色就是炭黑本身。这里只覆盖 Infima 的变量，外加几条小规则。
+*/
+
+@font-face {
+  font-family: "Inter Variable";
+  /* 字体放在 src/fonts 下、走打包器：它会带内容哈希，并自动加上站点的 /docs/ 前缀 */
+  src: url("../fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  /* 主色＝炭黑：链接、按钮、当前项都用它（Infima 的悬停色是从 -dark 到 -lightest 这一组推出来的，所以整组都给全） */
+  --ifm-color-primary: #202124;
+  --ifm-color-primary-dark: #111113;
+  --ifm-color-primary-darker: #0c0c0e;
+  --ifm-color-primary-darkest: #080809;
+  --ifm-color-primary-light: #3f3f46;
+  --ifm-color-primary-lighter: #4b4b52;
+  --ifm-color-primary-lightest: #6b6b73;
+
+  --ifm-color-content: #202124;
+  --ifm-color-content-secondary: #52525b;
+  --ifm-color-emphasis-800: #52525b;
+
+  --ifm-background-color: #ffffff;
+  --ifm-background-surface-color: #ffffff;
+  --ifm-card-background-color: #ffffff;
+
+  /* 边线、分隔线：官网的 line 色 */
+  --ifm-hr-background-color: #e4e4e7;
+  --ifm-table-border-color: #e4e4e7;
+  --ifm-toc-border-color: #e4e4e7;
+  --ifm-navbar-shadow: 0 1px 0 #e4e4e7;
+  --ifm-menu-color-background: #f5f5f5;
+  --ifm-menu-color-background-active: #f0f0f1;
+  --ifm-menu-color-active: #202124;
+
+  /* 行内代码：官网是浅底加细边 */
+  --ifm-code-background: #f5f5f5;
+  --ifm-code-font-size: 88%;
+
+  /* 标题用等宽字体（官网文档的 h1/h2 也是），正文 Inter 加系统中文字体 */
+  --ifm-font-family-base: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --ifm-font-family-monospace: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  --ifm-heading-font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace, "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --ifm-heading-font-weight: 700;
+  --ifm-heading-margin-bottom: 0.5rem;
+
+  --ifm-line-height-base: 1.65;
+  --ifm-global-radius: 4px;
+}
+
+[data-theme='dark'] {
+  /* 深色下主色反过来用浅灰，炭灰系背景 */
+  --ifm-color-primary: #e4e4e7;
+  --ifm-color-primary-dark: #d4d4d8;
+  --ifm-color-primary-darker: #cbcbd0;
+  --ifm-color-primary-darkest: #b8b8be;
+  --ifm-color-primary-light: #ececf0;
+  --ifm-color-primary-lighter: #f0f0f3;
+  --ifm-color-primary-lightest: #f6f6f8;
+
+  --ifm-color-content: #e4e4e7;
+  --ifm-color-content-secondary: #a1a1aa;
+  --ifm-color-emphasis-800: #a1a1aa;
+
+  --ifm-background-color: #1b1b1f;
+  --ifm-background-surface-color: #1b1b1f;
+  --ifm-card-background-color: #202024;
+
+  --ifm-hr-background-color: #303036;
+  --ifm-table-border-color: #303036;
+  --ifm-toc-border-color: #303036;
+  --ifm-navbar-shadow: 0 1px 0 #303036;
+  --ifm-menu-color-background: #202024;
+  --ifm-menu-color-background-active: #26262b;
+  --ifm-menu-color-active: #e4e4e7;
+
+  --ifm-code-background: #26262b;
+}
+
+/* ---------- 顶栏 ---------- */
+
+.navbar {
+  box-shadow: var(--ifm-navbar-shadow);
+}
+.navbar__logo img {
+  display: block;
+}
+/* 桌面宽度下顶栏两端各留 24px（框架缺省 16px） */
+@media (min-width: 997px) {
+  :root {
+    --ifm-navbar-padding-horizontal: 1.5rem;
+  }
+}
+
+/* 侧栏和上下页的标题会换行，中文的行距不能太紧（框架缺省 1.25） */
+.menu__link,
+.pagination-nav__label {
+  line-height: 1.5;
+}
+/* 右侧页内目录里的行内代码：目录字本来就小，代码再缩就不到 12px 了 */
+.table-of-contents__link code {
+  font-size: 12px;
+}
+
+/* ---------- 正文 ---------- */
+
+.markdown h1 {
+  font-size: 1.9rem;
+  letter-spacing: -0.02em;
+}
+/* 官网文档的 h2 上有一道分隔线，第一个 h2 不画 */
+.markdown > h2,
+.markdown > .theme-admonition + h2 {
+  margin-top: 2.4rem;
+  padding-top: 1.3rem;
+  border-top: 1px solid var(--ifm-hr-background-color);
+  font-size: 1.2rem;
+}
+.markdown > h2:first-of-type {
+  margin-top: 0.4rem;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* 行内代码：浅底加细边（ fenced 代码块里的不吃这条） */
+.markdown :not(pre) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--ifm-table-border-color);
+  border-radius: 3px;
+  font-size: 0.85em;
+}
+
+/* 提示块：内容里写的是普通引用块加粗「注意」「提示」，这里给它描边垫底，不动内容 */
+.markdown blockquote {
+  margin: 1.1rem 0;
+  padding: 0.7rem 1rem;
+  border-left: 3px solid #a1a1aa;
+  border-radius: 0 4px 4px 0;
+  background: var(--ifm-code-background);
+  color: var(--ifm-color-content);
+}
+.markdown blockquote > :first-child {
+  margin-top: 0;
+}
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* 表头：等宽小字大写，和官网文档一致 */
+.markdown table thead th {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* 流程图不为了塞进正文列而整体缩小（缩了以后连线上的字小到看不清）：
+   按原始大小画（docusaurus.config.ts 里关了 useMaxWidth），放不下时在图的容器里横向滚动。
+   容器有两层：渲染前是 .mermaid，渲染后图落在 .docusaurus-mermaid-container 里，两层都管上。 */
+.markdown .mermaid,
+.markdown .docusaurus-mermaid-container {
+  overflow-x: auto;
+}
+.markdown .mermaid svg,
+.markdown .docusaurus-mermaid-container svg {
+  max-width: none !important;
+}
+/* 「还能滚」的提示：没滚到头的那一侧有一道浅阴影，滚到底就消失。
+   做法是两层随内容滚动的渐变（阴影）加两层固定不动的底色渐变（到头时把阴影盖住）。 */
+.markdown .docusaurus-mermaid-container {
+  --scroll-shade: rgba(0, 0, 0, 0.09);
+  background:
+    linear-gradient(to right, var(--ifm-background-color) 50%, var(--scroll-shade)) left center / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--ifm-background-color) 50%, var(--scroll-shade)) right center / 28px 100% no-repeat local,
+    linear-gradient(to right, var(--ifm-background-color) 50%, transparent) left center / 28px 100% no-repeat scroll,
+    linear-gradient(to left, var(--ifm-background-color) 50%, transparent) right center / 28px 100% no-repeat scroll;
+}
+[data-theme='dark'] .markdown .docusaurus-mermaid-container {
+  --scroll-shade: rgba(255, 255, 255, 0.14);
+}
+
+/* ---------- 英文说明页的两张入口卡 ---------- */
+
+.en-entry-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0;
+}
+.en-entry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--ifm-table-border-color);
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none !important;
+  transition: border-color 120ms ease;
+}
+.en-entry-card:hover {
+  border-color: var(--ifm-color-primary);
+}
+.en-entry-card strong {
+  font-family: var(--ifm-heading-font-family);
+  font-size: 1.05rem;
+}
+.en-entry-card span {
+  color: var(--ifm-color-content-secondary);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}

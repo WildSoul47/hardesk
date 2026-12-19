@@ -1,0 +1,4 @@
+# 边界标记（勿删）：docs-site 是独立解析域——
+# 阻断 pnpm 向上找引擎根 workspace（docs-site 不在它的 packages 里，不加这份文件依赖会装到根上去），
+# 并使 docs-site 拥有自己的 pnpm-lock.yaml。做法同 frontend/。
+packages: []
