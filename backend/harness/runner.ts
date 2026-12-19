@@ -1,7 +1,7 @@
 // harness 统一运行器（Slice 7）：按 profile.harness 路由到正确的 CLI 工具。
 // 替代旧 pi.ts + zcode.ts（两个都是 spawn zcode.cjs 的假 harness）。
 // 每个 harness 的 CLI 参数构建+输出解析都在这里——adapter 文件只声明 spec。
-import { execFile, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -12,6 +12,7 @@ import { isProtectedChildEnv, projectChildEnv } from '../child-env.js';
 import { startPiMcpBridge } from './pi-mcp-bridge.js';
 import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, resolveHarnessConfig, readProjectHarnessConfig, normalizeOpenAIBaseURL } from './registry.js';
 import { isThinkingLevel, thinkingLevelMap, type ThinkingLevel } from '../thinking.js';
+import { creditMultiplier } from './credits.js';
 
 /** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile */
 function spawnVector(harnessName: 'pi' | 'deepseek-harness', args: string[]): { cmd: string; args: string[] } {
@@ -34,8 +35,8 @@ function resolveProviderKey(apiKeyEnv: string): string | undefined {
   return resolveKey(apiKeyEnv);
 }
 
-/** execFile + 捕获子进程 PID/exitCode/durationMs（spawn 元数据取证用） */
-interface ExecResult { stdout: string; stderr: string; pid: number; exitCode: number | null; durationMs: number; killed: boolean }
+/** 进程跑完的结果。killed＝被我们终止（超时）；aborted＝被输出监听器终止（预算耗尽，见 execWatched） */
+interface ExecResult { stdout: string; stderr: string; pid: number; exitCode: number | null; durationMs: number; killed: boolean; aborted: boolean }
 function execTracked(cmd: string, args: string[], opts: { cwd?: string; timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv }, input?: string): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
@@ -43,7 +44,7 @@ function execTracked(cmd: string, args: string[], opts: { cwd?: string; timeout?
     try {
       child = execFile(cmd, args, opts, (err, stdout, stderr) => {
         const durationMs = Date.now() - t0;
-        const meta = { pid: child?.pid ?? 0, exitCode: child?.exitCode ?? (err ? 1 : 0), durationMs, killed: (err as any)?.killed ?? false };
+        const meta = { pid: child?.pid ?? 0, exitCode: child?.exitCode ?? (err ? 1 : 0), durationMs, killed: (err as any)?.killed ?? false, aborted: false };
         if (err) reject(Object.assign(err, { stdout, stderr, ...meta }));
         else resolve({ stdout, stderr, ...meta });
       });
@@ -59,6 +60,74 @@ function execTracked(cmd: string, args: string[], opts: { cwd?: string; timeout?
     } catch (err) {
       reject(err);
     }
+  });
+}
+
+type ExecOpts = { cwd?: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv };
+
+/** 边收输出边盯着的跑法（预算保险丝用；导出＝回归测试缝）：stdout 每凑齐一行交给 watch，watch 回 'abort' 就终止进程。
+ *  结果与失败时的元数据同 execTracked，只是 aborted 另记；超时、输出超量、退出码非零同样按失败拒绝。
+ *  stdin 一律直接关（只有不带预算的调用才走 prompt 进 stdin 的那条路）。 */
+export function execWatched(cmd: string, args: string[], opts: ExecOpts, watch: (line: string) => 'continue' | 'abort'): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const meta = () => ({ pid: child.pid ?? 0, exitCode: child.exitCode, durationMs: Date.now() - t0 });
+    let out = '';
+    let errOut = '';
+    let outBytes = 0;
+    let errBytes = 0;
+    let pending = ''; // 最后一条没换行的半行：凑齐再看
+    let why: 'abort' | 'timeout' | 'overflow' | null = null;
+    let done = false;
+    const stop = (reason: 'abort' | 'timeout' | 'overflow') => { if (!why) why = reason; child.kill(); };
+    const timer = setTimeout(() => stop('timeout'), opts.timeout);
+    child.stdout!.setEncoding('utf8');
+    child.stderr!.setEncoding('utf8');
+    child.stdout!.on('data', (chunk: string) => {
+      outBytes += Buffer.byteLength(chunk);
+      if (outBytes > opts.maxBuffer) { stop('overflow'); return; }
+      out += chunk;
+      if (why === 'abort') return;
+      pending += chunk;
+      for (let nl = pending.indexOf('\n'); nl !== -1; nl = pending.indexOf('\n')) {
+        const line = pending.slice(0, nl).replace(/\r$/, '');
+        pending = pending.slice(nl + 1);
+        let verdict: 'continue' | 'abort' = 'continue';
+        try { verdict = watch(line); } catch { /* 监听器自己出错不打断这次调用 */ }
+        if (verdict === 'abort') { stop('abort'); return; }
+      }
+    });
+    child.stderr!.on('data', (chunk: string) => {
+      errBytes += Buffer.byteLength(chunk);
+      if (errBytes > opts.maxBuffer) { stop('overflow'); return; }
+      errOut += chunk;
+    });
+    child.on('error', (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(Object.assign(err, meta()));
+    });
+    child.on('close', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const m = meta();
+      if (child.exitCode === 0 && !why) resolve({ stdout: out, stderr: errOut, ...m, killed: false, aborted: false });
+      else reject(Object.assign(new Error(`${cmd} 没有正常退出（${why ?? `exit ${child.exitCode}`}）`), {
+        stdout: out, stderr: errOut, ...m, killed: why === 'timeout' || why === 'overflow', aborted: why === 'abort',
+        ...(why === 'overflow' ? { code: 'ENOBUFS' } : {}),
+      }));
+    });
+    child.stdin!.on('error', () => {});
+    child.stdin!.end();
   });
 }
 
@@ -112,19 +181,25 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // 显式供应商（实例级三支柱）只认给出的这一家；其余照旧在项目模型设置里按模型名选路。
   const { providers } = opts.provider ? { providers: { [opts.provider.name]: opts.provider } } : readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'pi');
   const model = opts.profile.modelRef;
+  // 绑定/凭据/档位这类配置错误重试没用：打上 PI_CONFIG，重试判定（retry.ts）据此不重试
+  const configError = (message: string) => Object.assign(new Error(message), { code: 'PI_CONFIG' });
   const matches = Object.entries(providers).filter(([, pc]) => pc.models.includes(model));
-  if (matches.length === 0) throw new Error(opts.planningOnly ? 'Pi 规划模型未在模型设置中绑定供应商' : `Pi 模型「${model}」未在模型设置中绑定供应商`);
-  if (matches.length > 1) throw new Error(opts.planningOnly ? 'Pi 规划模型配置在多个供应商' : `Pi 模型「${model}」配置在多个供应商：${matches.map(([name]) => name).join('、')}`);
+  if (matches.length === 0) throw configError(opts.planningOnly ? 'Pi 规划模型未在模型设置中绑定供应商' : `Pi 模型「${model}」未在模型设置中绑定供应商`);
+  if (matches.length > 1) throw configError(opts.planningOnly ? 'Pi 规划模型配置在多个供应商' : `Pi 模型「${model}」配置在多个供应商：${matches.map(([name]) => name).join('、')}`);
   const [provider, pc] = matches[0];
   const key = resolveProviderKey(pc.apiKeyEnv);
-  if (!key) throw new Error(opts.planningOnly ? 'Pi 规划供应商未设置 API Key，请到模型设置配置' : `Pi 供应商「${provider}」未设置 API Key，请到模型设置配置`);
+  if (!key) throw configError(opts.planningOnly ? 'Pi 规划供应商未设置 API Key，请到模型设置配置' : `Pi 供应商「${provider}」未设置 API Key，请到模型设置配置`);
   // 思考档位（2026-12-13）：Agent 自己选的；模型声明了档位就必须在其中。实例级供应商（三支柱）不带声明，只认 Pi 的档位名。
   const thinking = opts.profile.thinking;
-  if (thinking !== undefined && !isThinkingLevel(thinking)) throw new Error(`思考档位「${String(thinking)}」无效`);
+  if (thinking !== undefined && !isThinkingLevel(thinking)) throw configError(`思考档位「${String(thinking)}」无效`);
   const declared = opts.provider ? null : (pc.thinking?.[model] ?? null);
   if (thinking !== undefined && declared && !(declared as readonly string[]).includes(thinking)) {
-    throw new Error(`模型「${model}」的思考档位只认 ${declared.join('、')}，收到「${thinking}」`);
+    throw configError(`模型「${model}」的思考档位只认 ${declared.join('、')}，收到「${thinking}」`);
   }
+  // 运行上限里的预算（limits.maxCredits）：跑的过程中累计用量，一到上限就终止。只在常规调用上生效——
+  // 建线（planningOnly）走实例级三支柱，卡上没有这一项。单位与成本页同口径（Pi 直连 1 token＝1 credit）。
+  const cap = opts.profile.limits?.maxCredits;
+  const budget = cap !== undefined && !opts.planningOnly ? { cap, usage: { input: 0, output: 0 } } : undefined;
   const piModel: Record<string, unknown> = { id: model };
   if (thinking !== undefined) {
     // 选了档位才告诉 Pi 这个模型会思考：Pi 才会把档位翻成供应商的参数（OpenAI 兼容接口即 reasoning_effort）。
@@ -199,14 +274,28 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
       delete env.HARDESK_CREDENTIALS;
     }
     const vec = spawnVector('pi', args);
-    r = await execTracked(vec.cmd, vec.args, {
-      cwd: opts.cwd,
-      timeout: opts.timeoutMs ?? RUN_TIMEOUT_MS,
-      maxBuffer: 20 * 1024 * 1024,
-      env,
-    }, opts.planningOnly ? prompt : undefined);
+    const exec: ExecOpts = { cwd: opts.cwd, timeout: opts.timeoutMs ?? RUN_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024, env };
+    if (budget) {
+      // 预算保险丝：每凑齐一行就看是不是带用量的 turn_end，累计超过上限立即终止（超限量最多在途的那一轮）
+      r = await execWatched(vec.cmd, vec.args, exec, (line) => {
+        const turn = turnUsageOf(parseEventLine(line));
+        if (!turn) return 'continue';
+        budget.usage.input += turn.input;
+        budget.usage.output += turn.output;
+        return (budget.usage.input + budget.usage.output) / creditMultiplier('pi') > budget.cap ? 'abort' : 'continue';
+      });
+    } else {
+      r = await execTracked(vec.cmd, vec.args, exec, opts.planningOnly ? prompt : undefined);
+    }
   } catch (err) {
     const e = err as ExecResult & Error;
+    if (budget && e.aborted) {
+      // 预算耗尽不是瞬态故障：带上已经花掉的用量（台账照记）与留尸元数据，重试判定不重试
+      const spent = budget.usage.input + budget.usage.output;
+      throw Object.assign(new Error(`预算耗尽：这次调用已用 ${spent} credits，超过上限 ${budget.cap}，已终止`), {
+        code: 'BUDGET_EXCEEDED', usage: { ...budget.usage }, spawn: { pid: e.pid, exitCode: null, durationMs: e.durationMs },
+      });
+    }
     if (e.killed) {
       throw Object.assign(new Error(`Pi 超时（${Math.round((opts.timeoutMs ?? RUN_TIMEOUT_MS) / 60_000)} 分钟）被终止`), {
         code: 'ETIMEDOUT', spawn: { pid: e.pid, exitCode: null, durationMs: e.durationMs },
@@ -217,6 +306,8 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
       : useMcp ? 'MCP 规划执行器未正常退出' : (e.stderr || e.stdout || e.message || '').replaceAll(key, '[REDACTED]').slice(0, 500);
     throw Object.assign(new Error(`Pi 执行失败：${detail}`), {
       spawn: { pid: e.pid, exitCode: e.exitCode ?? 1, durationMs: e.durationMs },
+      // CLI 没装也是配置问题（spawnVector 在 try 里同步炸，没有 pid 可看）
+      ...(e.pid === undefined && /^(Pi CLI|DeepSeek Harness) 未安装/.test(e.message) ? { code: 'PI_CONFIG' } : {}),
     });
   } finally {
     bridge?.close();
@@ -334,13 +425,10 @@ export function parsePiJson(stdout: string, durationMs = 0, pid = 0, strict = fa
         .join('\n')
         .trim();
       if (t) text = t; // 后轮覆盖前轮：多轮 agentic 取最终 assistant 消息
-      // usage 只在 turn_end 累计——同轮 message_end/turn_end 同数，双计=翻倍
+      // usage 只在 turn_end 累计——同轮 message_end/turn_end 同数，双计=翻倍（读法见 turnUsageOf）
       if (ev.type === 'turn_end') {
-        const u = ev.message.usage ?? {};
-        usage = {
-          input: usage.input + Number(u.input ?? u.inputTokens ?? 0),
-          output: usage.output + Number(u.output ?? u.outputTokens ?? 0),
-        };
+        const turn = turnUsageOf(ev)!;
+        usage = { input: usage.input + turn.input, output: usage.output + turn.output };
       }
       if (typeof ev.message.stopReason === 'string') {
         finalStopReason = ev.message.stopReason;
@@ -362,6 +450,26 @@ export function parsePiJson(stdout: string, durationMs = 0, pid = 0, strict = fa
   }
   if (!text) text = stdout.trim(); // 兜底：非 JSON 输出按纯文本处理（留尸可见）
   return { text, usage, spawn: { pid, exitCode: 0, durationMs } };
+}
+
+/** 一行输出解析成 Pi 的事件；不是 JSON 对象＝null */
+function parseEventLine(line: string): any {
+  const s = line.trim();
+  if (!s.startsWith('{')) return null;
+  try {
+    const ev = JSON.parse(s);
+    return ev && typeof ev === 'object' ? ev : null;
+  } catch {
+    return null; // 非完整 JSON（如多行 JSON 被截断的残行）
+  }
+}
+
+/** 一条 Pi 事件带的用量：只有 turn_end 的 assistant 消息有（同轮的 message_end 同数，双计=翻倍）；别的事件＝null。
+ *  预算保险丝边收边看、与跑完后的最终解析（parsePiJson）共用这一处读法，免得两边算法漂移。 */
+export function turnUsageOf(ev: any): { input: number; output: number } | null {
+  if (ev?.type !== 'turn_end' || ev.message?.role !== 'assistant') return null;
+  const u = ev.message.usage ?? {};
+  return { input: Number(u.input ?? u.inputTokens ?? 0), output: Number(u.output ?? u.outputTokens ?? 0) };
 }
 
 // —— DeepSeek Harness ———

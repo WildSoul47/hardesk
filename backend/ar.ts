@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { and, desc, eq } from 'drizzle-orm';
 import type { DbHandle } from './db/pg.js';
 import { runHarness } from './harness/runner.js';
+import { retryableRunError } from './harness/retry.js';
 import { readProjectHarnessConfig } from './harness/registry.js';
 import { loadSkills } from './skills.js';
 import { readProjectCommands } from './config.js';
@@ -220,7 +221,8 @@ async function roleResult(ctx: ArContext, role: Role, input: RoundInput, pillar:
 }
 
 /** 一根支柱没拿到可用结果时的人话（不回传模型或执行器的原始报错）。
- *  retryable=false 的失败重试没用（余额不足、Key 被拒、绑定或凭据没配好），要人去处理。 */
+ *  retryable=false 的失败重试没用（余额不足、Key 被拒、绑定或凭据没配好），要人去处理。
+ *  带错误码的那几类，可重试与否按 harness/retry.ts 的判定（与运行上限的自动重试同一份）；这里只负责人话。 */
 function failureDetail(error: unknown): { text: string; retryable: boolean } {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   const message = error instanceof Error ? error.message : '';
@@ -228,10 +230,11 @@ function failureDetail(error: unknown): { text: string; retryable: boolean } {
   if (code === 'ETIMEDOUT') return { text: '模型等待超时', retryable: true };
   if (code === 'PI_STOP_REASON') {
     // 执行器原话里带着供应商的状态码（如「…（stopReason=error）：HTTP 402」）：只按状态码归类，其余内容不外传。
-    if (/\b402\b|insufficient[ _-]?balance/i.test(message)) return { text: '模型供应商余额不足（HTTP 402），请充值或更换 Key', retryable: false };
-    if (/\b401\b|unauthori[sz]ed|invalid[ _-]?api[ _-]?key/i.test(message)) return { text: '模型供应商拒绝了这把 Key（HTTP 401），请检查凭据', retryable: false };
-    if (/\b429\b|rate[ _-]?limit|overloaded/i.test(message)) return { text: '模型供应商限流或过载', retryable: true };
-    return { text: '模型调用未完成', retryable: true };
+    const retryable = retryableRunError(error) ?? true;
+    if (/\b402\b|insufficient[ _-]?balance/i.test(message)) return { text: '模型供应商余额不足（HTTP 402），请充值或更换 Key', retryable };
+    if (/\b401\b|unauthori[sz]ed|invalid[ _-]?api[ _-]?key/i.test(message)) return { text: '模型供应商拒绝了这把 Key（HTTP 401），请检查凭据', retryable };
+    if (/\b429\b|rate[ _-]?limit|overloaded/i.test(message)) return { text: '模型供应商限流或过载', retryable };
+    return { text: '模型调用未完成', retryable };
   }
   if (code === 'PI_INVALID_JSON') return { text: '规划执行器返回了无效的事件流', retryable: true };
   return /^Pi 规划.*（|^Pi 规划供应商未设置 API Key|^Pi 规划模型/.test(message)

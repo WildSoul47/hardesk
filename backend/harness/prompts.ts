@@ -1,6 +1,7 @@
 // 三工位提示词。
 // 只描述「什么」，永不规定「怎么做」的细节——怎么做是 agent 与仓库现状的事。
 import { DELIVER_TAG } from './deliver.js';
+import type { RunLimits } from '../../shared/schemas/limits.js';
 
 export interface HarnessTaskSpec {
   id: string;
@@ -17,6 +18,7 @@ export interface HarnessProfileSpec {
   harness?: string; // M11：卡级执行器覆盖（'pi'|'zcode'；缺省=全局 hardesk.json harness）
   thinking?: string; // 思考档位（2026-12-13）：这个 Agent 自己选的，如 'low'；没选＝执行器的缺省
   params?: Record<string, unknown>; // Slice 6a：模型参数（pi 轨透传 GLM API；zcode 轨不支持——zcode 有自己的模型管理）
+  limits?: RunLimits; // 运行上限：预算（maxCredits）在 runner 里边跑边盯，重试（maxRetries）在 makePicker 里做
 }
 
 /** 卡主人设行：有则拼（换装生效点——同一工位提示词骨架不变，人设随卡变） */

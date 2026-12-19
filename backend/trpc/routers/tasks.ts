@@ -10,7 +10,7 @@ import {
   insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp, taskCounts,
 } from '../../db.js';
 import {
-  createTask, resolveSlot, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff, resolveDecompose, resolveNovel,
+  createTask, resolveSlot, harnessProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff, resolveDecompose, resolveNovel,
   transitionTask, recordHumanDecision, listWorkflowFiles,
   type DecomposeDraftSubtask, type NovelDisposition,
 } from '../../engine.js';
@@ -42,7 +42,7 @@ export function tasksProcedures(core: TrpcCore) {
         } catch (err) {
           bad(String((err as Error)?.message ?? err));
         }
-        const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) };
+        const profile = harnessProfileOf(slot);
         const ask = proj.overrides?.ask ?? ((q: Parameters<HarnessAdapter['askCard']>[0]) => proj.roles.askCard(q));
         const t0 = Date.now();
         const r = await ask({ question, context: await askContextFor(proj.db, slug, proj.policy?.workflow), profile });

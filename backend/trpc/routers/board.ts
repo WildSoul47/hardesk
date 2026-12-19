@@ -15,6 +15,7 @@ import { loadSkills, normalizeBindings } from '../../skills.js';
 import { parseKnowledge, searchKnowledge } from '../../knowledge.js';
 import { latestHrProposals } from '../../hr.js';
 import { classifyPort } from '../../ports.js';
+import { creditMultiplier } from '../../harness/credits.js';
 import type { WorkspaceEntry } from '../../workspace.js';
 
 export function boardProcedures(core: TrpcCore) {
@@ -118,8 +119,7 @@ export function boardProcedures(core: TrpcCore) {
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        // 成本对比（Slice 3.5）：stage×模型 聚合，credit 口径优先（÷1.5 zcode 加成/÷1.0 pi）
-        const mult = (har: string | null) => (har === 'pi' ? 1 : 1.5);
+        // 成本对比（Slice 3.5）：stage×模型 聚合，credit 口径优先（倍率见 harness/credits.ts）
         const op = proj.db.t.operations;
         const rows = await proj.db.d.select({
           stage: op.stage, model_ref: op.model_ref, harness: op.harness,
@@ -139,7 +139,7 @@ export function boardProcedures(core: TrpcCore) {
             harness: r.harness ?? 'zcode',
             n: r.n,
             inTokens: r.i, outTokens: r.o,
-            credits: Math.ceil((r.i + r.o) / mult(r.harness)),
+            credits: Math.ceil((r.i + r.o) / creditMultiplier(r.harness)),
             avgMs: r.avg_ms === null ? null : Math.round(r.avg_ms),
             okRate: r.ok_rate === null ? null : Math.round(r.ok_rate * 100) / 100,
             avgScore: r.avg_score === null ? null : Math.round(r.avg_score * 100) / 100,

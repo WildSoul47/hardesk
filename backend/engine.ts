@@ -31,7 +31,8 @@ import {
   runAgentStep, runScriptStep, enterHumanStep, followOutlet, holdForHuman, latestHold, outletsOf, outletTarget, nodeOf as nodeIn,
   GENERIC_NODES, HUMAN_NOTE_ARTIFACT, STEP_DIFF_MAX, type AgentNodeArgs, type AgentNodeRun,
 } from './pipeline.js';
-import { agentNodePrompt } from './harness/prompts.js';
+import { agentNodePrompt, type HarnessProfileSpec } from './harness/prompts.js';
+import { limitsOf, type RunLimits } from '../shared/schemas/limits.js';
 
 const MAX_SELF_CHECK_RETRIES = 2;
 const MAX_REVIEW_REJECTS = 3;
@@ -360,6 +361,20 @@ export interface SlotSpec {
   mode?: AgentMode; // Slice 2.8：执行模式档（透传给界面/提示词；硬闸随 Slice 3）
   skills?: { identifier: string; mode: 'pinned' | 'auto' | 'disabled' }[]; // Slice 2.8：技能绑定（一化后）
   params?: Record<string, unknown>; // Slice 6a：模型参数（pi 轨透传；zcode 轨不支持）
+  limits?: RunLimits; // 运行上限（卡 props.limits）：预算与自动重试次数
+}
+
+/** SlotSpec → 喂执行器的档案。选卡直接问、HR 分析、CLI 原先各手拼一份，卡上多一个字段就有一处不带
+ *  （运行上限就是这么漏的）——合成这一处，各处按需覆盖个别字段。 */
+export function harnessProfileOf(p: SlotSpec, overrides: Partial<HarnessProfileSpec> = {}): HarnessProfileSpec {
+  return {
+    name: p.name, role: p.role, domain: 'general', modelRef: p.modelRef,
+    ...(p.systemPrompt ? { systemPrompt: p.systemPrompt } : {}),
+    ...(p.params ? { params: p.params } : {}),
+    ...(p.harness ? { harness: p.harness } : {}), ...(p.thinking ? { thinking: p.thinking } : {}),
+    ...(p.limits ? { limits: p.limits } : {}),
+    ...overrides,
+  };
 }
 
 /** 解析工位卡：agents 表优先（含 hardesk.json 声明），缺则代码默认卡兜底
@@ -379,9 +394,15 @@ export async function resolveSlot(db: DbHandle, slug: string, repoRoot?: string)
     };
   };
   const a = await getAgent(db, slug);
-  if (a) return enrich({ slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, systemPrompt: a.props?.systemPrompt, ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}) }, a);
+  if (a) {
+    const limits = limitsOf(a.props);
+    return enrich({ slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, systemPrompt: a.props?.systemPrompt, ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}), ...(limits ? { limits } : {}) }, a);
+  }
   const def = defaultAgentCards().find(c => c.slug === slug);
-  if (def) return enrich({ slug: def.slug, name: def.name, role: def.role, modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}) }, undefined);
+  if (def) {
+    const limits = limitsOf(def.props);
+    return enrich({ slug: def.slug, name: def.name, role: def.role, modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}), ...(limits ? { limits } : {}) }, undefined);
+  }
   throw new Error(`workflow 引用未知 Agent 卡「${slug}」（hardesk agent list 查卡，或 hardesk.json agents 段补声明）`);
 }
 
@@ -1719,19 +1740,16 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
     const mem = readAgentMemory(cfg.repoRoot, a.slug);
     const memP = mem ? `【本卡经验】\n${mem}` : '';
     const extra = [pinnedSkillPrompt(skillsCache, bindings), a.mode ? modePrompt(a.mode) : '', memP].filter(Boolean).join('\n\n');
+    const limits = limitsOf(a.props);
     return {
       slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, mode: a.mode ?? undefined, skills: bindings,
       systemPrompt: [a.props?.systemPrompt, extra].filter(Boolean).join('\n\n') || undefined,
       params: a.props?.params && typeof a.props.params === 'object' ? a.props.params : undefined,
       ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}),
+      ...(limits ? { limits } : {}),
     };
   };
-  const spec = (p: SlotSpec) => ({
-    name: p.name, role: p.role, domain: 'general', modelRef: p.modelRef,
-    ...(p.systemPrompt ? { systemPrompt: p.systemPrompt } : {}),
-    ...(p.params ? { params: p.params } : {}),
-    ...(p.harness ? { harness: p.harness } : {}), ...(p.thinking ? { thinking: p.thinking } : {}),
-  });
+  const spec = (p: SlotSpec) => harnessProfileOf(p);
   return {
     knowledgeBrief: (query: string) => knowledgeBriefTwoLayer(parseKnowledge(cfg.repoRoot), parseGlobalKnowledge(), query), // Slice 5-β 双层：项目在前+全局殿后
     async knowledgeDraft(args) {
@@ -1846,7 +1864,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
         ? await openMcpRun(async () => spec.mcps, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: node.name, station: node.name, ...evidence }))
         : undefined;
       const t0 = Date.now();
-      const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi', ...(spec.thinking ? { thinking: spec.thinking } : {}) }, cwd, access: spec.access, mcp });
+      const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi', ...(spec.thinking ? { thinking: spec.thinking } : {}), ...(spec.limits ? { limits: spec.limits } : {}) }, cwd, access: spec.access, mcp });
       const o = r.outcome;
       await insertEvent(db, args.taskId, 'pi_spawn', { role: 'agent', station: node.name, ...r.spawn });
       await rec(args.taskId, 'agent', r.usage, {

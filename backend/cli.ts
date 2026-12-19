@@ -24,7 +24,7 @@ import { dbError } from './db/pg.js';
 import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES, getTask, taskCounts } from './db.js';
 import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
-import { createTask, engineTick, mergeAndCloseAsync, retryTaskMerge, realAdapter, transitionTask, syncStation, TickPolicy, TickTimeoutError, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from './engine.js';
+import { createTask, engineTick, mergeAndCloseAsync, retryTaskMerge, realAdapter, transitionTask, syncStation, TickPolicy, TickTimeoutError, DEFAULT_WORKFLOW_SLOTS, resolveSlot, harnessProfileOf, WorkflowSlots } from './engine.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
 import { createHarness } from './harness/adapter.js';
 import { pmReport, statsOverviewLine, legionRoster, tasksBoardLines, askContextFor } from './report.js';
@@ -296,7 +296,7 @@ async function main(): Promise<void> {
         .map(e => `[${e.kind}] ${String(JSON.stringify(e.payload)).slice(0, 300)}`)
         .join('\n');
       const slot = await resolveSlot(db, policy.pm);
-      const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) };
+      const profile = harnessProfileOf(slot);
       console.log('PM 起草中（读任务事件与评审意见）…');
       const r = await createHarness(harness, { repoRoot: cfg.repoRoot }).knowledgeDraft({ task: { id: task.id, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile });
       if (!r.draft.file) throw new Error('PM 判定本单无新知识值得入库（如不认同可手编 KNOWLEDGE/）');
@@ -561,7 +561,7 @@ async function main(): Promise<void> {
     const slug = arg('agent') ?? policy.pm;
     if (!slug) throw new Error('未指定卡且未声明 PM 卡：hardesk ask "…" --agent <slug>，或 hardesk.json 加 { "pm": "<slug>" }');
     const slot = await resolveSlot(db, slug);
-    const profile = { name: slot.name, role: slot.role, domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}), ...(slot.harness ? { harness: slot.harness } : {}), ...(slot.thinking ? { thinking: slot.thinking } : {}) };
+    const profile = harnessProfileOf(slot);
     const r = await createHarness(harness, { repoRoot: cfg.repoRoot }).askCard({ question, context: await askContextFor(db, slug, policy.workflow), profile });
     console.log(`—— ${slot.name}（${slot.role}）答 ——`);
     console.log(r.answer);

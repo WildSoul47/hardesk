@@ -14,6 +14,7 @@ import {
   type HarnessProfileSpec, type HarnessTaskSpec,
 } from './prompts.js';
 import { spawnMetaOf, type SpawnMeta } from './spawn.js';
+import { isRetryableRunError } from './retry.js';
 import { integrationVerdictDocSchema, reviewVerdictDocSchema } from '../../shared/schemas/llm.js';
 import type { ImplementerResult, IntegratorResult, IntegrationVerdict, PlannerResult, ReviewerResult } from './adapter.js';
 
@@ -50,8 +51,30 @@ function pickRun(runs: RoleRunnerSet, defaultKind: HarnessKind, profile: Harness
 }
 
 function makePicker(runs: RoleRunnerSet, defaultKind: HarnessKind) {
-  return (prompt: string, opts: RunOpts & { timeoutMs: number }) =>
-    pickRun(runs, defaultKind, opts.profile)(prompt, opts);
+  // 运行上限的重试（limits.maxRetries）：可重试的失败（判定见 retry.ts）自动重跑，最多那么多次；缺省 0＝不重试。
+  // 耗尽时在错误信息后注明——工位层的降级结果、停下等人的原因里都看得见「重试耗尽」。
+  return async (prompt: string, opts: RunOpts & { timeoutMs: number }) => {
+    const run = pickRun(runs, defaultKind, opts.profile);
+    const max = opts.profile.limits?.maxRetries ?? 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await run(prompt, opts);
+      } catch (err) {
+        if (attempt < max && isRetryableRunError(err)) continue;
+        if (attempt > 0 && err instanceof Error) {
+          err.message = `${err.message}（已自动重试 ${attempt} 次，重试耗尽）`;
+          Object.assign(err, { retries: attempt });
+        }
+        throw err;
+      }
+    }
+  };
+}
+
+/** 失败的调用已经花掉的用量：预算耗尽时执行器带回来（这笔钱照记进台账）；别的失败没有 */
+function usageOf(err: unknown): { input: number; output: number } {
+  const usage = (err as { usage?: { input?: unknown; output?: unknown } } | null)?.usage;
+  return { input: Number(usage?.input ?? 0), output: Number(usage?.output ?? 0) };
 }
 
 /** 从模型输出里取首个「可解析且含语义键」的 JSON 对象。
@@ -148,7 +171,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         });
         return { finished: r.text.trim().length > 0, summary: r.text.slice(0, 4000), usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { finished: false, summary: String((err as Error)?.message || err).slice(0, 2000), usage: { input: 0, output: 0 }, spawn: spawnMetaOf(err) };
+        return { finished: false, summary: String((err as Error)?.message || err).slice(0, 2000), usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
 
@@ -171,12 +194,13 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         }
         return { ...verdict, usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { passed: null, comments: String((err as Error)?.message || err).slice(0, 2000), retryable: (err as NodeJS.ErrnoException)?.code === 'ETIMEDOUT', usage: { input: 0, output: 0 }, spawn: spawnMetaOf(err) };
+        return { passed: null, comments: String((err as Error)?.message || err).slice(0, 2000), retryable: (err as NodeJS.ErrnoException)?.code === 'ETIMEDOUT', usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
 
     /** 手搭管线 Agent 节点（2026-12-04）：按节点的工作方式执行，最后一条消息是交付块。
-     *  执行器没跑完（超时/供应商故障）这里不重试——交回引擎，由它停下等人（用户不要无限循环）。 */
+     *  执行器没跑完（超时/供应商故障）交回引擎，由它停下等人（用户不要无限循环）；节点上配了运行上限的重试次数
+     *  （limits.maxRetries）时，可重试的失败由 makePicker 先自动重跑那么多次，耗尽才回到这里。 */
     async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; access: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }> {
       const { prompt, profile, cwd, access, mcp } = params;
       try {
@@ -187,7 +211,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         });
         return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { outcome: { kind: 'failed', reason: String((err as Error)?.message || err).slice(0, 600) }, usage: { input: 0, output: 0 }, spawn: spawnMetaOf(err) };
+        return { outcome: { kind: 'failed', reason: String((err as Error)?.message || err).slice(0, 600) }, usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
     /** 整合工位（2026-11-13 碰撞案）：带工具在 worktree 里解冲突+双测试基线，产判定书。
@@ -211,7 +235,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
       } catch (err) {
         return {
           verdict: parseIntegrationVerdict(`（整合调用失败）${String((err as Error)?.message || err).slice(0, 300)}`),
-          usage: { input: 0, output: 0 },
+          usage: usageOf(err),
           spawn: spawnMetaOf(err),
         };
       }
@@ -240,7 +264,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         }
         return { ...verdict, usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { passed: null, comments: String((err as Error)?.message || err).slice(0, 2000), retryable: (err as NodeJS.ErrnoException)?.code === 'ETIMEDOUT', usage: { input: 0, output: 0 }, spawn: spawnMetaOf(err) };
+        return { passed: null, comments: String((err as Error)?.message || err).slice(0, 2000), retryable: (err as NodeJS.ErrnoException)?.code === 'ETIMEDOUT', usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
 
@@ -263,7 +287,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         });
         return { plan: r.text.trim().slice(0, 8000), usage: r.usage, spawn: r.spawn };
       } catch (err) {
-        return { plan: '', usage: { input: 0, output: 0 }, spawn: spawnMetaOf(err) };
+        return { plan: '', usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
 
@@ -282,8 +306,8 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
           profile,
         });
         return { brief: r.text.trim().slice(0, 4000), usage: r.usage };
-      } catch {
-        return { brief: '', usage: { input: 0, output: 0 } };
+      } catch (err) {
+        return { brief: '', usage: usageOf(err) };
       }
     },
 
@@ -299,7 +323,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
       workflows?: { file: string; name: string; description: string }[]; // Slice 3a：可选管线清单
     }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number } }> {
       const { task, profile, knowledgeBrief, workflows } = params;
-      const degrade = (why: string) => ({ decision: { action: 'pass' as const, fit: 'routed' as const, reason: why, subtasks: [] as { title: string; acceptanceCriteria: string }[] }, usage: { input: 0, output: 0 } });
+      const degrade = (why: string, err?: unknown) => ({ decision: { action: 'pass' as const, fit: 'routed' as const, reason: why, subtasks: [] as { title: string; acceptanceCriteria: string }[] }, usage: usageOf(err) });
       try {
         const r = await run(pmPrompt(task, profile, knowledgeBrief, workflows), {
           cwd: tmpdir(),
@@ -321,7 +345,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         if (action === 'split' && subtasks.length === 0) return degrade('PM 判 split 但子单列表为空，按 pass 放行');
         return { decision: { action, fit, reason: String(p.reason ?? '').slice(0, 1000), subtasks, ...(workflow ? { workflow } : {}) }, usage: r.usage };
       } catch (err) {
-        return degrade(`PM 调用失败，按 pass 放行：${String((err as Error)?.message || err).slice(0, 200)}`);
+        return degrade(`PM 调用失败，按 pass 放行：${String((err as Error)?.message || err).slice(0, 200)}`, err);
       }
     },
 
@@ -336,7 +360,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         const r = await run(askPrompt(question, context, profile), { cwd: tmpdir(), timeoutMs: REVIEW_TIMEOUT_MS, profile, bare: true });
         return { answer: r.text.trim().slice(0, 2000), usage: r.usage };
       } catch (err) {
-        return { answer: `答询失败（${String((err as Error)?.message || err).slice(0, 150)}）——材料原文：\n${context.slice(0, 1500)}`, usage: { input: 0, output: 0 } };
+        return { answer: `答询失败（${String((err as Error)?.message || err).slice(0, 150)}）——材料原文：\n${context.slice(0, 1500)}`, usage: usageOf(err) };
       }
     },
 
@@ -356,8 +380,8 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
         const scope = p.scope === 'global' ? 'global' as const : p.scope === 'agent' ? 'agent' as const : 'project' as const; // Slice 5-β：模型判语义分双层
         if (!file || typeof p.title !== 'string' || !p.title.trim() || typeof p.body !== 'string' || !p.body.trim()) return empty;
         return { draft: { file, scope, title: p.title.slice(0, 60), body: p.body.slice(0, 2000) }, usage: r.usage };
-      } catch {
-        return empty;
+      } catch (err) {
+        return { ...empty, usage: usageOf(err) };
       }
     },
 
@@ -382,8 +406,8 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
           }
         }
         return { proposals: out.slice(0, 3), usage: r.usage };
-      } catch {
-        return { proposals: [], usage: { input: 0, output: 0 } };
+      } catch (err) {
+        return { proposals: [], usage: usageOf(err) };
       }
     },
 
@@ -403,7 +427,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
           usage: r.usage,
         };
       } catch (err) {
-        return { verdict: 'reject', reason: `评审调用失败（保守侧拒绝）：${String((err as Error).message).slice(0, 150)}`, usage: { input: 0, output: 0 } };
+        return { verdict: 'reject', reason: `评审调用失败（保守侧拒绝）：${String((err as Error).message).slice(0, 150)}`, usage: usageOf(err) };
       }
     },
   };

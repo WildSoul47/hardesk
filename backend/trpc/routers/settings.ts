@@ -17,7 +17,7 @@ import { savePiProvider, validateProviderInput, ProviderInputError } from '../..
 import { writeHardeskConfig, readHardeskConfig, saveHardeskConfig, refreshConfigTarget } from '../../config-write.js';
 import { resolveKey, setKey, deleteKey, maskKey, keySource } from '../../credentials.js';
 import { assembleHrMaterial, hrAnalysisPrompt, recordHrProposal, resolveHrProposal, type HrAnalysisResult } from '../../hr.js';
-import { resolveSlot } from '../../engine.js';
+import { resolveSlot, harnessProfileOf } from '../../engine.js';
 import { stopLoop } from '../../loop.js';
 import { proposerPause, proposerResume, proposerStatus } from '../../db.js';
 import { assertWorkflowDoc, saveWorkflowFile } from '../../workflow-files.js';
@@ -116,7 +116,7 @@ export function settingsProcedures(core: TrpcCore) {
           // 用 PM 卡跑 HR 分析（hr 卡如果声明了用自己的卡更好，v1 先用 PM）
           const hrSlug = proj.policy?.pm ?? 'pm';
           const slot = await resolveSlot(proj.db, hrSlug, proj.cfg.repoRoot);
-          const r = await proj.roles.askCard({ question: prompt, context: '', profile: { name: slot.name, role: 'hr', domain: 'general', modelRef: slot.modelRef, ...(slot.systemPrompt ? { systemPrompt: slot.systemPrompt } : {}) } });
+          const r = await proj.roles.askCard({ question: prompt, context: '', profile: harnessProfileOf(slot, { role: 'hr' }) });
           const jsonMatch = r.answer.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
             try {

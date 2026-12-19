@@ -12,6 +12,7 @@ import { HARNESS_SPECS, readProjectHarnessConfig } from './harness/registry.js';
 import { checkAgentThinking, parseProviderThinking } from './thinking.js';
 import { formatZodError } from '../shared/schemas/format.js';
 import { projectCommandsSchema } from '../shared/schemas/commands.js';
+import { limitsProblemsOf } from '../shared/schemas/limits.js';
 
 /** hardesk.json 的 commands 段：手搭流程的脚本节点可选的登记命令（名称全项目唯一）。缺段=空表。
  *  规则在仓库根 shared/schemas/commands.ts；不合法=人话（一次列全，分号隔开）。 */
@@ -138,6 +139,12 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
       // 思考档位（2026-12-13）：须是执行器认的档位；模型声明了档位时还必须在其中
       const badThinking = checkAgentThinking(c.props?.thinking, piProviders, c.modelRef, `agents.${c.slug}.props.thinking`);
       if (badThinking) throw new Error(badThinking);
+      // 运行上限（limits.maxCredits / maxRetries；卡编辑器早期写的平铺 maxCredits / maxRetries 也查）：写错在这里就喊人话，PUT 回滚
+      const limitProblems = limitsProblemsOf(c.props);
+      if (limitProblems.length) {
+        const at = `agents.${c.slug}.props${c.props?.limits !== undefined ? '.limits' : ''}`;
+        throw new Error(limitProblems.map(problem => `${at} ${problem}`).join('；'));
+      }
     }
     // 供应商的 thinking 段：键必须是自己的模型，档位非空不重复（PUT /api/config 全量写也过这道闸）
     for (const [name, pc] of Object.entries(piProviders)) {

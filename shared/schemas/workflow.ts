@@ -8,6 +8,7 @@
 //   还带结构化位置（where）：画布据此标红与定位，不解析消息文字。
 // 约束同 shared/schemas/common.ts：只依赖 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { TASK_SHEET_ARTIFACT } from './intake.js';
+import { limitsOf, limitsProblems, type RunLimits } from './limits.js';
 
 /** 一条校验问题的结构化位置：哪一项有值，画布就标哪一项 */
 export interface WorkflowIssueWhere {
@@ -198,6 +199,7 @@ export interface AgentNodeSpec {
   receives: string[]; // 接收的产物：由流程里的节点（或进件的任务单）交付，名称全流程唯一
   materials: string[]; // 需要的进件材料：提单时附带，名称由提单人定，这里自由填写
   delivers: { name: string; kind: DeliverKind }[];
+  limits?: RunLimits; // 运行上限（parameters.limits）：一次调用的预算与自动重试次数，见 limits.ts
 }
 
 /** 可改工作区的 Agent 完成后，引擎自动留一份这一步的代码改动给下游（名称带节点名，天然唯一） */
@@ -230,6 +232,7 @@ export function deliverablesOf(node: WorkflowNode, connected = true): DeliverSpe
 export function agentSpecOf(node: WorkflowNode): AgentNodeSpec {
   const p = (node.parameters ?? {}) as Record<string, unknown>;
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  const limits = limitsOf(p);
   return {
     modelRef: text(p.modelRef) ?? '',
     ...(text(p.thinking) ? { thinking: text(p.thinking)! } : {}),
@@ -241,6 +244,7 @@ export function agentSpecOf(node: WorkflowNode): AgentNodeSpec {
     receives: list(p.receives).filter((x): x is string => typeof x === 'string'),
     materials: list(p.materials).filter((x): x is string => typeof x === 'string'),
     delivers: deliverablesOf(node).filter((d): d is { name: string; kind: DeliverKind } => d.kind !== 'diff'),
+    ...(limits ? { limits } : {}),
   };
 }
 
@@ -320,6 +324,8 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
       if (p.access !== undefined && !(AGENT_ACCESS as readonly string[]).includes(p.access as string)) {
         add(n, `${at}.parameters.access 只能是 none（不带工具）、read（只读）或 write（可改工作区）`);
       }
+      // 运行上限（规则与人话见 limits.ts，与卡上那一份是同一份）
+      if (p.limits !== undefined) for (const problem of limitsProblems(p.limits)) add(n, `${at}.parameters.limits ${problem}`);
       if (!Array.isArray(p.delivers) || p.delivers.length === 0) {
         add(n, `${at} 还没声明要交付的产物（parameters.delivers 至少一项：名称＋类型 doc/file/log）`);
       }

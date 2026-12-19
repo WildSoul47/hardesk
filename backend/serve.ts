@@ -32,6 +32,7 @@ import { mergeLeases } from './merge-lock.js';
 import { RepoConfig } from './worktree.js';
 import { pmReport, type PmReport } from './report.js';
 import { createHarness, type HarnessAdapter, type HarnessKind } from './harness/adapter.js';
+import { creditMultiplier } from './harness/credits.js';
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
@@ -293,11 +294,10 @@ export async function statsJson(db: DbHandle, policy?: TickPolicy, cfg?: RepoCon
 /** Slice 3.5 额度换算：GLM 自家 plan 走 zcode=加成通道（1 credit 花 1.5 用量→÷1.5）；pi 直连 1:1。
  *  轨道判据=ops.harness（存量 NULL 视同 zcode——M11 后全程 zcode 实况）。 */
 export async function creditsOf(db: DbHandle, since?: string): Promise<number> {
-  const mult = (h: string | null) => (h === 'pi' ? 1 : 1.5);
   const op = db.t.operations;
   const query = db.d.select({ harness: op.harness, i: op.input_tokens, o: op.output_tokens }).from(op);
   const rows = since ? await query.where(gte(op.created_at, since)) : await query;
-  return rows.reduce((sum, r) => sum + ((r.i ?? 0) + (r.o ?? 0)) / mult(r.harness), 0);
+  return rows.reduce((sum, r) => sum + ((r.i ?? 0) + (r.o ?? 0)) / creditMultiplier(r.harness), 0);
 }
 
 /** 日报（批 4 tRPC 起给类型；字段与 digestJson 字面量编译期对齐） */
