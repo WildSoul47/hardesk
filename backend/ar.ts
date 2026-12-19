@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import type { DB } from './db.js';
+import { and, desc, eq } from 'drizzle-orm';
+import type { DbHandle } from './db/pg.js';
 import { runHarness } from './harness/runner.js';
 import { readProjectHarnessConfig } from './harness/registry.js';
 import { loadSkills } from './skills.js';
@@ -39,7 +40,7 @@ type RoundInput = Pick<ArSession, 'goal' | 'doc' | 'decisions' | 'round'> & {
 /** 一根支柱这一轮实际使用的配置：取自已启用的版本——三根各用自己的模型、职责说明和供应商 */
 export type ResolvedPillar = PillarConfig & { provider: InstanceProvider };
 export type ArRun = (role: Role, input: RoundInput, pillar: ResolvedPillar, timeoutMs: number) => Promise<string>;
-export interface ArContext { db: DB; repoRoot: string; actor: string; run?: ArRun; config: ArConfigStore }
+export interface ArContext { db: DbHandle; repoRoot: string; actor: string; run?: ArRun; config: ArConfigStore }
 export class ArError extends Error {
   constructor(readonly status: 400 | 404 | 409, message: string) { super(message); }
 }
@@ -117,9 +118,10 @@ const substantive = (doc: WorkflowDoc) => ({ ...doc, nodes: doc.nodes.map(({ pos
 const publicState = ({ humanKeys: _keys, blockers: _blockers, startedAt: _started, opening: _opening, ...s }: State): ArSession => s;
 const clock = () => new Date().toISOString();
 
-export async function listArSessions(db: DB, actor: string): Promise<ArSession[]> {
-  const rows = await db.sql<{ state: string }[]>`SELECT state FROM ar_sessions WHERE owner = ${actor} ORDER BY updated_at DESC LIMIT 30`;
-  return rows.map(row => publicState(JSON.parse(row.state) as State));
+export async function listArSessions(db: DbHandle, actor: string): Promise<ArSession[]> {
+  const row = db.t.ar_sessions;
+  const rows = await db.d.select({ state: row.state }).from(row).where(eq(row.owner, actor)).orderBy(desc(row.updated_at)).limit(30);
+  return rows.map(r => publicState(JSON.parse(r.state) as State));
 }
 
 export async function createArSession(ctx: ArContext, input: unknown): Promise<ArSession> {
@@ -131,22 +133,23 @@ export async function createArSession(ctx: ArContext, input: unknown): Promise<A
   const s: State = { id: randomUUID(), goal, name, configVersion: ready.config.version, revision: 1, version: 1, confirmedVersion: null,
     status: 'idle', round: 0, doc: { name, nodes: [], connections: {} }, messages: [{ role: 'human', text: goal }],
     decisions: [], questions: [], issues: [], designIssues: [], diagnosis: [], opened: null, humanKeys: [], blockers: [] };
-  await ctx.db.sql`INSERT INTO ar_sessions (id, owner, revision, state, updated_at)
-    VALUES (${s.id}, ${ctx.actor}, ${s.revision}, ${JSON.stringify(s)}, ${clock()})`;
+  await ctx.db.d.insert(ctx.db.t.ar_sessions).values({ id: s.id, owner: ctx.actor, revision: s.revision, state: JSON.stringify(s), updated_at: clock() });
   return publicState(s);
 }
 
 async function get(ctx: ArContext, id: string): Promise<State> {
-  const [row] = await ctx.db.sql<{ state: string }[]>`SELECT state FROM ar_sessions WHERE id = ${id} AND owner = ${ctx.actor}`;
-  if (!row) throw missing();
-  return JSON.parse(row.state) as State;
+  const row = ctx.db.t.ar_sessions;
+  const [found] = await ctx.db.d.select({ state: row.state }).from(row).where(and(eq(row.id, id), eq(row.owner, ctx.actor)));
+  if (!found) throw missing();
+  return JSON.parse(found.state) as State;
 }
 
 async function save(ctx: ArContext, before: State, after: State): Promise<ArSession> {
   const s = { ...after, revision: before.revision + 1 };
-  const rows = await ctx.db.sql`UPDATE ar_sessions SET revision = ${s.revision}, state = ${JSON.stringify(s)}, updated_at = ${clock()}
-    WHERE id = ${s.id} AND owner = ${ctx.actor} AND revision = ${before.revision} RETURNING id`;
-  if (!rows.length) throw stale();
+  const row = ctx.db.t.ar_sessions;
+  const updated = await ctx.db.d.update(row).set({ revision: s.revision, state: JSON.stringify(s), updated_at: clock() })
+    .where(and(eq(row.id, s.id), eq(row.owner, ctx.actor), eq(row.revision, before.revision))).returning({ id: row.id });
+  if (!updated.length) throw stale();
   return publicState(s);
 }
 

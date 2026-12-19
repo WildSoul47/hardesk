@@ -1,6 +1,8 @@
 // 汇报线（军团化 M4，2026-10-22 拍板：三层拉式——异常即报/日报/随问随答，不推送）。
 // PM 署名：声明了 pm 卡=PM 汇报（大脑对上负责）；未声明=hardesk 汇报（裸状态）。
-import { DB, TaskRow, listTasks, listEvents, getSetting, getAgent, listAgents, type EventRow } from './db.js';
+import { desc, eq } from 'drizzle-orm';
+import { TaskRow, listTasks, listEvents, getSetting, getAgent, listAgents, type EventRow } from './db.js';
+import type { DbHandle } from './db/pg.js';
 import { foldGateStatus, type WorkflowSlots } from './engine.js';
 import { readHeartbeat, DEFAULT_GRACE_MS } from './loop.js';
 
@@ -15,7 +17,7 @@ function mark(g: 'pass' | 'fail' | 'pending'): string {
   return g === 'pass' ? '✓' : g === 'fail' ? '✗' : '·';
 }
 
-async function taskLine(db: DB, t: TaskRow, esc: Map<string, string>): Promise<string> {
+async function taskLine(db: DbHandle, t: TaskRow, esc: Map<string, string>): Promise<string> {
   const g = foldGateStatus(await listEvents(db, t.id));
   const gates = `闸[自${mark(g.self_check)} 评${mark(g.review)} 复${mark(g.rerun)}${g.design_review ? ` 设${mark(g.design_review)}` : ''}]`;
   const e = esc.has(t.id) ? ` ⚠${esc.get(t.id)}` : '';
@@ -25,14 +27,16 @@ async function taskLine(db: DB, t: TaskRow, esc: Map<string, string>): Promise<s
 /** 异常即报摘要：open 升级 + 待人签 + 自动档熔断 + 循环心跳自检——start 每拍尾巴打、digest 复用。
  *  心跳行占 alerts 首位（读 loop_heartbeat 计龄，与 watchdog 同源 readHeartbeat/6 分钟宽限）：
  *  无心跳=[循环] 未在跑；超 6 分钟（严格大于）=[循环] 心跳 X 分钟前（可疑冻结）；新鲜=不加行。 */
-export async function pmReport(db: DB, pmSlug?: string, now: number = Date.now()): Promise<PmReport> {
+export async function pmReport(db: DbHandle, pmSlug?: string, now: number = Date.now()): Promise<PmReport> {
   const pmCard = pmSlug ? await getAgent(db, pmSlug) : undefined;
   const header = pmCard ? `PM「${pmCard.name}」汇报` : 'hardesk 汇报';
   const alerts: string[] = [];
   const hb = await readHeartbeat(db, now);
   if (!hb) alerts.push('[循环] 未在跑');
   else if (hb.ageMs > DEFAULT_GRACE_MS) alerts.push(`[循环] 心跳 ${Math.floor(hb.ageMs / 60_000)} 分钟前（可疑冻结）`);
-  for (const e of (await db.sql`SELECT task_id, severity, reason FROM escalations WHERE status='open' ORDER BY id DESC`) as unknown as any[]) {
+  const { escalations: open } = db.t;
+  for (const e of await db.d.select({ task_id: open.task_id, severity: open.severity, reason: open.reason }).from(open)
+    .where(eq(open.status, 'open')).orderBy(desc(open.id))) {
     alerts.push(`[升级${e.severity}] ${String(e.task_id).slice(0, 8)} ${String(e.reason).split('\n')[0].slice(0, 90)}`);
   }
   for (const t of (await listTasks(db)).filter(x => x.status === 'awaiting_merge')) {
@@ -56,7 +60,7 @@ export async function pmReport(db: DB, pmSlug?: string, now: number = Date.now()
 /** stats 总览行（军团化补强，2026-10-22）：既有指标段原样 + 末段吸收军团卡注册数与工作流绑定链。
  *  纯函数：卡数事实源=agents 注册表（listAgents）；wf 未声明=默认链回退（与 pmBoard 工作流绑定行同口径）。 */
 export async function statsOverviewLine(
-  db: DB,
+  db: DbHandle,
   n: { merged: number; autoMerged: number; reverted: number; awaiting: number; escalated: number; rejects: number },
   opts: { autoOff?: boolean; wf?: WorkflowSlots } = {},
 ): Promise<string> {
@@ -68,7 +72,7 @@ export async function statsOverviewLine(
 /** 军团阵容段（digest 日报用，与 pmBoard 同口径）：每卡一行 名字[slug](role/model_ref/status)
  *  （listAgents 按 slug 稳定序），空仓显（无卡），末行工作流绑定链（未声明=默认链）。
  *  纯函数：wf 经可选参数传入（调用方从 hardesk.json 解析）；段标题字符串稳定=grep 锚点。 */
-export async function legionRoster(db: DB, wf?: WorkflowSlots): Promise<string> {
+export async function legionRoster(db: DbHandle, wf?: WorkflowSlots): Promise<string> {
   const lines: string[] = ['军团阵容：'];
   const cards = await listAgents(db);
   for (const a of cards) lines.push(`  ${a.name}[${a.slug}](${a.role}/${a.model_ref}/${a.status})`);
@@ -81,10 +85,11 @@ export async function legionRoster(db: DB, wf?: WorkflowSlots): Promise<string> 
  *  根单保持 created_at 原序，子单紧随其父下方、按层级加 `└ ` 缩进前缀（与 pmBoard └ 同方言）；
  *  缩进前缀吃掉的宽度从标题截断预算里扣（总行宽不涨）。孤儿（父单悬空）与环脏数据兜底平铺根位——
  *  不丢行、不无限递归。仅读 tasks/events/escalations，不写任何表（只改渲染不改数据结构）。 */
-export async function tasksBoardLines(db: DB): Promise<string[]> {
+export async function tasksBoardLines(db: DbHandle): Promise<string[]> {
   const all = await listTasks(db, false); // 与旧 printTasks 同口径：含终态（merged/abandoned）
   const escByTask = new Map<string, string>();
-  for (const x of (await db.sql`SELECT task_id, severity FROM escalations WHERE status = 'open'`) as unknown as { task_id: string; severity: string }[]) {
+  const open = db.t.escalations;
+  for (const x of await db.d.select({ task_id: open.task_id, severity: open.severity }).from(open).where(eq(open.status, 'open'))) {
     escByTask.set(x.task_id, escByTask.has(x.task_id) ? `${escByTask.get(x.task_id)},${x.severity}` : x.severity);
   }
   const kidsByParent = new Map<string, TaskRow[]>();
@@ -118,9 +123,11 @@ export async function tasksBoardLines(db: DB): Promise<string[]> {
 
 /** 任务看板文本（ask 的上下文底座）：状态+三闸+父子单缩进，末尾军团阵容段（卡表+工作流绑定行）。
  *  纯函数：wf 经可选参数传入（调用方从 hardesk.json 解析），未传=默认链不读全局。 */
-export async function pmBoard(db: DB, wf?: WorkflowSlots): Promise<string> {
-  const all = (await listTasks(db, false)) as TaskRow[];
-  const esc = new Map(((await db.sql`SELECT task_id, severity FROM escalations WHERE status='open'`) as unknown as any[]).map(x => [x.task_id as string, x.severity as string]));
+export async function pmBoard(db: DbHandle, wf?: WorkflowSlots): Promise<string> {
+  const all = await listTasks(db, false);
+  const open = db.t.escalations;
+  const esc = new Map((await db.d.select({ task_id: open.task_id, severity: open.severity }).from(open).where(eq(open.status, 'open')))
+    .map(x => [x.task_id, x.severity]));
   const lines: string[] = [];
   for (const t of all.filter(x => !x.parent_task_id)) {
     lines.push(await taskLine(db, t, esc));
@@ -141,9 +148,9 @@ export async function pmBoard(db: DB, wf?: WorkflowSlots): Promise<string> {
  *  reviewer→它自己任务的评审记录 / implementer→反馈线 / planner→规划摘要；
  *  其余卡（pm/proposer/gatekeeper…）拿全量看板（pmBoard）。
  *  「它自己任务」= tasks 三列 profile_id 命中该 slug 的任务（军团化 M1 的绑定账）。 */
-export async function askContextFor(db: DB, slug: string, wf?: WorkflowSlots): Promise<string> {
+export async function askContextFor(db: DbHandle, slug: string, wf?: WorkflowSlots): Promise<string> {
   const role = (await getAgent(db, slug))?.role ?? '';
-  const myTasks = ((await listTasks(db, false)) as TaskRow[]).filter(t =>
+  const myTasks = (await listTasks(db, false)).filter(t =>
     t.planner_profile_id === slug || t.implementer_profile_id === slug || t.reviewer_profile_id === slug,
   );
   const events: EventRow[] = [];

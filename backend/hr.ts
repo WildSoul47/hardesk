@@ -1,7 +1,9 @@
 // Agent HR（Slice 6b）：军团架构师——设计/配置/优化其他 Agent 的元层。
 // v1 模板驱动：预设角色标准配置+轻量分析+提案（人审后生效）。
 // v2 数据驱动：深度交叉分析（成本×质量×打回率）→ 精细化优化建议。
-import { DB, AgentCardDecl, listAgents, insertEvent, listEvents } from './db.js';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { AgentCardDecl, listAgents, insertEvent, listEvents } from './db.js';
+import type { DbHandle } from './db/pg.js';
 import { listWorkflowFiles } from './engine.js';
 import { loadSkills } from './skills.js';
 
@@ -34,28 +36,30 @@ export interface HrAnalysisMaterial {
   recentEvents: string;
 }
 
-export async function assembleHrMaterial(db: DB, repoRoot: string): Promise<HrAnalysisMaterial> {
+export async function assembleHrMaterial(db: DbHandle, repoRoot: string): Promise<HrAnalysisMaterial> {
   const cards = (await listAgents(db)).map(a =>
     `- ${a.slug}（${a.name}/${a.role}/${a.model_ref}${a.skills?.length ? `/技能:${(a.skills as any[]).map((s: any) => typeof s === 'string' ? s : s.identifier).join(',')}` : ''}）`
   ).join('\n');
 
-  const ops = (await db.sql`
-    SELECT stage, model_ref, harness, COUNT(*)::int AS n, SUM(input_tokens+output_tokens)::float AS tok,
-           AVG(ok)::float AS ok_rate, AVG(score)::float AS avg_score
-    FROM operations GROUP BY stage, model_ref, harness
-  `) as unknown as any[];
+  // 成本×质量台账按 工位×模型×执行器 聚合；空台账时 SUM/AVG 为 NULL（::float 让驱动给回 JS 数）
+  const { operations: op, events: ev } = db.t;
+  const ops = await db.d.select({
+    stage: op.stage, model_ref: op.model_ref, harness: op.harness,
+    n: sql<number>`count(*)::int`,
+    tok: sql<number | null>`sum(${op.input_tokens} + ${op.output_tokens})::float`,
+    ok_rate: sql<number | null>`avg(${op.ok})::float`,
+    avg_score: sql<number | null>`avg(${op.score})::float`,
+  }).from(op).groupBy(op.stage, op.model_ref, op.harness);
   const insights = ops.map(r =>
-    `- ${r.stage}/${r.model_ref ?? r.harness}: ${r.n}次 ${Math.round(r.tok/1000)}k tokens 通过率${r.ok_rate ? Math.round(r.ok_rate*100)+'%' : '—'} 均分${r.avg_score?.toFixed(1) ?? '—'}`
+    `- ${r.stage}/${r.model_ref ?? r.harness}: ${r.n}次 ${Math.round((r.tok ?? 0) / 1000)}k tokens 通过率${r.ok_rate ? Math.round(r.ok_rate * 100) + '%' : '—'} 均分${r.avg_score?.toFixed(1) ?? '—'}`
   ).join('\n') || '（台账为空）';
 
   const skills = loadSkills(repoRoot).map(s => `- ${s.identifier}: ${s.name}——${s.description.slice(0, 60)}`).join('\n') || '（无技能）';
   const workflows = listWorkflowFiles(repoRoot).map(w => `- ${w.file}: ${w.name}——${w.description.slice(0, 60)}`).join('\n') || '（无管线）';
 
-  const recent = (await db.sql`
-    SELECT kind, substr(payload, 1, 200) p, substr(created_at, 1, 10) d
-    FROM events WHERE kind IN ('transition_note', 'escalation')
-    ORDER BY id DESC LIMIT 10
-  `) as unknown as any[];
+  const recent = await db.d.select({
+    kind: ev.kind, p: sql<string>`substr(${ev.payload}, 1, 200)`, d: sql<string>`substr(${ev.created_at}, 1, 10)`,
+  }).from(ev).where(inArray(ev.kind, ['transition_note', 'escalation'])).orderBy(desc(ev.id)).limit(10);
   const recentEvents = recent.map(e => `- [${e.d}] ${e.kind}: ${e.p}`).join('\n') || '（无事件）';
 
   return { cards, insights, skills, workflows, recentEvents };
@@ -110,28 +114,28 @@ ${material.recentEvents}
 
 // —— HR 提案落档与解析 ———
 
-export async function recordHrProposal(db: DB, result: HrAnalysisResult): Promise<number> {
+export async function recordHrProposal(db: DbHandle, result: HrAnalysisResult): Promise<number> {
   const payload = JSON.stringify(result);
-  const rows = await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${'legion'}, ${'hr_proposal'}, ${payload}, ${new Date().toISOString()}) RETURNING id`;
-  return Number((rows as unknown as { id: number }[])[0].id);
+  const ev = db.t.events;
+  const [row] = await db.d.insert(ev).values({ task_id: 'legion', kind: 'hr_proposal', payload, created_at: new Date().toISOString() })
+    .returning({ id: ev.id });
+  return Number(row!.id);
 }
 
-export async function latestHrProposals(db: DB, status: 'open' | 'resolved' = 'open'): Promise<(HrAnalysisResult & { eventId: number; createdAt: string })[]> {
-  const rows = (await db.sql`
-    SELECT id, payload, created_at FROM events
-    WHERE kind = 'hr_proposal' AND id > COALESCE((
-      SELECT MAX(id) FROM events WHERE kind = 'hr_proposal_resolve'
-    ), 0)
-    ORDER BY id DESC LIMIT 5
-  `) as unknown as any[];
-  return rows.map(r => {
-    try {
-      const parsed = JSON.parse(r.payload) as HrAnalysisResult;
-      return { ...parsed, eventId: r.id, createdAt: r.created_at };
-    } catch { return null; }
-  }).filter(Boolean) as any[];
+/** 最近一次「处理提案」之后落档的那批提案（即尚未处理的）。status 参数历来没被用到：口径恒为「未处理」，没有调用方传过它。 */
+export async function latestHrProposals(db: DbHandle, status: 'open' | 'resolved' = 'open'): Promise<(HrAnalysisResult & { eventId: number; createdAt: string })[]> {
+  const ev = db.t.events;
+  const lastResolve = db.d.select({ last: sql<number | null>`max(${ev.id})` }).from(ev).where(eq(ev.kind, 'hr_proposal_resolve'));
+  const rows = await db.d.select({ id: ev.id, payload: ev.payload, created_at: ev.created_at }).from(ev)
+    .where(and(eq(ev.kind, 'hr_proposal'), sql`${ev.id} > coalesce((${lastResolve}), 0)`))
+    .orderBy(desc(ev.id)).limit(5);
+  const out: (HrAnalysisResult & { eventId: number; createdAt: string })[] = [];
+  for (const r of rows) {
+    try { out.push({ ...(JSON.parse(r.payload) as HrAnalysisResult), eventId: r.id, createdAt: r.created_at }); } catch { /* 坏载荷跳过 */ }
+  }
+  return out;
 }
 
-export async function resolveHrProposal(db: DB, eventId: number, action: 'approve' | 'reject'): Promise<void> {
+export async function resolveHrProposal(db: DbHandle, eventId: number, action: 'approve' | 'reject'): Promise<void> {
   await insertEvent(db, 'legion', 'hr_proposal_resolve', { eventId, action, at: new Date().toISOString() });
 }
