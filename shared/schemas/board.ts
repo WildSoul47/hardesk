@@ -1,6 +1,6 @@
 // 看板与查询面入参（routers/board.ts 用）
 import { z } from 'zod';
-import { P } from '../base.js';
+import { P } from './common.js';
 
 export const boardInput = z.object({ ...P, archived: z.boolean().optional() }).default({});
 export const knowledgeInput = z.object({ ...P, q: z.string().optional() }).default({});

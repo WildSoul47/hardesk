@@ -9,9 +9,15 @@ export default defineConfig({
   // TanStack Router 文件路由插件必须先于 react 插件（官方要求）；路由树生成在 dev/build 时自动重写
   plugins: [tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
   resolve: {
-    alias: { '@': path.resolve(import.meta.dirname, './src') },
+    // @shared：仓库根 shared/（前后端按值共用的 Zod schema）。它在 frontend/ 之外，开发服务器默认不伺服根目录外的
+    // 文件，所以下面 server.fs.allow 把上一级放开。
+    alias: { '@': path.resolve(import.meta.dirname, './src'), '@shared': path.resolve(import.meta.dirname, '../shared') },
+    // 仓库根和 frontend/ 各装了一份 zod（同一个版本号，物理上是两份目录）。shared/ 里的 schema 与前端代码必须
+    // 用同一个实例（跨实例的 instanceof 判断会失效、包体也会翻倍），所以 zod 一律从 frontend/ 解析。
+    dedupe: ['zod'],
   },
   server: {
+    fs: { allow: ['..'] },
     port: 4320,
     proxy: {
       // changeOrigin:false（原生认证批）：保留浏览器 Host（localhost:4320）转发——Better Auth 对

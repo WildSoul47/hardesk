@@ -2,8 +2,8 @@
 // 批 2 的两处语义合并：ports 走 3 秒机器级快照缓存；projects 对管理员返回全量 registry（原 REST GET /api/projects 同语义）。
 // 批 5（2026-12-19）REST 收口后，这里是看板与查询面的唯一实现。
 import { t, bad, contract, type TrpcCore } from '../base.js';
-import { projectOnly, byIdInput } from '../schemas/common.js';
-import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../schemas/board.js';
+import { projectOnly, byIdInput } from '../../../shared/schemas/common.js';
+import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../../../shared/schemas/board.js';
 import { desc, eq, isNotNull, sql } from 'drizzle-orm';
 import {
   listAgents, listProposals, proposerStatus, listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,

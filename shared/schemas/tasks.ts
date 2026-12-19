@@ -1,6 +1,6 @@
 // 任务动作面入参（routers/tasks.ts 用）
 import { z } from 'zod';
-import { P } from '../base.js';
+import { P } from './common.js';
 
 export const askInput = z.object({ ...P, q: z.string(), slug: z.string().optional() });
 export const fileTaskInput = z.object({

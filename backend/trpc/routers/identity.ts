@@ -3,8 +3,8 @@
 // 实例级 procedure（不解析项目上下文）；accept 是唯一无需登录的 procedure（邀请落地页未登录可用）。
 import { t, bad, failStatus, type TrpcCore } from '../base.js';
 import { IdentityError } from '../../auth.js';
-import { projectOnly } from '../schemas/common.js';
-import { identityMembersInput, identitySetRoleInput, identityInviteInput, identityAcceptInput } from '../schemas/identity.js';
+import { projectOnly } from '../../../shared/schemas/common.js';
+import { identityMembersInput, identitySetRoleInput, identityInviteInput, identityAcceptInput } from '../../../shared/schemas/identity.js';
 
 export function identityProcedures(core: TrpcCore) {
   const { deps, requireAccess } = core;

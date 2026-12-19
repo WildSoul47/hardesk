@@ -6,7 +6,7 @@
 // 批 5 REST 收口（2026-12-18）：页面取数全部走 tRPC（/trpc，trpc/router.ts）。REST 只留 7 条——
 //   认证代理 /api/auth/*（Better Auth）+ 文件合同 6 条（工作流 读/存/校验/清单、hardesk.json 读/存）。
 //   后 6 条是人与 Agent 直接读写文件的对外合同（workflows/SCHEMA.md），与 tRPC 同名 procedure 共用服务层
-//   （workflow-files.ts / config-write.ts），入参 schema 共用 trpc/schemas。
+//   （workflow-files.ts / config-write.ts），入参 schema 共用仓库根 shared/schemas。
 // 身份（批 7）：makeIdentity（auth.ts，Better Auth 会话+public 成员表）接管认证——保留路由显式 action 闸
 //   （read/manage，schema 以 ctx.db.schema 为事实源）。未认证不给任何项目数据；非 GET 一律 same-site 校验。
 import { Server } from 'node:http';
@@ -24,8 +24,8 @@ import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { buildAppRouter } from './trpc/router.js';
 import { and, desc, eq, gte, like, sql } from 'drizzle-orm';
-import { putConfigInput, workflowDocInput } from './trpc/schemas/settings.js';
-import { workflowShape } from './trpc/schemas/board.js';
+import { putConfigInput, workflowDocInput } from '../shared/schemas/settings.js';
+import { workflowShape } from '../shared/schemas/board.js';
 import { DB, listTasks, listEvents, listAgents, getSetting, openUrgentBriefs, taskCounts, TaskRow } from './db.js';
 import { foldGateStatus, TickPolicy } from './engine.js';
 import { mergeLeases } from './merge-lock.js';

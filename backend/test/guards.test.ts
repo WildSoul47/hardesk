@@ -131,3 +131,22 @@ describe('守卫④：后端零手写 SQL（数据层重写）', () => {
     expect([...exempt].filter(file => !present.has(file))).toEqual([]);
   });
 });
+
+describe('守卫⑤：仓库根 shared/ 只依赖 zod', () => {
+  // shared/ 是前后端按值共用的 Zod schema：一旦引了 Node 或浏览器 API，另一边就跑不了；引了 backend/ 的东西，
+  // 前端的 program 又进不去（两套编译规则）。所以 import 只许是 zod 和 shared/ 内部的相对路径。
+  it('shared/ 里的 import 只有 zod 与同目录的相对路径', () => {
+    const offenders: string[] = [];
+    for (const file of walk(path.join(root, 'shared'), ['.ts'])) {
+      const text = code(file);
+      const specs = [
+        ...[...text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(m => m[1]!),
+        ...[...text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map(m => m[1]!),
+        ...[...text.matchAll(/\bimport\s+['"]([^'"]+)['"]/g)].map(m => m[1]!),
+      ];
+      for (const spec of specs) if (spec !== 'zod' && !spec.startsWith('./')) offenders.push(`${rel(file)}：${spec}`);
+    }
+    expect(offenders).toEqual([]);
+    expect(walk(path.join(root, 'shared'), ['.ts']).length).toBeGreaterThan(0); // 目录空了守卫等于没写
+  });
+});

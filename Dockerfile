@@ -4,8 +4,8 @@
 # 运行：见 docker/deploy.yml（engine + engine-pg 一对）
 
 # —— 阶段 1：构建 React 观察窗产物 ——
-# 依赖真相：frontend 的 tsc 引用 backend/trpc/tsconfig.types.json（tRPC 类型直通），
-# 故构建阶段须带引擎根依赖+backend 源一起编。
+# 依赖真相：frontend 的 tsc 引用 backend/trpc/tsconfig.types.json（tRPC 类型直通，入参 schema 在仓库根 shared/），
+# 故构建阶段须带引擎根依赖 + backend 源 + shared 源一起编。
 FROM node:24-alpine AS webbuild
 WORKDIR /app
 RUN corepack enable
@@ -13,6 +13,7 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY backend ./backend
+COPY shared ./shared
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./frontend/
 RUN cd frontend && pnpm install --frozen-lockfile
 COPY frontend ./frontend
@@ -26,8 +27,9 @@ WORKDIR /engine
 # 先装依赖（层缓存友好）
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
-# 引擎源码 + 前端产物
+# 引擎源码 + 前后端共用的 schema + 前端产物
 COPY backend ./backend
+COPY shared ./shared
 COPY scripts ./scripts
 COPY examples/first-workflow ./examples/first-workflow
 COPY --from=webbuild /app/frontend/dist ./frontend/dist

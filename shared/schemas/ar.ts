@@ -1,6 +1,6 @@
 // AR 三支柱与会话入参（routers/ar.ts 用）：会话请求体原样交给 ar.ts 校验，上限 1 MiB 在 procedure 入口守
 import { z } from 'zod';
-import { P } from '../base.js';
+import { P } from './common.js';
 
 /** 会话草稿/动作体（input 原样交给 ar.ts 的 Zod 校验器；1 MiB 上限在 procedure 入口守） */
 export const arCreateInput = z.object({ ...P, input: z.unknown() });

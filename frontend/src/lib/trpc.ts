@@ -4,12 +4,13 @@
 // - 项目作用域：多项目模式下由 projectLink 给每次调用的入参注入当前项目别名（等价 REST 的 /api/p/<alias>/
 //   前缀，调用点不感知）；__root.tsx 在项目就绪时调 setTrpcProject。单仓模式恒 null（服务端缺省 default）。
 // - AppRouter 类型来自 backend/trpc/router 的声明产物（backend/trpc/tsconfig.types.json 生成到
-//   node_modules/.hardesk-types——后端源不能直接进前端 program：node 全局/verbatimModuleSyntax 规则
-//   两套世界。tsc -b 经 tsconfig.app.json 的 references 先建声明产物再查前端，始终保鲜）。
+//   node_modules/.hardesk-types，目录结构照仓库根：backend/trpc/router 与 shared/schemas——后端源不能直接进前端
+//   program：node 全局/verbatimModuleSyntax 规则两套世界。tsc -b 经 tsconfig.app.json 的 references 先建声明产物
+//   再查前端，始终保鲜）。
 import { createTRPCClient, httpBatchLink, type TRPCLink } from '@trpc/client';
 import { createTRPCContext } from '@trpc/tanstack-react-query';
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
-import type { AppRouter } from '../../node_modules/.hardesk-types/trpc/router';
+import type { AppRouter } from '../../node_modules/.hardesk-types/backend/trpc/router';
 
 /** Provider 与 hooks 入口（main.tsx 挂 TRPCProvider；组件里 useTRPC() 取带类型的代理） */
 export const { TRPCProvider, useTRPC } = createTRPCContext<AppRouter>();

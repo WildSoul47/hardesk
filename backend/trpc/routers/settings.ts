@@ -5,11 +5,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { t, bad, fail, failStatus, contract, contractSync, type TrpcCore } from '../base.js';
-import { projectOnly, byIdInput } from '../schemas/common.js';
+import { projectOnly, byIdInput } from '../../../shared/schemas/common.js';
 import {
   putConfigInput, workflowDocInput, harnessProbeInput, harnessKeyPutInput, harnessKeyDeleteInput,
   harnessProvidersSaveInput, hrResolveInput, mcpCreateInput, mcpUpdateInput, mcpApproveInput,
-} from '../schemas/settings.js';
+} from '../../../shared/schemas/settings.js';
 import {
   listMcpServers, createMcpServer, updateMcpServer, discoverMcpServer, approveMcpTool, emergencyDisableMcp, McpRegistryError,
 } from '../../mcp.js';

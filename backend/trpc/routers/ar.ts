@@ -8,11 +8,11 @@ import { ArConfigError, ArNotReadyError } from '../../ar-config.js';
 import { AR_MAX_BODY_BYTES } from '../../serve.js';
 import type { ProjectCtx } from '../../serve.js';
 import type { Viewer } from '../../auth.js';
-import { projectOnly } from '../schemas/common.js';
+import { projectOnly } from '../../../shared/schemas/common.js';
 import {
   arCreateInput, arActInput, arConfigDraftInput, arConfigCheckInput, arConfigEnableInput,
   arProviderUpsertInput, arProviderDeleteInput, arProviderProbeInput,
-} from '../schemas/ar.js';
+} from '../../../shared/schemas/ar.js';
 
 export function arProcedures(core: TrpcCore) {
   const { deps, open, requireAccess } = core;

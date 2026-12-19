@@ -10,9 +10,9 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     "composite": true,
-    "rootDir": "..",
+    "rootDir": "../..",
     "outDir": "../../frontend/node_modules/.hardesk-types",
     "tsBuildInfoFile": "../../frontend/node_modules/.tmp/hardesk-types.tsbuildinfo"
   },
-  "include": ["../*.ts", "../db/*.ts", "../harness/*.ts", "./**/*.ts"]
+  "include": ["../*.ts", "../db/*.ts", "../harness/*.ts", "./**/*.ts", "../../shared/**/*.ts"]
 }

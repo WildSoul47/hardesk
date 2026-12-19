@@ -1,6 +1,6 @@
 // 设置面入参（routers/settings.ts 用：配置 / 工作流写入口 / harness / MCP）
 import { z } from 'zod';
-import { P } from '../base.js';
+import { P } from './common.js';
 
 export const putConfigInput = z.object({ ...P, config: z.record(z.string(), z.unknown()) });
 /** 工作流文档入参（putWorkflow 与 validateWorkflow 共用：整份文档，经服务层校验器） */

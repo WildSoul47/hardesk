@@ -4,7 +4,6 @@
 // - open()/requireAccess()：默认拒绝的唯一正道（会话闸→别名定位→动作闸，次序铁律见 open 注释）。
 import { DrizzleQueryError } from 'drizzle-orm';
 import { initTRPC, TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import type { AccessAction, AccessError, Identity, Viewer } from '../auth.js';
 import type { ArConfigStore } from '../ar-config.js';
 import type { ArRun } from '../ar.js';
@@ -33,8 +32,7 @@ export interface TrpcDeps {
   arCheckRun?: ArRun;
 }
 
-/** project 选择输入（所有 procedure 共带）：可选字符串；单仓缺省=default，多仓缺省=人话报错 */
-export const P = { project: z.string().min(1).optional() } satisfies z.ZodRawShape;
+// project 选择输入 P 已随入参 schema 迁到仓库根 shared/schemas/common.ts（批 7：前后端共用）。
 
 /** 人话 400（BAD_REQUEST code + 人话消息；文件合同类错误请抛 ContractError 走 contract()） */
 export function bad(message: string): never {

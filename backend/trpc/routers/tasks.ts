@@ -1,10 +1,10 @@
 // tRPC 任务动作面（批 2 从 router.ts 拆出；12 个既有 procedure 逐字保留 + 1 个新增 addMaterials）。
 import { eq } from 'drizzle-orm';
 import { t, bad, fail, type TrpcCore } from '../base.js';
-import { byIdInput } from '../schemas/common.js';
+import { byIdInput } from '../../../shared/schemas/common.js';
 import {
   askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, resolveDecomposeInput, resolveNovelInput, addMaterialsInput,
-} from '../schemas/tasks.js';
+} from '../../../shared/schemas/tasks.js';
 import {
   TaskRow, TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
   insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp, taskCounts,
