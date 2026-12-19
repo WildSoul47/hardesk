@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { ZodError } from 'zod';
 import { formatZodError } from '../../shared/schemas/format.js';
-import { API_KEY_RE, MAX_KEY_LEN, providerBaseURLSchema, providerInputSchema, providerModelsSchema, providerNameSchema } from '../../shared/schemas/provider.js';
+import { API_KEY_RE, MAX_KEY_LEN, providerBaseURLSchema, providerInputSchema, providerModelsSchema, providerNameSchema, providerSaveBodySchema } from '../../shared/schemas/provider.js';
 import { defaultAgentCards, insertEvent, listAgents, type AgentCardDecl, type AgentRow, type DB } from '../db.js';
 import { writeHardeskConfig, type WriteConfigResult } from '../config-write.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from '../credentials.js';
@@ -152,15 +152,14 @@ export async function savePiProvider(opts: {
   via?: string;
 }): Promise<SavePiProviderResult> {
   const { repoRoot, db } = opts;
-  const body = plain(opts.body);
-  if (!body) throw new ProviderInputError(400, 'body 须为 JSON 对象 {name, baseURL, models, apiKey}');
   const via = opts.via ?? 'api-harness-providers';
 
-  // ① 入参：id/URL、models
-  const input = validateProviderInput({ name: body.name, baseURL: body.baseURL });
-  if (!input.ok) throw new ProviderInputError(400, input.error);
-  const models = validateProviderModels(body.models);
-  if (!models.ok) throw new ProviderInputError(400, models.error);
+  // ① 入参：整份 body 过同一份 schema（providerSaveBodySchema——tRPC 入参类型也取自它）。这一组消息自带字段名，位置不再带一遍
+  const parsedBody = providerSaveBodySchema.safeParse(opts.body);
+  if (!parsedBody.success) throw new ProviderInputError(400, formatZodError(parsedBody.error, { locate: false }).error);
+  const body = parsedBody.data;
+  const input = { name: body.name, baseURL: body.baseURL };
+  const models = { models: body.models };
 
   // ② 现配置（请求时现读——用户经其他入口改过的 provider 原样保留）；坏档拒写不覆盖
   const cfgPath = path.join(repoRoot, 'hardesk.json');

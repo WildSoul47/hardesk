@@ -138,15 +138,9 @@ export async function writeHardeskConfig(opts: {
   }
 }
 
-/** 读取 hardesk.json 原样（批 5：REST GET /config 与 tRPC config 共用）：读不了/解析不了=人话 400。
- *  返回不设类型——配置此刻还没有 schema，批 8 Zod 化之后才有真类型（此前 JSON.parse 的 any 同款）。 */
-export function readHardeskConfig(repoRoot: string): any {
-  try {
-    return JSON.parse(readFileSync(path.join(repoRoot, 'hardesk.json'), 'utf8')) as Record<string, unknown>;
-  } catch (err) {
-    throw new ContractError(400, `hardesk.json 读取/解析失败：${String((err as Error).message)}`);
-  }
-}
+/** 读取 hardesk.json 原样（批 5：tRPC config 与 putConfig 共用）。规则与读法自配置 schema 落地起住在 config.ts
+ *  （readHardeskConfig：过 shared 的 hardeskConfigSchema，返回真类型）；这里原样转出，各处导入路径不变。 */
+export { readHardeskConfig } from './config.js';
 
 /** 配置保存的外层（批 5：REST PUT /config 与 tRPC putConfig 共用）：writeHardeskConfig 的人话前缀 + ContractError
  *  折算 + 写后就地刷新项目上下文（target=承载这份配置的项目）。via 照旧区分写路径（api-config / trpc-config），

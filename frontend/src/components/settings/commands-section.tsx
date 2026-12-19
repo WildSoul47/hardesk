@@ -12,10 +12,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
-import type { ConfigResponse, RegisteredCommand } from './types'
+import type { HardeskConfig } from '@/lib/config'
+import type { RegisteredCommand } from './types'
 
 /** config.commands 的安全读取（旧配置没有该键 → []） */
-export function readCommands(config: ConfigResponse['config'] | undefined): RegisteredCommand[] {
+export function readCommands(config: HardeskConfig | undefined): RegisteredCommand[] {
   const raw = config?.commands
   return Array.isArray(raw) ? raw : []
 }
@@ -28,7 +29,7 @@ interface CommandDraft {
   cwd: string
 }
 
-export function CommandsSection({ config }: { config: ConfigResponse['config'] | undefined }) {
+export function CommandsSection({ config }: { config: HardeskConfig | undefined }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const api = useTRPC()

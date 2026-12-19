@@ -55,12 +55,5 @@ export type InsightsResponse = Outputs['opsInsights']
 /** hardesk.json 里登记的命令（config.commands；脚本节点从这里按名称选）。形状取自 shared 的 schema（后端校验用同一份） */
 export type RegisteredCommand = z.infer<typeof projectCommandSchema>
 
-/** tRPC config 的回包。config 是 hardesk.json 全量——服务端读文件只保证是个 JSON 对象，这里按前端用到的字段收窄
- *  （commands = 已登记命令，脚本节点选择器用）。批 8 入口校验 Zod 化后改由 schema 推导。 */
-export interface ConfigResponse {
-  config: Record<string, unknown> & { commands?: RegisteredCommand[] }
-  warnings: Outputs['config']['warnings']
-}
-
 /** 军团卡（tRPC agents；Harness 分区「使用者」统计只用到这两项） */
 export type AgentHarnessRef = Pick<Outputs['agents'][number], 'slug' | 'harness'>

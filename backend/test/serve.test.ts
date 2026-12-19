@@ -156,10 +156,11 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
 
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
     const beta = (await c.config({ project: 'beta' })).config;
-    expect(beta.agents[0].mcps).toEqual([]); // 共用全局清单，不共享 Agent 选择
-    beta.agents[0].mcps = ['blender'];
+    const betaCard = beta.agents![0]!;
+    expect(betaCard.mcps).toEqual([]); // 共用全局清单，不共享 Agent 选择
+    betaCard.mcps = ['blender'];
     expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
-    beta.agents[0].mcps = [id];
+    betaCard.mcps = [id];
     expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(200);
     expect((await putConfig(['old-unregistered', id, 'new-unregistered'])).status).toBe(400);
     const update = { name: 'MCP disabled', url: 'http://not-contacted.invalid/updated', enabled: false };
@@ -168,7 +169,7 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
     expect((await putConfig(['old-unregistered', id])).status).toBe(400);
-    expect((await c.config({ project: 'alpha' })).config.agents[0].mcps).toEqual(['old-unregistered']);
+    expect((await c.config({ project: 'alpha' })).config.agents![0]!.mcps).toEqual(['old-unregistered']);
 
     // Without file declarations, the existing DB-backed cards are still in use and can be seeded into the file.
     expect((await rest(c.putConfig({ project: 'alpha', config: { agents: [] } }))).status).toBe(200);

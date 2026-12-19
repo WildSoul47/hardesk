@@ -40,9 +40,7 @@ function LegionPage() {
   // 模型选项：harness 配置声明的模型 ∪ 现有卡片的 modelRef（兜底）
   const modelOptions = useMemo(() => {
     const models = new Set<string>()
-    const harnesses = configRes.data?.config?.harnesses as
-      | Record<string, { providers?: Record<string, { models?: string[] }> }>
-      | undefined
+    const harnesses = configRes.data?.config?.harnesses
     if (harnesses) {
       for (const h of Object.values(harnesses)) {
         for (const p of Object.values(h?.providers ?? {})) {

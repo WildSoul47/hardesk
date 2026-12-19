@@ -18,6 +18,7 @@ import { makeIdentity, IdentityError, type Identity, type Viewer } from '../auth
 import { createTestServer } from './serve-fixture.js';
 import { readyArConfig, emptyArConfig, testPillars } from './ar-config-fixture.js';
 import type { AppRouter } from '../trpc/router.js';
+import type { ProviderSaveBody } from '../../shared/schemas/provider.js';
 
 const N_CARDS = 8;
 const VIEWER: Viewer = { id: 'test-operator', name: 'test-operator', email: 'operator@example.test', isAdmin: true };
@@ -185,7 +186,7 @@ describe('tRPC 设置面新 procedure（harness 2 + MCP 写 5 + 补交材料 1�
     const list = await caller.harnessList();
     expect(list.harnesses.some(h => h.name === 'pi')).toBe(true);
     expect(Array.isArray(list.harnesses.find(h => h.name === 'pi')!.providers)).toBe(true);
-    await expect(caller.harnessProvidersSave({ body: null }))
+    await expect(caller.harnessProvidersSave({ body: null as unknown as ProviderSaveBody }))
       .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'body 须为 JSON 对象 {name, baseURL, models, apiKey}' });
   });
 

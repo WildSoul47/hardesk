@@ -164,7 +164,7 @@ describe('三写路径同产道（不旁路）', () => {
     const { repo, db } = await setup();
     const c = await bootTrpc(repo, db);
     const { config } = await c.config.query();
-    config.agents = config.agents.map((a: any) => (a.slug === 'pm' ? { ...a, harness: 'pi' } : a));
+    config.agents = config.agents?.map((a) => (a.slug === 'pm' ? { ...a, harness: 'pi' } : a));
     const r = await c.putConfig.mutate({ config });
     expect(r.saved).toBe(true);
     expect(r.restartRequired).toBe(false);

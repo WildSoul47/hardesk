@@ -7,13 +7,16 @@
  *  maxRetries＝可重试的失败之后自动重试的最多次数（不写＝不自动重试），耗尽报「重试耗尽」并停下等人。 */
 export interface RunLimits { maxCredits?: number; maxRetries?: number }
 
-const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
-const isRetryCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 10;
+/** 两项各自的规则与人话。人话不带字段名——位置由调用方按自己的地方加（卡上按卡名，schema 里按路径） */
+export const LIMIT_FIELDS = {
+  maxCredits: { ok: (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0, message: '须为大于 0 的整数' },
+  maxRetries: { ok: (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 10, message: '须为 0–10 的整数' },
+} as const;
 
 function fieldProblems(l: Record<string, unknown>): string[] {
   const out: string[] = [];
-  if (l.maxCredits !== undefined && !isPositiveInt(l.maxCredits)) out.push('maxCredits 须为大于 0 的整数');
-  if (l.maxRetries !== undefined && !isRetryCount(l.maxRetries)) out.push('maxRetries 须为 0–10 的整数');
+  if (l.maxCredits !== undefined && !LIMIT_FIELDS.maxCredits.ok(l.maxCredits)) out.push(`maxCredits ${LIMIT_FIELDS.maxCredits.message}`);
+  if (l.maxRetries !== undefined && !LIMIT_FIELDS.maxRetries.ok(l.maxRetries)) out.push(`maxRetries ${LIMIT_FIELDS.maxRetries.message}`);
   return out;
 }
 
@@ -30,8 +33,8 @@ export function readLimits(raw: unknown): RunLimits | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const l = raw as Record<string, unknown>;
   const out: RunLimits = {};
-  if (isPositiveInt(l.maxCredits)) out.maxCredits = l.maxCredits;
-  if (isRetryCount(l.maxRetries)) out.maxRetries = l.maxRetries;
+  if (LIMIT_FIELDS.maxCredits.ok(l.maxCredits)) out.maxCredits = l.maxCredits;
+  if (LIMIT_FIELDS.maxRetries.ok(l.maxRetries)) out.maxRetries = l.maxRetries;
   return Object.keys(out).length ? out : undefined;
 }
 

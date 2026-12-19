@@ -41,6 +41,21 @@ export const providerModelsSchema = z.array(
 /** provider id + baseURL（tRPC harnessProvidersSave 与未保存 provider 的探针共用——测什么=存什么） */
 export const providerInputSchema = z.object({ name: providerNameSchema, baseURL: providerBaseURLSchema });
 
+/** 模型供应商一步落库的 body（tRPC harnessProvidersSave 与 savePiProvider 用同一份）：
+ *  provider id + baseURL + 模型列表，外加可选的明文 key（只进 vault，永不进配置文件；空串＝沿用已存的 key）
+ *  与各模型的思考档位声明。档位的键须是自己的模型——这条跨字段，在 savePiProvider 里查。
+ *  这一组消息自带字段名（「body 缺 name」），所以 tRPC 入参只取类型、由服务层用它校验，位置不会被带两遍。 */
+export const providerSaveBodySchema = z.object({
+  name: providerNameSchema,
+  baseURL: providerBaseURLSchema,
+  models: providerModelsSchema,
+  apiKey: z.string()
+    .refine((key) => key.trim() === '' || (API_KEY_RE.test(key.trim()) && key.trim().length <= MAX_KEY_LEN), { error: `apiKey 形状不合法（可见 ASCII、无空白/换行，≤${MAX_KEY_LEN} 字符）` })
+    .optional(),
+  thinking: z.record(z.string(), z.array(z.string())).nullish(),
+}, { error: () => 'body 须为 JSON 对象 {name, baseURL, models, apiKey}' });
+export type ProviderSaveBody = z.input<typeof providerSaveBodySchema>;
+
 /** OpenAI 兼容的 /models 响应：{ data: [{ id }] }。没有字符串 id 的条目跳过 */
 export const modelListSchema = z.object({
   data: z.array(z.object({ id: z.string().min(1).optional() }).nullish()),

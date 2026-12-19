@@ -12,6 +12,7 @@
 //   pnpm hardesk doctor --repo .                    # 三查体检（按 harness 分轨）
 //   pnpm hardesk agent list --repo .                # Agent 卡看板（hardesk.json 声明+默认三卡）
 //   pnpm hardesk agent show <slug> --repo .         # 单卡全貌（含 props/mcps/skills）
+import '../shared/schemas/locale.js'; // Zod 内置报错用中文（全局设置，入口引一次）
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync, fork } from 'node:child_process';

@@ -87,20 +87,10 @@ function parseJsonColumn<T>(raw: string, schema: ZodType<T>): T | null {
 /** 技能绑定（Slice 2.8 照 hub 懒升级式）：裸字符串=pinned；对象可指三态。形状与读法在仓库根 shared/schemas/skills.ts */
 export type { SkillBinding };
 
-/** hardesk.json 声明式 Agent 卡（camelCase；DB 落 snake_case 列） */
-export interface AgentCardDecl {
-  slug: string;
-  name: string;
-  role: string; // planner/implementer/reviewer/pm/secretary/scout... 自由扩展
-  modelRef: string;
-  description?: string;
-  harness?: string; // 默认 pi；MCP 接线随 Slice 3（--offline 铁律）
-  props?: AgentProps;
-  mcps?: string[];
-  skills?: SkillBinding[];
-  mode?: AgentMode;
-  status?: 'active' | 'retired';
-}
+/** hardesk.json 声明式 Agent 卡（camelCase；DB 落 snake_case 列）。形状在仓库根 shared/schemas/agent.ts
+ *  （agentCardDeclSchema：配置保存、配置页读写与这里是同一份），这里原样转出，各处导入路径不变。 */
+import type { AgentCardDecl } from '../shared/schemas/agent.js';
+export type { AgentCardDecl };
 
 /** 卡片行：props/mcps/skills 三列库里是 JSON 文本，读出即解析。name/role/model_ref/harness/source/status 六列
  *  建表语句允许空，但唯一的写入口 upsertAgent 恒写非空（缺省补 'pi'/'declared'/'active'）——按这个不变量收窄。 */

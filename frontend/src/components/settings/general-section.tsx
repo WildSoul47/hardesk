@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
+import type { HardeskConfig } from '@/lib/config'
 
 interface GeneralForm {
   autoMerge: boolean
@@ -20,15 +21,16 @@ interface GeneralForm {
   checkDir: string
 }
 
-function readGeneral(config: Record<string, unknown> | undefined): GeneralForm {
+/** 这三项的类型由配置 schema 保证（经 tRPC 推导），这里只是把「没写」折成表单的空值 */
+function readGeneral(config: HardeskConfig | undefined): GeneralForm {
   return {
     autoMerge: Boolean(config?.autoMerge),
-    maxAutoDiffChars: typeof config?.maxAutoDiffChars === 'number' ? (config.maxAutoDiffChars as number) : null,
-    checkDir: String(config?.checkDir ?? ''),
+    maxAutoDiffChars: config?.maxAutoDiffChars ?? null,
+    checkDir: config?.checkDir ?? '',
   }
 }
 
-export function GeneralSection({ config }: { config: Record<string, unknown> | undefined }) {
+export function GeneralSection({ config }: { config: HardeskConfig | undefined }) {
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
   const api = useTRPC()

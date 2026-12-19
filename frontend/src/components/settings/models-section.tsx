@@ -15,6 +15,7 @@ import { SectionHeader } from './setting-row'
 import { cn } from 'cn'
 import type { HarnessInfo, ProviderDraft, ProviderRow, ProbeResult } from './types'
 import { THINKING_LEVELS, type ModelThinking, type ThinkingLevel } from '@/lib/thinking'
+import type { HardeskConfig } from '@/lib/config'
 
 /** 新建供应商落到哪个 harness（Pi 直连 OpenAI 兼容端点） */
 const NEW_PROVIDER_HARNESS = 'pi'
@@ -227,11 +228,13 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       }
       // ② baseURL / models → hardesk.json harnesses 节（写后全链校验，坏配置自动回滚）
       const { config } = await trpc.config.query()
-      const hs = (config.harnesses ?? {}) as Record<string, Record<string, unknown>>
-      const h = (hs[p.harnessName] ??= {})
-      const provs = ((h.providers as Record<string, Record<string, unknown>>) ??= {})
-      provs[p.name] = { ...(provs[p.name] ?? {}), baseURL: d.baseURL.trim(), models: [...d.models], thinking: declaredThinking(d) }
-      config.harnesses = hs
+      const harnesses: NonNullable<HardeskConfig['harnesses']> = config.harnesses ?? {}
+      const node = (harnesses[p.harnessName] ??= {})
+      const providers = (node.providers ??= {})
+      const thinking = declaredThinking(d)
+      // 没声明任何档位就不写 thinking 这个键（配置是 JSON，不带 undefined）
+      providers[p.name] = { ...(providers[p.name] ?? {}), baseURL: d.baseURL.trim(), models: [...d.models], ...(thinking ? { thinking } : {}) }
+      config.harnesses = harnesses
       return trpc.putConfig.mutate({ config })
     },
     onMutate: p => setSavingKey(p.key),

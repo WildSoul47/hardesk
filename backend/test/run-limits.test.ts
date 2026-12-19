@@ -56,11 +56,13 @@ describe('运行上限的规则（limits.ts，不依赖 zod）', () => {
     expect(limitsProblemsOf(undefined)).toEqual([]);
   });
 
-  it('卡这一侧的 Zod 入口建在同一份规则上；props 里未知键仍原样保留', () => {
-    expect(runLimitsSchema.parse({ maxCredits: 1000 })).toEqual({ maxCredits: 1000 });
-    expect(runLimitsSchema.safeParse({ maxCredits: 0 }).error?.issues[0]?.message).toBe('maxCredits 须为大于 0 的整数');
+  it('卡这一侧的 Zod 入口与那份不依赖 zod 的规则是同一份：什么合法、什么不合法两边判定一致，报错按路径点名', () => {
+    for (const raw of [{}, { maxCredits: 1000 }, { maxCredits: 0 }, { maxRetries: 2 }, { maxRetries: -1 }, { maxRetries: 11 }, 'lots', null, [], { maxCredit: 1 }, { maxCredits: 2.5 }]) {
+      expect(runLimitsSchema.safeParse(raw).success, JSON.stringify(raw)).toBe(limitsProblems(raw).length === 0);
+    }
+    expect(runLimitsSchema.safeParse({ maxCredits: 0, maxRetries: 20 }).error?.issues.map((i: { path: PropertyKey[]; message: string }) => [i.path.join('.'), i.message]))
+      .toEqual([['maxCredits', '须为大于 0 的整数'], ['maxRetries', '须为 0–10 的整数']]);
     expect(agentPropsSchema.parse({ thinking: 'low', limits: { maxRetries: 2 }, anything: 1 })).toEqual({ thinking: 'low', limits: { maxRetries: 2 }, anything: 1 });
-    expect(agentPropsSchema.safeParse({ limits: { maxCredits: -5 } }).success).toBe(false);
   });
 });
 
@@ -99,8 +101,8 @@ describe('卡片：props.limits 接到执行器档案', () => {
     return repo;
   };
 
-  it('配置保存的全链校验：写错了喊人话并点名；平铺的旧写法也一样查', async () => {
-    await expect(resolveCfg(repoWith({ limits: { maxCredits: 0 } }))).rejects.toThrow('agents.pm.props.limits maxCredits 须为大于 0 的整数');
+  it('配置保存的全链校验：写错了喊人话并点名；聚成一项的在形状层就拦下（按位置），平铺的旧写法按卡名点名', async () => {
+    await expect(resolveCfg(repoWith({ limits: { maxCredits: 0 } }))).rejects.toThrow('agents[0].props.limits.maxCredits 须为大于 0 的整数');
     await expect(resolveCfg(repoWith({ maxRetries: -1 }))).rejects.toThrow('agents.pm.props maxRetries 须为 0–10 的整数');
   });
 

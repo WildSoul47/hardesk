@@ -1,0 +1,116 @@
+// hardesk.json 的形状（hardeskConfigSchema）、卡片声明与供应商保存体：哪些该过、哪些该拒、报什么；
+// 外加一条编译期守卫——配置经 tRPC 推导到前端时已知键不能丢。
+import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
+import type { inferRouterOutputs } from '@trpc/server';
+import { hardeskConfigSchema, type HardeskConfig } from '../../shared/schemas/config.js';
+import { agentCardDeclSchema, agentPropsSchema } from '../../shared/schemas/agent.js';
+import { providerSaveBodySchema } from '../../shared/schemas/provider.js';
+import { formatZodError } from '../../shared/schemas/format.js';
+import type { AppRouter } from '../trpc/router.js';
+
+function errors(schema: z.ZodType, value: unknown): string[] | null {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? null : formatZodError(parsed.error).errors;
+}
+
+// —— 编译期守卫（跑测试时什么都不做，编译不过才算红）——
+// tRPC 推导输出类型时会过一遍「JSON 序列化」的类型变换：对象里带 unknown（索引签名是 unknown、或有 unknown 值）就会在那一关
+// 丢掉已知键，只剩索引签名——前端拿到的 config 就又成了「什么都不确定」，只能回头手抄。所以配置相关 schema 的未知键
+// 一律用 z.json() 兜底。下面这一行编译不过＝又丢键了（见 shared/schemas/config.ts 顶部的说明）。
+type ConfigOverTrpc = inferRouterOutputs<AppRouter>['config']['config'];
+const configKeysSurviveTrpc: Pick<HardeskConfig, 'agents' | 'harnesses' | 'commands' | 'workflow' | 'relations'> = null as unknown as ConfigOverTrpc;
+void configKeysSurviveTrpc;
+
+describe('hardesk.json 的形状', () => {
+  it('已知键定型；不知道的键原样保留——配置页是整份读出来、改一处、原样回传，不能替人丢东西', () => {
+    const parsed = hardeskConfigSchema.parse({
+      baseBranch: 'main', checks: [], checkDir: 'hardesk', autoMerge: true, sensitivePaths: ['a'], maxAutoDiffChars: 20000, designPaths: ['web/*'],
+      agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.4', props: null, skills: ['tdd'], someDay: 'kept' }],
+      workflow: { planner: 'p', implementer: 'i', reviewer: 'r', reviewRejectCap: 3 },
+      pm: 'pm', proposer: 'proposer', gatekeeper: 'gatekeeper', proposerMaxBacklog: 3, harness: 'zcode',
+      relations: [{ type: 'reports_to', from: 'a', to: 'b' }],
+      commands: [{ name: 'build', command: 'pnpm build' }],
+      harnesses: { pi: { providers: { zhipu: { apiKeyEnv: 'K', baseURL: 'https://x', models: ['m'], thinking: { m: ['low'] } }, legacy: { note: 'kept' } } } },
+      totallyUnknown: { nested: [1, 2, 3] },
+    });
+    expect(parsed.agents?.[0]).toMatchObject({ slug: 'pm', props: null, skills: ['tdd'], someDay: 'kept' });
+    expect(parsed.harnesses?.pi?.providers?.legacy).toEqual({ note: 'kept' });
+    expect(parsed).toMatchObject({ harness: 'zcode', checks: [], totallyUnknown: { nested: [1, 2, 3] } });
+  });
+
+  it('空文件、没写 agents、props 为空——都合法', () => {
+    expect(hardeskConfigSchema.parse({})).toEqual({});
+    expect(errors(hardeskConfigSchema, { agents: [] })).toBeNull();
+  });
+
+  it('形状错了：一次列全，带位置；文案与我们自己写的报错同一个句式', () => {
+    const found = errors(hardeskConfigSchema, {
+      agents: 5, harness: 'nope', autoMerge: 'yes', proposerMaxBacklog: '3',
+      harnesses: { pi: { providers: { zhipu: { models: 'm', thinking: { m: ['ultra'] } } } } },
+    });
+    expect(found).toHaveLength(6);
+    expect(found).toEqual(expect.arrayContaining([
+      'agents 须为数组（收到 数字）',
+      'harness 字段只认 "pi" 或 "zcode"（收到 "nope"）',
+      'autoMerge 须为布尔值（收到 字符串）',
+      'proposerMaxBacklog 须为数字（收到 字符串）',
+      'harnesses.pi.providers.zhipu.models 须为数组（收到 字符串）',
+      'harnesses.pi.providers.zhipu.thinking.m[0]「ultra」不是思考档位（可选：off、minimal、low、medium、high、xhigh、max）',
+    ]));
+  });
+
+  it('不是对象的值（数组、字符串）也拒', () => {
+    expect(errors(hardeskConfigSchema, [1])).toEqual(['须为对象（收到 数组）']);
+    expect(errors(hardeskConfigSchema, 'x')).toEqual(['须为对象（收到 字符串）']);
+  });
+
+  it('卡片写坏了：按位置点名到那张卡的那一项', () => {
+    expect(errors(hardeskConfigSchema, { agents: [{ slug: 'ok', modelRef: 'm' }, { slug: 'pm', modelRef: '' }] }))
+      .toEqual(['agents[1].modelRef 须为非空字符串（收到 ""）']);
+  });
+});
+
+describe('卡片声明（agents[]）', () => {
+  it('必填的只有 slug 与 modelRef——引擎本来就要求这两样；其余可省', () => {
+    expect(agentCardDeclSchema.parse({ slug: 'pm', modelRef: 'glm-5.4' })).toEqual({ slug: 'pm', modelRef: 'glm-5.4' });
+    expect(errors(agentCardDeclSchema, { slug: 'pm' })).toEqual(['modelRef 须为非空字符串（收到 undefined）']);
+    expect(errors(agentCardDeclSchema, { slug: 'pm', modelRef: '  ' })).toBeNull(); // 非空只看有没有；两端空白不替人改
+    expect(errors(agentCardDeclSchema, { slug: '', modelRef: 'm' })).toEqual(['slug 须为非空字符串']);
+  });
+
+  it('mode 是封闭的四档、status 两档；harness 只要是字符串（在不在注册表由 resolveCfg 查）', () => {
+    expect(errors(agentCardDeclSchema, { slug: 'a', modelRef: 'm', mode: 'sometimes' })).toEqual(['mode 只认 auto/plan/ask/implement（收到 "sometimes"）']);
+    expect(errors(agentCardDeclSchema, { slug: 'a', modelRef: 'm', status: 'fired' })).toEqual(['status 只认 active/retired（收到 "fired"）']);
+    expect(errors(agentCardDeclSchema, { slug: 'a', modelRef: 'm', harness: 'no-such-harness' })).toBeNull();
+  });
+
+  it('props：null 合法（仓库自己的配置里就有）；props 里的 limits 写错点名到那一项', () => {
+    expect(agentCardDeclSchema.parse({ slug: 'a', modelRef: 'm', props: null })).toMatchObject({ props: null });
+    expect(errors(agentPropsSchema, { limits: { maxRetries: 99 } })).toEqual(['limits.maxRetries 须为 0–10 的整数']);
+    expect(errors(agentPropsSchema, { params: { temperature: 0.7 }, anything: { a: [1] } })).toBeNull();
+    expect(errors(agentPropsSchema, { params: 3 })).toEqual(['params 须为对象（收到 数字）']);
+  });
+});
+
+describe('模型供应商保存体（providerSaveBodySchema）', () => {
+  it('过：模型去重保序；apiKey 可省、空串（沿用已存 key）或合规的 key；thinking 可省或 null', () => {
+    expect(providerSaveBodySchema.parse({ name: 'relay', baseURL: 'https://api.example.test/v1', models: [' a ', 'b', 'a'] }))
+      .toEqual({ name: 'relay', baseURL: 'https://api.example.test/v1', models: ['a', 'b'] });
+    expect(providerSaveBodySchema.parse({ name: 'relay', baseURL: 'https://api.example.test', models: ['m'], apiKey: '' })).toMatchObject({ apiKey: '' });
+    // 两端空白不算形状错：落库前 savePiProvider 会 trim（原样带回，schema 不替人改值）
+    expect(providerSaveBodySchema.parse({ name: 'relay', baseURL: 'https://api.example.test', models: ['m'], apiKey: ' sk-abc ' })).toMatchObject({ apiKey: ' sk-abc ' });
+    expect(providerSaveBodySchema.parse({ name: 'relay', baseURL: 'https://api.example.test', models: ['m'], thinking: null })).toMatchObject({ thinking: null });
+  });
+
+  it('拒：不是对象、缺 name / baseURL、模型表为空、key 形状不合法——消息自带字段名（服务层用 locate:false 原样出）', () => {
+    expect(errors(providerSaveBodySchema, null)).toEqual(['body 须为 JSON 对象 {name, baseURL, models, apiKey}']);
+    expect(errors(providerSaveBodySchema, {})).toEqual([
+      'name body 缺 name（provider id）',
+      'baseURL body 缺 baseURL',
+      'models 须为数组（模型 id 列表，如 ["relay-model"]）',
+    ]);
+    expect(errors(providerSaveBodySchema, { name: 'relay', baseURL: 'https://api.example.test', models: [], apiKey: 'has space' }))
+      .toEqual(['models 不能为空——至少一个模型 id', 'apiKey 形状不合法（可见 ASCII、无空白/换行，≤4096 字符）']);
+  });
+});

@@ -9,6 +9,7 @@
 //   （workflow-files.ts / config-write.ts），入参 schema 共用仓库根 shared/schemas。
 // 身份（批 7）：makeIdentity（auth.ts，Better Auth 会话+public 成员表）接管认证——保留路由显式 action 闸
 //   （read/manage，schema 以 ctx.db.schema 为事实源）。未认证不给任何项目数据；非 GET 一律 same-site 校验。
+import '../shared/schemas/locale.js'; // Zod 内置报错用中文（全局设置，入口引一次）
 import { Server } from 'node:http';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

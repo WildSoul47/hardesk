@@ -3,6 +3,7 @@
 // os.tmpdir() 每次现读环境变量，用例里所有 mkdtemp 便都落进去。
 // 收尾只做一次瞬时改名（<pid> → <pid>.done）：目录里是上千文件的 Git 工作树，同步删会超过钩子时限；
 // 真正的删除由 tmp-sweep.ts 在后台进程里做。
+import '../../shared/schemas/locale.js'; // Zod 内置报错用中文：与 serve / cli 两个入口同一个全局设置
 import { mkdirSync, realpathSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

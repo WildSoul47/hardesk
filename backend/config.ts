@@ -2,7 +2,7 @@
 // serve 多项目模式对每个注册仓各调一次（各自 state.db/军团，分布式原则）。
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
-import { openDb, syncAgentCards, getSetting, listAgents, DB, AgentCardDecl, AgentMode } from './db.js';
+import { openDb, syncAgentCards, getSetting, listAgents, DB, AgentCardDecl } from './db.js';
 import { RepoConfig, type ProjectCommand } from './worktree.js';
 import { TickPolicy, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from './engine.js';
 import { DEFAULT_SENSITIVE_PATHS, type MergePolicy } from './risk.js';
@@ -13,6 +13,23 @@ import { checkAgentThinking, parseProviderThinking } from './thinking.js';
 import { formatZodError } from '../shared/schemas/format.js';
 import { projectCommandsSchema } from '../shared/schemas/commands.js';
 import { limitsProblemsOf } from '../shared/schemas/limits.js';
+import { hardeskConfigSchema, type HardeskConfig } from '../shared/schemas/config.js';
+import { ContractError } from './contract-error.js';
+
+/** 读 hardesk.json 并过形状（规则在仓库根 shared/schemas/config.ts：配置页读取、配置保存、引擎启动解析共用同一份）。
+ *  读不了、不是合法 JSON、不合规格＝人话 400（ContractError：tRPC 与 REST 按状态折算，引擎启动按普通错误报出来）。
+ *  这里只管形状；取值之外的语义在 resolveCfg 里查。 */
+export function readHardeskConfig(repoRoot: string): HardeskConfig {
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(path.join(repoRoot, 'hardesk.json'), 'utf8'));
+  } catch (err) {
+    throw new ContractError(400, `hardesk.json 读取/解析失败：${String((err as Error).message)}`);
+  }
+  const parsed = hardeskConfigSchema.safeParse(json);
+  if (!parsed.success) throw new ContractError(400, `hardesk.json 不合规格：${formatZodError(parsed.error).error}`);
+  return parsed.data;
+}
 
 /** hardesk.json 的 commands 段：手搭流程的脚本节点可选的登记命令（名称全项目唯一）。缺段=空表。
  *  规则在仓库根 shared/schemas/commands.ts；不合法=人话（一次列全，分号隔开）。 */
@@ -78,25 +95,23 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
   let commands: ProjectCommand[] = []; // 手搭管线（2026-12-04）：脚本节点可选的登记命令；原 checks 仍是老开发线的门禁
   const confPath = path.join(repoRoot, 'hardesk.json');
   if (existsSync(confPath)) {
-    const conf = JSON.parse(readFileSync(confPath, 'utf8')) as Partial<MergePolicy> & { baseBranch?: string; checks?: string[]; checkDir?: string; agents?: AgentCardDecl[]; workflow?: Partial<WorkflowSlots>; pm?: string; relations?: unknown[]; proposer?: string; gatekeeper?: string; proposerMaxBacklog?: number; proposerDailyCap?: number; proposerFuseRounds?: number; proposerFuseFails?: number; harness?: string; designPaths?: string[]; commands?: unknown };
+    // 形状由 shared 的 hardeskConfigSchema 保证（与配置页读取同一份规则）；不合规格＝人话带位置
+    const conf = readHardeskConfig(repoRoot);
     if (conf.baseBranch) base = conf.baseBranch;
-    if (Array.isArray(conf.agents)) agentDecls = conf.agents.map(c => ({
+    if (conf.agents) agentDecls = conf.agents.map(c => ({
       ...c,
       ...(Array.isArray(c.skills) ? { skills: activeSkillBindings(c.skills) } : {}),
     }));
     if (conf.workflow) workflow = { ...DEFAULT_WORKFLOW_SLOTS, ...conf.workflow };
-    if (typeof conf.pm === 'string' && conf.pm) pmSlug = conf.pm;
+    if (conf.pm) pmSlug = conf.pm;
     if (conf.relations !== undefined) relationsRaw = conf.relations;
-    if (typeof conf.proposer === 'string' && conf.proposer) proposerSlug = conf.proposer;
-    if (typeof conf.gatekeeper === 'string' && conf.gatekeeper) gatekeeperSlug = conf.gatekeeper;
-    if (typeof conf.proposerMaxBacklog === 'number') proposerMaxBacklogRaw = conf.proposerMaxBacklog;
-    if (typeof conf.proposerDailyCap === 'number') proposerDailyCapRaw = conf.proposerDailyCap;
-    if (typeof conf.proposerFuseRounds === 'number') proposerFuseRoundsRaw = conf.proposerFuseRounds;
-    if (typeof conf.proposerFuseFails === 'number') proposerFuseFailsRaw = conf.proposerFuseFails;
-    if (conf.harness !== undefined) {
-      if (conf.harness !== 'pi' && conf.harness !== 'zcode') throw new Error(`hardesk.json harness 字段只认 "pi" 或 "zcode"（收到 ${JSON.stringify(conf.harness)}）`);
-      harness = conf.harness;
-    }
+    if (conf.proposer) proposerSlug = conf.proposer;
+    if (conf.gatekeeper) gatekeeperSlug = conf.gatekeeper;
+    if (conf.proposerMaxBacklog !== undefined) proposerMaxBacklogRaw = conf.proposerMaxBacklog;
+    if (conf.proposerDailyCap !== undefined) proposerDailyCapRaw = conf.proposerDailyCap;
+    if (conf.proposerFuseRounds !== undefined) proposerFuseRoundsRaw = conf.proposerFuseRounds;
+    if (conf.proposerFuseFails !== undefined) proposerFuseFailsRaw = conf.proposerFuseFails;
+    if (conf.harness !== undefined) harness = conf.harness; // 只认 pi / zcode 由 schema 保证
     if (conf.checkDir !== undefined) {
       if (typeof conf.checkDir !== 'string' || !conf.checkDir.trim() || path.isAbsolute(conf.checkDir)) {
         throw new Error(`hardesk.json checkDir 须为相对目录名（如 "hardesk"，收到 ${JSON.stringify(conf.checkDir)}）`);
@@ -123,18 +138,12 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
   // 军团卡编辑产道（2026-11-13 案）：卡级 harness 按注册表枚举校验——拼写错在写后校验即拦（PUT 回滚），
   // 不等运行时 spawn 才炸；modelRef 查非空字符串（各轨语义不深挖：deepseek 轨内置默认，pi 轨透传）。
   {
-    const modes: AgentMode[] = ['auto', 'plan', 'ask', 'implement'];
     const harnessKeys = Object.keys(HARNESS_SPECS);
     const piProviders = readProjectHarnessConfig(repoRoot, 'pi').providers;
     for (const c of agentDecls) {
-      if (c.mode !== undefined && !modes.includes(c.mode)) {
-        throw new Error(`agents.${c.slug}.mode 只认 auto/plan/ask/implement（收到 ${JSON.stringify(c.mode)}）`);
-      }
+      // mode 只认四档、modelRef 非空：形状层（hardeskConfigSchema）已经保证；这里查的是形状之外的语义
       if (c.harness !== undefined && !harnessKeys.includes(c.harness)) {
         throw new Error(`agents.${c.slug}.harness 只认注册表键：${harnessKeys.join('/')}（收到 ${JSON.stringify(c.harness)}）`);
-      }
-      if (typeof c.modelRef !== 'string' || !c.modelRef.trim()) {
-        throw new Error(`agents.${c.slug}.modelRef 须为非空字符串（收到 ${JSON.stringify(c.modelRef)}）`);
       }
       // 思考档位（2026-12-13）：须是执行器认的档位；模型声明了档位时还必须在其中
       const badThinking = checkAgentThinking(c.props?.thinking, piProviders, c.modelRef, `agents.${c.slug}.props.thinking`);

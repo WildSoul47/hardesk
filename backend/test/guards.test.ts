@@ -150,3 +150,29 @@ describe('守卫⑤：仓库根 shared/ 只依赖 zod', () => {
     expect(walk(path.join(root, 'shared'), ['.ts']).length).toBeGreaterThan(0); // 目录空了守卫等于没写
   });
 });
+
+describe('守卫⑥：前端不再手抄服务端的形状', () => {
+  // 名单里的名字描述的都是「服务端回包 / 请求体 / 配置文件」的形状——只能从 tRPC（Inputs / Outputs）或 shared 的 schema 推导，
+  // 要么从已经推导好的地方（lib/config）转出。手抄一份等着漂移是批 8 之前的老路。新发现手抄就往名单里加。
+  const derived = ['HardeskConfig', 'AgentCardDecl', 'ConfigResponse'];
+  const allowed = [/Outputs\[/, /Inputs\[/, /z\.(?:infer|output|input)</, /NonNullable</, /from\s+['"]@\/lib\/config['"]/];
+
+  it('名单里的类型只能推导，不能手写 interface，右值也不能是手写的形状', () => {
+    const offenders: string[] = [];
+    for (const file of frontendFiles) {
+      const src = code(file);
+      for (const name of derived) {
+        for (const m of src.matchAll(new RegExp(`\\binterface\\s+${name}\\b`, 'g'))) offenders.push(`${rel(file)}: interface ${name}`);
+        for (const m of src.matchAll(new RegExp(`\\btype\\s+${name}\\b[^;]*;`, 'g'))) {
+          if (!allowed.some(re => re.test(m[0]))) offenders.push(`${rel(file)}: ${m[0].trim()}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('名单里的名字在前端确实有定义（改名后守卫不空转）', () => {
+    const src = frontendFiles.map(code).join('\n');
+    for (const name of derived) expect(src, name).toMatch(new RegExp(`\\btype\\s+${name}\\b`));
+  });
+});

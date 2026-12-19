@@ -17,6 +17,7 @@ import { createHardeskServer, type ServeOpts } from '../serve.js';
 import { callerOf, createTestServer, rest, TEST_VIEWER } from './serve-fixture.js';
 import { setKey, maskKey } from '../credentials.js';
 import { providerKeyRef } from '../harness/provider-config.js';
+import type { ProviderSaveBody } from '../../shared/schemas/provider.js';
 
 // setKey 默认透传真实现；仅「vault 写失败」用例把它换成抛错（验证配置回滚）
 vi.mock('../credentials.js', async importOriginal => {
@@ -108,7 +109,7 @@ const callerOfBase = (base: string) => {
 async function post(base: string, route: string, body: unknown): Promise<{ status: number; text: string; json: any }> {
   const c = callerOfBase(base);
   const r = route === '/harness/providers'
-    ? await rest(c.harnessProvidersSave({ body }))
+    ? await rest(c.harnessProvidersSave({ body: body as ProviderSaveBody }))
     : route === '/harness/probe'
       ? await rest(c.harnessProbe(body as never))
       : (() => { throw new Error(`无此调用 ${route}`); })();

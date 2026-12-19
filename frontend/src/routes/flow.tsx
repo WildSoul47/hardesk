@@ -1641,9 +1641,7 @@ function StationDrawer(p: StationDrawerProps) {
   const harnessRes = useQuery(api.harnessList.queryOptions(undefined, { enabled: open && !!card }))
   const modelOptions = useMemo(() => {
     const models = new Set<string>()
-    const harnesses = configRes.data?.config?.harnesses as
-      | Record<string, { providers?: Record<string, { models?: string[] }> }>
-      | undefined
+    const harnesses = configRes.data?.config?.harnesses
     if (harnesses) {
       for (const h of Object.values(harnesses)) {
         for (const prov of Object.values(h?.providers ?? {})) {
@@ -1666,7 +1664,7 @@ function StationDrawer(p: StationDrawerProps) {
   //    脚本节点的命令取项目登记的 commands；MCP 取全局登记里启用的（只有不带工具的 Agent 用得上） ——
   const nodeModelOptions = useMemo(
     () =>
-      Object.entries((configRes.data?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[] }>).flatMap(([provider, pc]) =>
+      Object.entries(configRes.data?.config?.harnesses?.pi?.providers ?? {}).flatMap(([provider, pc]) =>
         (pc?.models ?? []).map((m) => ({ value: m, label: `${m}（${provider}）` })),
       ),
     [configRes.data],
@@ -1674,9 +1672,9 @@ function StationDrawer(p: StationDrawerProps) {
   // 思考档位声明：已合并默认的清单优先，另并上项目文件里直接写的（清单还没拉回来时也有得选）
   const modelThinking = useMemo(() => modelThinkingOf([
     ...(harnessRes.data?.harnesses ?? []),
-    { name: 'pi', providers: Object.values((configRes.data?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[]; thinking?: ModelThinking }>) },
+    { name: 'pi', providers: Object.values(configRes.data?.config?.harnesses?.pi?.providers ?? {}) },
   ]), [harnessRes.data, configRes.data])
-  const registeredCommands = (configRes.data?.config as { commands?: RegisteredCommand[] } | undefined)?.commands
+  const registeredCommands = configRes.data?.config?.commands
   const nodeMcpEnabled = open && agentNodeOpen && !!node && agentAccessOf(node) === 'none'
   const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: nodeMcpEnabled }))
   const saveCard = useMutation({
@@ -3127,7 +3125,7 @@ function FlowPage() {
     }
     // Agent 节点的起始模型：项目配置已在缓存里（开过抽屉/设置页）就取 Pi 供应商登记的第一个模型，省一步；抽屉里可换
     const cachedConfig = preset.type === AGENT_NODE ? queryClient.getQueryData(api.config.queryKey(undefined)) : undefined
-    const firstModel = Object.values((cachedConfig?.config?.harnesses?.pi?.providers ?? {}) as Record<string, { models?: string[] }>).flatMap((p) => p?.models ?? [])[0]
+    const firstModel = Object.values(cachedConfig?.config?.harnesses?.pi?.providers ?? {}).flatMap((p) => p?.models ?? [])[0]
     const params = preset.params ? preset.params(t, name) : preset.card ? { card: preset.card } : {}
     if (arMode && preset.type === AGENT_NODE) Object.assign(params, { access: 'none' })
     setAddAsk(false)

@@ -263,7 +263,12 @@ describe('HTTP 层③：错误码到 HTTP 状态的映射', () => {
     const malformed = await call(base, 'PUT', '/api/p/alpha/workflow', { role: 'admin', body: '{"fakeSensitiveMarker":' });
     expect(malformed.status).toBe(400);
     expect(await json(malformed)).toEqual({ error: '请求体必须是有效的 JSON' });
-    const badConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: '' }] }) });
+    // 配置的形状错（schema 层）：同「请求体不符合要求」的回包，errors 里点名到那一项
+    const misshapenConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: '' }] }) });
+    expect(misshapenConfig.status).toBe(400);
+    expect(await json(misshapenConfig)).toMatchObject({ error: '请求体不符合要求', errors: expect.arrayContaining([expect.stringContaining('modelRef')]) });
+    // 形状对、语义错（harness 不在注册表）：写后全链校验不过 → 回滚，服务层的人话原样回出
+    const badConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3', harness: 'no-such-harness' }] }) });
     expect(badConfig.status).toBe(400);
     expect((await json(badConfig)).error).toContain('配置校验未过，已回滚未落盘');
 

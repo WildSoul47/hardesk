@@ -7,7 +7,7 @@ import type {
 
 export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: string): Promise<SaveConfigResponse> {
   const { config } = await trpc.config.query()
-  const agents = [...(config.agents ?? [])] as AgentCardDecl[]
+  const agents = [...(config.agents ?? [])]
   const idx = agents.findIndex(a => a.slug === payload.slug)
   if (idx === -1) throw new Error(notFoundMessage)
 
@@ -17,7 +17,7 @@ export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: 
   if (payload.thinking) props.thinking = payload.thinking
   if (payload.params.trim() && payload.params.trim() !== '{}') {
     try {
-      props.params = JSON.parse(payload.params) as Record<string, unknown>
+      props.params = JSON.parse(payload.params) as AgentProps['params']
     } catch {
       /* 忽略坏 JSON */
     }
@@ -29,19 +29,27 @@ export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: 
     }
   }
 
+  // 表单管的那几项先从旧卡上摘掉再按表单重写：切回「自主」要删掉 mode，清空的描述/MCP/props 也不留键。
+  // 不写 undefined——配置是 JSON，没有这个值；带了 undefined 的键过不了配置 schema。
+  const kept = { ...agents[idx] }
+  delete kept.mode
+  delete kept.description
+  delete kept.mcps
+  delete kept.props
   agents[idx] = {
-    ...agents[idx],
+    ...kept,
+    slug: agents[idx].slug,
     name: payload.name,
     role: payload.role,
     modelRef: payload.modelRef,
     harness: payload.harness,
-    mode: payload.mode === 'auto' ? undefined : (payload.mode as AgentCardDecl['mode']),
-    description: payload.description || undefined,
+    ...(payload.mode !== 'auto' ? { mode: payload.mode as Extract<AgentCardDecl['mode'], string> } : {}),
+    ...(payload.description ? { description: payload.description } : {}),
     skills: payload.skills
       .filter(s => s.identifier)
       .map(s => (s.mode === 'pinned' ? s.identifier : { identifier: s.identifier, mode: s.mode })),
-    mcps: payload.mcps.length ? payload.mcps : undefined,
-    props: Object.keys(props).length ? props : undefined,
+    ...(payload.mcps.length ? { mcps: payload.mcps } : {}),
+    ...(Object.keys(props).length ? { props } : {}),
   }
   config.agents = agents
   return trpc.putConfig.mutate({ config })

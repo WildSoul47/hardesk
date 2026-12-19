@@ -401,7 +401,7 @@ export async function resolveSlot(db: DbHandle, slug: string, repoRoot?: string)
   const def = defaultAgentCards().find(c => c.slug === slug);
   if (def) {
     const limits = limitsOf(def.props);
-    return enrich({ slug: def.slug, name: def.name, role: def.role, modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}), ...(limits ? { limits } : {}) }, undefined);
+    return enrich({ slug: def.slug, name: def.name ?? def.slug, role: def.role ?? '', modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}), ...(limits ? { limits } : {}) }, undefined);
   }
   throw new Error(`workflow 引用未知 Agent 卡「${slug}」（hardesk agent list 查卡，或 hardesk.json agents 段补声明）`);
 }
