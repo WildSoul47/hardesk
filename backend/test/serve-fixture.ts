@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { makeIdentity, type Identity, type Viewer } from '../auth.js';
 import { createHardeskServer, testAppRouterOf, type ServeOpts } from '../serve.js';
-import { FailCause } from '../trpc/base.js';
+import { FailCause, inputFailureOf } from '../trpc/base.js';
 import { readyArConfig } from './ar-config-fixture.js';
 
 /** 夹具里的实例管理员（createTestServer 的会话恒为此人） */
@@ -51,7 +51,9 @@ export async function rest(call: Promise<unknown>): Promise<RestResponse> {
   } catch (err) {
     if (err instanceof TRPCError) {
       const extra = err.cause instanceof FailCause ? err.cause.payload : undefined;
-      return { status: getHTTPStatusCodeFromError(err), ok: false, json: async () => ({ error: err.message, ...(extra ?? {}) }) };
+      // 入参校验失败在 HTTP 面由 errorFormatter 整理成人话；这里不经过它，按同一份整理走，回包与线格式同形
+      const inputFailure = inputFailureOf(err);
+      return { status: getHTTPStatusCodeFromError(err), ok: false, json: async () => ({ error: inputFailure?.error ?? err.message, ...(extra ?? {}), ...(inputFailure ? { errors: inputFailure.errors } : {}) }) };
     }
     return { status: 500, ok: false, json: async () => ({ error: String((err as Error)?.message ?? err) }) };
   }

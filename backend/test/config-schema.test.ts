@@ -6,8 +6,13 @@ import type { inferRouterOutputs } from '@trpc/server';
 import { hardeskConfigSchema, type HardeskConfig } from '../../shared/schemas/config.js';
 import { agentCardDeclSchema, agentPropsSchema } from '../../shared/schemas/agent.js';
 import { providerSaveBodySchema } from '../../shared/schemas/provider.js';
+import { mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpSettingsSchema } from '../../shared/schemas/mcp.js';
 import { formatZodError } from '../../shared/schemas/format.js';
 import type { AppRouter } from '../trpc/router.js';
+
+const MCP_ID_RULE = 'MCP ID 须为 1–64 个小写英文字母、数字、短横线或下划线，并以字母或数字开头';
+const MCP_NAME_RULE = 'MCP 名称须为 1–100 个字符，不含控制字符';
+const MCP_URL_RULE = 'MCP 地址须为长度不超过 2048 的 HTTP(S) URL，且不含凭据、查询参数或片段';
 
 function errors(schema: z.ZodType, value: unknown): string[] | null {
   const parsed = schema.safeParse(value);
@@ -90,6 +95,44 @@ describe('卡片声明（agents[]）', () => {
     expect(errors(agentPropsSchema, { limits: { maxRetries: 99 } })).toEqual(['limits.maxRetries 须为 0–10 的整数']);
     expect(errors(agentPropsSchema, { params: { temperature: 0.7 }, anything: { a: [1] } })).toBeNull();
     expect(errors(agentPropsSchema, { params: 3 })).toEqual(['params 须为对象（收到 数字）']);
+  });
+});
+
+describe('MCP 连接登记的 body（mcpSettingsSchema / mcpCreateBodySchema / mcpApproveBodySchema）', () => {
+  const settings = { name: ' 站点审计 ', url: 'https://mcp.example.test/sse', enabled: true };
+
+  it('设置：过——名字两端空白去掉、地址按解析结果归一；不认识的键拒收', () => {
+    expect(mcpSettingsSchema.parse(settings)).toEqual({ name: '站点审计', url: 'https://mcp.example.test/sse', enabled: true });
+    expect(mcpSettingsSchema.parse({ ...settings, url: 'https://mcp.example.test' })).toMatchObject({ url: 'https://mcp.example.test/' });
+    expect(errors(mcpSettingsSchema, { ...settings, extra: 1 })).toEqual(['存在不支持的 MCP 设置字段']);
+    expect(errors(mcpSettingsSchema, 'x')).toEqual(['MCP 设置须为 JSON 对象']);
+  });
+
+  it('地址：只收 HTTP(S)，不收内嵌账号密码、查询串、片段、反斜杠与空白；报错文案不带收到的地址（不泄密）', () => {
+    for (const url of ['ftp://bad.test/mcp', 'https://user:secret@example.test/mcp', 'https://mcp.example.test/mcp?x=1', 'https://mcp.example.test/mcp#frag', 'https://mcp.example.test\\x', 'https://mcp.example.test/m cp', 'notaurl', '']) {
+      expect(errors(mcpSettingsSchema, { ...settings, url }), url).toEqual([`url ${MCP_URL_RULE}`]);
+    }
+  });
+
+  it('名字与开关：空名、超长、带控制字符、开关不是布尔——各自那一句', () => {
+    expect(errors(mcpSettingsSchema, { ...settings, name: '   ' })).toEqual(['name MCP 名称须为 1–100 个字符，不含控制字符']);
+    expect(errors(mcpSettingsSchema, { ...settings, name: 'a'.repeat(101) })).toEqual(['name MCP 名称须为 1–100 个字符，不含控制字符']);
+    expect(errors(mcpSettingsSchema, { ...settings, name: 'a\u0007b' })).toEqual(['name MCP 名称须为 1–100 个字符，不含控制字符']);
+    expect(errors(mcpSettingsSchema, { ...settings, enabled: 'yes' })).toEqual(['enabled MCP enabled 须为布尔值']);
+    expect(errors(mcpSettingsSchema, {})).toEqual([`name ${MCP_NAME_RULE}`, `url ${MCP_URL_RULE}`, 'enabled MCP enabled 须为布尔值']);
+  });
+
+  it('新建：多一个 id（小写字母或数字开头；Bad Id 不合格）', () => {
+    expect(mcpCreateBodySchema.parse({ ...settings, id: 'audit-1' })).toMatchObject({ id: 'audit-1', name: '站点审计' });
+    expect(errors(mcpCreateBodySchema, { ...settings, id: 'Bad Id' })).toEqual([`id ${MCP_ID_RULE}`]);
+    expect(mcpIdSchema.safeParse('a').success).toBe(true);
+    expect(mcpIdSchema.safeParse('1_a-b').success).toBe(true);
+  });
+
+  it('核实工具：三项都要有，verifiedReadOnly 只认真', () => {
+    expect(mcpApproveBodySchema.safeParse({ name: 'audit', fingerprint: 'f'.repeat(64), verifiedReadOnly: true }).success).toBe(true);
+    expect(mcpApproveBodySchema.safeParse({ name: 'audit', fingerprint: 'f'.repeat(64), verifiedReadOnly: false }).success).toBe(false);
+    expect(mcpApproveBodySchema.safeParse({ name: 'audit', fingerprint: 'f'.repeat(64) }).success).toBe(false);
   });
 });
 

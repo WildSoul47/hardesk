@@ -112,7 +112,8 @@ it('keeps the same administrator’s sessions in their project namespace', async
 });
 
 it('rejects an input that is not a session request with a human-readable error', async () => {
-  const invalid = await rest(callerOf(app, viewerOf('admin')).arCreate({ input: {} }));
+  // 入参类型已由 tRPC 给出：故意传不合类型的值去测校验，须显式标明
+  const invalid = await rest(callerOf(app, viewerOf('admin')).arCreate({ input: {} as never }));
   expect(invalid.status).toBe(400);
   expect(await invalid.json()).toEqual({ error: expect.any(String) });
 });

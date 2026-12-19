@@ -105,7 +105,7 @@ import { parseOutletString, validateWorkflowDoc, type WorkflowIssue } from '@sha
 import { ArPanel } from '@/components/ar-panel'
 import { ArConfigDialog } from '@/components/ar-config-dialog'
 import { useAuth } from '@/lib/auth'
-import { actOnArSession, createArSession, type ArAction, type ArCreate, type ArSession, type ConnTarget, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
+import { actOnArSession, createArSession, type ArAction, type ArCreate, type ArDocument, type ArSession, type ConnTarget, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
 
 export const Route = createFileRoute('/flow')({
   component: () => <FlowPage />,
@@ -552,8 +552,18 @@ function locateIssueByMessage(message: string, doc: WorkflowDoc | null): Issue {
   }
 }
 
-/** PUT 与即时校验共用同一份请求体（剥掉 GET 联表附带的 resolvedCard） */
-function toBody(doc: WorkflowDoc) {
+/** PUT 与即时校验共用同一份请求体（剥掉 GET 联表附带的 resolvedCard）。
+ *  连线目标补齐 type / index——本地草稿允许缺（引擎与校验器按 main / 0 认）；补完的形状正好是 AR「保存草稿」动作
+ *  要的文档（ArDocument，经 tRPC 入参推导），所以两处共用这一个转换。 */
+function toBody(doc: WorkflowDoc): ArDocument {
+  const outlet = ({ node, type, index }: ConnTarget) => ({ node, type: type ?? 'main', index: index ?? 0 })
+  const connections: ArDocument['connections'] = {}
+  for (const [from, byType] of Object.entries(doc.connections)) {
+    connections[from] = {}
+    for (const [type, groups] of Object.entries(byType)) {
+      connections[from]![type] = groups.map((targets) => (targets ? targets.map(outlet) : null))
+    }
+  }
   return {
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
@@ -564,7 +574,7 @@ function toBody(doc: WorkflowDoc) {
       position: n.position,
       parameters: n.parameters,
     })),
-    connections: doc.connections,
+    connections,
     ...(doc.settings ? { settings: doc.settings } : {}),
   }
 }

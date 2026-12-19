@@ -449,7 +449,8 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     const t = await createTask(db, '做选题', '两个', undefined, 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
-    const add = async (materials: unknown) => rest(c.addMaterials({ id: t.id, materials }));
+    // 入参类型已由 tRPC 给出；这里故意传各种坏形状去测服务层的校验与人话
+    const add = async (materials: unknown) => rest(c.addMaterials({ id: t.id, materials: materials as never }));
     expect(((await (await add([])).json()) as { error?: string }).error).toContain('没有要补交的材料');
     expect(((await (await add([{ name: '别的', content: 'x' }])).json()) as { resumed?: boolean }).resumed).toBe(false); // 补的不是缺的那份：只落产物，不继续
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });

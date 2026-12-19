@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { P } from './common.js';
 import { hardeskConfigSchema } from './config.js';
 import { providerSaveBodySchema } from './provider.js';
+import { mcpCreateBodySchema, mcpSettingsSchema, type McpApproveBody } from './mcp.js';
 
 /** hardesk.json 整份配置。规则与配置页读取、引擎启动解析是同一份（shared/schemas/config.ts）；
  *  形状之外的语义（注册表、供应商绑定、工位能否解析）仍由保存后的 resolveCfg 查，报错与回滚契约不变。 */
@@ -28,7 +29,8 @@ export const hrResolveInput = z.object({
   id: z.number().int().nonnegative(),
   action: z.enum(['approve', 'reject'], { message: 'action 只认 approve/reject' }),
 });
-// —— MCP 写操作（批 2 新）：body 原样交给 mcp.ts 的手写校验器（批 8 再 Zod 化） ——
-export const mcpCreateInput = z.object({ ...P, body: z.unknown() });
-export const mcpUpdateInput = z.object({ ...P, id: z.string().min(1), body: z.unknown() });
-export const mcpApproveInput = z.object({ ...P, id: z.string().min(1), body: z.unknown() });
+// —— MCP 写操作：新建 / 修改在入口真校验（规则在 shared/schemas/mcp.ts，服务层用同一份再查一遍，文案相同、入口多带位置）；
+//    核实工具的整句文案不变，所以入口只取类型，由 approveMcpTool 校验 ——
+export const mcpCreateInput = z.object({ ...P, body: mcpCreateBodySchema });
+export const mcpUpdateInput = z.object({ ...P, id: z.string().min(1), body: mcpSettingsSchema });
+export const mcpApproveInput = z.object({ ...P, id: z.string().min(1), body: z.custom<McpApproveBody>(() => true) });

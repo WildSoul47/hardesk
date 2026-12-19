@@ -144,7 +144,8 @@ describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
     const saved = await caller.arConfigDraft({ config: testPillars(['a', 'b', 'c']), revision: 1 });
     expect(saved.state.revision).toBe(2);
 
-    await expect(caller.arConfigCheck({ role: 'nope' }))
+    // 入参类型已由 tRPC 给出（规则在 shared/schemas/ar.ts 与 provider.ts）：下面故意传坏值测校验，显式标明
+    await expect(caller.arConfigCheck({ role: 'nope' as never }))
       .rejects.toMatchObject({ code: 'BAD_REQUEST', message: '支柱须为 arbp、coe 或 services' });
     const checked = await caller.arConfigCheck({ role: 'arbp' });
     expect(checked.ok).toBe(false); // 注入的执行器抛错 → 记录未通过而不是 500
@@ -154,7 +155,7 @@ describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
       .rejects.toMatchObject({ code: 'CONFLICT', message: '三支柱配置已被更新，请刷新后重试' });
 
     // 批 8：入参走 Zod，一次列全（原先只报第一条）
-    await expect(caller.arProviderUpsert({ body: {} }))
+    await expect(caller.arProviderUpsert({ body: {} as never }))
       .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'body 缺 name（provider id）；body 缺 baseURL' });
     await expect(caller.arProviderDelete({ name: 'nope' }))
       .rejects.toMatchObject({ code: 'NOT_FOUND', message: '未找到该供应商' });
@@ -170,10 +171,10 @@ describe('tRPC AR 会话（3 个新 procedure）', () => {
     const caller = callerOf(server);
 
     expect(await caller.arList()).toEqual({ sessions: [] });
-    await expect(caller.arCreate({ input: {} })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '请填写目标和有效的流程名' });
-    await expect(caller.arCreate({ input: { goal: 'x'.repeat(1024 * 1024 + 16) } }))
+    await expect(caller.arCreate({ input: {} as never })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '请填写目标和有效的流程名' });
+    await expect(caller.arCreate({ input: { goal: 'x'.repeat(1024 * 1024 + 16) } as never }))
       .rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE', message: 'AR 请求体过大（上限 1 MiB）' });
-    await expect(caller.arAct({ id: 's1', input: {} })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '建线操作的数据无效' });
+    await expect(caller.arAct({ id: 's1', input: {} as never })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '建线操作的数据无效' });
   });
 });
 
@@ -208,7 +209,7 @@ describe('tRPC 设置面新 procedure（harness 2 + MCP 写 5 + 补交材料 1�
       const upd = await caller.mcpUpdate({ id, body: { name: 'MCP t2 改', url: entry.url, enabled: false } });
       expect(upd.server.name).toBe('MCP t2 改');
       await expect(caller.mcpDiscover({ id: 'nope-404' })).rejects.toMatchObject({ code: 'NOT_FOUND', message: '未找到该 MCP 连接' });
-      await expect(caller.mcpApprove({ id, body: {} })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '必须明确核实只读行为并选择发现的工具' });
+      await expect(caller.mcpApprove({ id, body: {} as never })).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '必须明确核实只读行为并选择发现的工具' });
       expect(await caller.mcpEmergencyDisable({ id })).toEqual({ ok: true });
       const after = await caller.mcp();
       expect(after.servers.find(s => s.id === id)!.enabled).toBe(false);

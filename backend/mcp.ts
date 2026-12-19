@@ -4,13 +4,9 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { getIdentityDb } from './db/pg.js';
 import { identitySchema } from './db/project-schema.js';
 import { discoverTools, matchesTool, readTool, validToolArgs, withMcpClient, type McpTool } from './mcp-http.js';
-import { verifiedToolSchema, type VerifiedTool } from '../shared/schemas/mcp.js';
+import { verifiedToolSchema, mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpSettingsSchema, MCP_ID_RULE, type McpSettings, type VerifiedTool } from '../shared/schemas/mcp.js';
 
-interface McpSettings {
-  name: string;
-  url: string;
-  enabled: boolean;
-}
+export type { McpSettings };
 
 export interface McpServer extends McpSettings {
   id: string;
@@ -30,30 +26,20 @@ export class McpRegistryError extends Error {
 }
 
 export function isMcpId(id: unknown): id is string {
-  return typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
+  return mcpIdSchema.safeParse(id).success;
 }
 
 function validateId(id: unknown): string {
-  if (!isMcpId(id)) throw new McpRegistryError(400, 'MCP ID 须为 1–64 个小写英文字母、数字、短横线或下划线，并以字母或数字开头');
+  if (!isMcpId(id)) throw new McpRegistryError(400, MCP_ID_RULE);
   return id;
 }
 
+/** 一条连接的设置：规则在仓库根 shared/schemas/mcp.ts（tRPC 入参用同一份）。这里报第一条——服务层的调用方一次只看一句话 */
 function settingsOf(body: unknown, create = false): McpSettings {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new McpRegistryError(400, 'MCP 设置须为 JSON 对象');
-  const allowed = create ? ['id', 'name', 'url', 'enabled'] : ['name', 'url', 'enabled'];
-  if (Object.keys(body).some(key => !allowed.includes(key))) throw new McpRegistryError(400, '存在不支持的 MCP 设置字段');
-  const { name, url, enabled } = body as Record<string, unknown>;
-  if (typeof name !== 'string' || name.length > 100 || !name.trim() || /[\x00-\x1f\x7f]/.test(name)) {
-    throw new McpRegistryError(400, 'MCP 名称须为 1–100 个字符，不含控制字符');
-  }
-  if (typeof enabled !== 'boolean') throw new McpRegistryError(400, 'MCP enabled 须为布尔值');
-  const addressError = () => new McpRegistryError(400, 'MCP 地址须为长度不超过 2048 的 HTTP(S) URL，且不含凭据、查询参数或片段');
-  if (typeof url !== 'string' || url.length > 2048 || /[\s\x00-\x1f\x7f\\?#]/.test(url)
-      || !/^https?:\/\/[^/@]+(?:\/|$)/i.test(url)) throw addressError();
-  let address: URL;
-  try { address = new URL(url); } catch { throw addressError(); }
-  if (address.username || address.password || address.href.length > 2048) throw addressError();
-  return { name: name.trim(), url: address.href, enabled };
+  const parsed = (create ? mcpCreateBodySchema : mcpSettingsSchema).safeParse(body);
+  if (!parsed.success) throw new McpRegistryError(400, parsed.error.issues[0]?.message ?? 'MCP 设置无效');
+  const { name, url, enabled } = parsed.data;
+  return { name, url, enabled };
 }
 
 export async function listMcpServers(): Promise<McpServer[]> {
@@ -124,10 +110,9 @@ export async function discoverMcpServer(id: string) {
 }
 
 export async function approveMcpTool(id: string, body: unknown, actor: string): Promise<void> {
-  const { name, fingerprint, verifiedReadOnly } = (body ?? {}) as Record<string, unknown>;
-  if (typeof name !== 'string' || typeof fingerprint !== 'string' || verifiedReadOnly !== true) {
-    throw new McpRegistryError(400, '必须明确核实只读行为并选择发现的工具');
-  }
+  const parsed = mcpApproveBodySchema.safeParse(body);
+  if (!parsed.success) throw new McpRegistryError(400, '必须明确核实只读行为并选择发现的工具');
+  const { name, fingerprint } = parsed.data;
   const row = await findServer(validateId(id));
   if (!row) throw new McpRegistryError(404, '未找到该 MCP 连接');
   if (!row.enabled) throw new McpRegistryError(409, 'MCP 已停用');

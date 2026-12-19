@@ -21,15 +21,22 @@ export interface ZodFailure {
   error: string;
 }
 
-/** 把 Zod 的失败整理成对外的形状。位置只带一次：问题自己已经带着位置的（如工作流校验器的消息）原样不动；
+export interface ZodIssueLike { path: readonly PropertyKey[]; message: string }
+
+/** 把一串问题（Zod 的 issues，或 tRPC 入口校验从 standard schema 拿到的同形问题）整理成对外的形状。
+ *  位置只带一次：问题自己已经带着位置的（如工作流校验器的消息）原样不动；
  *  消息以标点开头（「…」）时紧跟位置，不留空格。locate=false 完全不带位置（消息里自己点明了是哪个字段时用）。 */
-export function formatZodError(error: z.ZodError, opts: { root?: string; locate?: false } = {}): ZodFailure {
-  const errors = dedupe(error.issues.map((issue) => {
+export function formatIssues(issues: readonly ZodIssueLike[], opts: { root?: string; locate?: false } = {}): ZodFailure {
+  const errors = dedupe(issues.map((issue) => {
     const at = opts.locate === false ? '' : formatPath(issue.path, opts.root);
     if (!at || issue.message.startsWith(at)) return issue.message;
     return /^[「『（(\[【]/.test(issue.message) ? `${at}${issue.message}` : `${at} ${issue.message}`;
   }));
   return { errors, error: errors.join('；') };
+}
+
+export function formatZodError(error: z.ZodError, opts: { root?: string; locate?: false } = {}): ZodFailure {
+  return formatIssues(error.issues, opts);
 }
 
 /** schema 逐字段报同一个问题时（如数组元素失败又被外层重复报一遍），同文只留一条 */

@@ -5,10 +5,12 @@
 // 测试用内存实现，测试不碰真实实例的那一行。
 import { createHash } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { getIdentityDb } from './db/pg.js';
 import { identitySchema } from './db/project-schema.js';
-import { isThinkingLevel } from './thinking.js';
+import {
+  AR_ROLES, arPillarSetSchema,
+  type ArRole, type ArPillarConfig, type ArPillarSet,
+} from '../shared/schemas/ar.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from './credentials.js';
 import {
   API_KEY_RE, MAX_KEY_LEN, ambiguousModels, providerKeyRef, validateProviderBaseURL, validateProviderInput,
@@ -16,20 +18,13 @@ import {
 } from './harness/provider-config.js';
 import { HARNESS_SPECS, harnessBinary, probeProvider } from './harness/registry.js';
 
-export const AR_ROLES = ['arbp', 'coe', 'services'] as const;
-export type ArRole = typeof AR_ROLES[number];
+// 支柱名与三支柱的形状住在仓库根 shared/schemas/ar.ts（规则只有一份，前端类型经 tRPC 从它推导）；这里按原名转出。
+export { AR_ROLES };
+export type { ArRole };
 const roleLabel: Record<ArRole, string> = { arbp: 'ARBP', coe: 'Agent CoE', services: 'SSC' };
-
-/** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案）、可选的思考档位。
- *  实例级供应商不声明档位，所以这里只认档位的名字（Pi 的七档）；没选＝执行器缺省 */
-const pillar = z.strictObject({
-  harness: z.literal('pi'), modelRef: z.string().trim().min(1).max(200),
-  responsibility: z.string().trim().min(1).max(2000).optional(),
-  thinking: z.string().refine(isThinkingLevel, { message: '不是思考档位' }).optional(),
-});
-export const pillarSet = z.strictObject({ arbp: pillar, coe: pillar, services: pillar });
-export type PillarConfig = z.infer<typeof pillar>;
-export type PillarSet = z.infer<typeof pillarSet>;
+export const pillarSet = arPillarSetSchema;
+export type PillarConfig = ArPillarConfig;
+export type PillarSet = ArPillarSet;
 
 export interface EnabledPillars { version: number; pillars: PillarSet; verifiedAt: string; verifiedBy: string }
 /** 一次验证的结果：hash 绑定被验证的那份草稿，草稿一改就不再匹配 */

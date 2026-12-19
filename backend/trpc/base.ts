@@ -10,6 +10,7 @@ import type { ArRun } from '../ar.js';
 import type { WorkspaceEntry } from '../workspace.js';
 import type { ProjectCtx } from '../serve.js';
 import { ContractError } from '../contract-error.js';
+import { formatIssues, type ZodFailure, type ZodIssueLike } from '../../shared/schemas/format.js';
 
 /** 人审动作身份（引擎判官留痕）：userId=会话稳定用户 ID；project=授权所用的规范 schema（ctx.db.schema，与自动闸区分）。 */
 export interface JudgeActor {
@@ -90,14 +91,28 @@ export async function contract<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** 入参校验失败（tRPC 在进 resolver 之前用入参 schema 查出来的）：tRPC 抛 BAD_REQUEST、把 ZodError 挂在 cause 上，
+ *  message 是一串 JSON。这里认出它并整理成与其他入口同一个人话形状；不是这一类的返回 null。
+ *  导出给测试夹具的 rest() 用——那条路不经过 errorFormatter，但回包要和线格式同形。 */
+export function inputFailureOf(error: TRPCError): ZodFailure | null {
+  if (error.code !== 'BAD_REQUEST' || error.cause instanceof FailCause) return null;
+  const issues = (error.cause as { issues?: unknown } | undefined)?.issues;
+  if (!Array.isArray(issues) || issues.length === 0) return null;
+  return formatIssues(issues.filter((issue): issue is ZodIssueLike =>
+    !!issue && typeof issue === 'object' && Array.isArray(issue.path) && typeof issue.message === 'string'));
+}
+
 export const t = initTRPC.context<{ viewer: Viewer | null }>().create({
   errorFormatter({ shape, error }) {
     const extra = error.cause instanceof FailCause ? error.cause.payload : undefined;
+    const inputFailure = inputFailureOf(error);
     // 数据库错误还原成驱动原始错误（Drizzle 的包装消息带 SQL 全文与参数值，不能进界面提示；见 pg.ts dbError）
-    const message = error.cause instanceof DrizzleQueryError && error.cause.cause instanceof Error
-      ? error.cause.cause.message
-      : error.message;
-    return { ...shape, message, ...(extra ? { data: { ...shape.data, ...extra } } : {}) };
+    const message = inputFailure ? inputFailure.error
+      : error.cause instanceof DrizzleQueryError && error.cause.cause instanceof Error
+        ? error.cause.cause.message
+        : error.message;
+    const data = { ...shape.data, ...(extra ?? {}), ...(inputFailure ? { errors: inputFailure.errors } : {}) };
+    return { ...shape, message, data };
   },
 });
 

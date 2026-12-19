@@ -12,6 +12,7 @@ import { loadSkills } from './skills.js';
 import { readProjectCommands } from './config.js';
 import { resolveKey } from './credentials.js';
 import { AGENT_NODE, HUMAN_NODE, SCRIPT_NODE, agentSpecOf, collectWorkflowIssues, type WorkflowDoc } from './workflow.js';
+import { arStatementSchema, arKeySchema, arNodeSchema, arWireSchema, arChangeSchema, arDocumentSchema, arCreateBodySchema, arActBodySchema } from '../shared/schemas/ar.js';
 import { TASK_SHEET_ARTIFACT } from './intake.js';
 import { listMcpServers } from './mcp.js';
 import { publishNewWorkflow, workflowRuntimeIssues } from './workflow-project.js';
@@ -45,21 +46,12 @@ export interface ArContext { db: DbHandle; repoRoot: string; actor: string; run?
 export class ArError extends Error {
   constructor(readonly status: 400 | 404 | 409, message: string) { super(message); }
 }
-const short = z.string().trim().min(1).max(120);
-const statement = z.string().trim().min(1).max(2000);
-const key = short.refine(s => !['__proto__', 'constructor', 'prototype'].includes(s));
-const position = z.tuple([z.number().finite(), z.number().finite()]);
-const parameters = z.record(key, z.unknown());
-const node = z.strictObject({ name: key, type: short, typeVersion: z.number().finite(), position, parameters });
-const outlet = z.object({ node: key, type: short, index: z.number().int() });
-const branch = z.array(z.array(outlet).max(1).nullable()).max(20);
-const document = z.object({ name: short, description: z.string().max(8000).optional(), nodes: z.array(node).max(80),
-  connections: z.record(key, z.record(key, branch)), settings: parameters.optional() });
-const wire = z.strictObject({ from: key, index: z.number().int().min(0).max(19), to: key.nullable() });
-const change = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('node'), value: node }),
-  z.strictObject({ op: z.literal('wire'), ...wire.shape }),
-]);
+// 请求体与草稿文档的规则在仓库根 shared/schemas/ar.ts（前端的类型经 tRPC 从它推导）；这里按原名使用。
+const statement = arStatementSchema;
+const key = arKeySchema;
+const node = arNodeSchema;
+const wire = arWireSchema;
+const change = arChangeSchema;
 const question = z.strictObject({ id: z.string().regex(/^[a-z0-9_-]{1,40}$/), text: statement, recommendation: statement,
   impact: statement, dependsOn: z.array(z.string().max(60)).max(8).default([]) });
 const MAX_CHANGES = 30;
@@ -89,19 +81,8 @@ class ArOutputError extends Error {
   }
 }
 class ArCheckError extends Error {}
-const filename = z.string().trim().min(1).max(64).regex(/^[\w\-\u4e00-\u9fa5]+$/i)
-  .refine(s => !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(s));
-const create = z.strictObject({ goal: statement, name: filename });
-const revision = z.number().int().positive();
-const update = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('round'), revision }),
-  z.strictObject({ action: z.literal('diagnose'), revision }),
-  z.strictObject({ action: z.literal('confirm'), revision }),
-  z.strictObject({ action: z.literal('open'), revision }),
-  z.strictObject({ action: z.literal('answer'), revision, answers: z.record(z.string().max(60), statement) }),
-  z.strictObject({ action: z.literal('save'), revision, doc: document }),
-  z.strictObject({ action: z.literal('reopen'), revision, questionId: z.string().max(60) }),
-]);
+const create = arCreateBodySchema;
+const update = arActBodySchema;
 const MAX_DOC = 160_000;
 /** 每根支柱一次调用的预算，轮次与启用演练共用。真实模型带推理，耗时会波动：deepseek-flash 跑同一个建线任务
  *  实测 31–77 秒（推理 5600–8600 token），旧的 55／60 秒会间歇性超时。180 秒≈实测最长的 2.3 倍，且低于
@@ -329,7 +310,7 @@ function merge(s: Pick<State, 'doc' | 'humanKeys'>, results: [Role, Output][]): 
     else delete doc.connections[c.from];
     applied.push(c);
   }
-  if (!document.safeParse(doc).success || !sized(doc, MAX_DOC)) return { doc: s.doc, conflicts: [...conflicts, '合并结果超出草稿格式或大小限制，已保留上一版。'], applied: [], removed: [] };
+  if (!arDocumentSchema.safeParse(doc).success || !sized(doc, MAX_DOC)) return { doc: s.doc, conflicts: [...conflicts, '合并结果超出草稿格式或大小限制，已保留上一版。'], applied: [], removed: [] };
   return { doc, conflicts, applied, removed };
 }
 
