@@ -18,6 +18,7 @@ import { useTRPC } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { thinkingChoices, type ModelThinking } from '@/lib/thinking'
 import { ThinkingSelect } from '@/components/thinking-select'
+import { limitsOf } from '@shared/schemas/limits'
 import type { AgentCard, AgentEditPayload, AgentProps, SkillMode } from './types'
 
 interface EditForm {
@@ -43,9 +44,10 @@ export function formOf(card: AgentCard | null): EditForm {
       description: '', systemPrompt: '', thinking: '', skills: [], mcps: [], params: '', maxCredits: '', maxRetries: '',
     }
   }
-  // props 按配置文件里的形状读（AgentProps）：卡片的 props 在库里是一段 JSON，后端类型只认 systemPrompt/thinking/params；
-  // maxCredits/maxRetries 是这个编辑器自己写进 hardesk.json 的两项，后端类型里没有（引擎目前也不按它们限制——待定事项）
+  // props 按配置文件里的形状读（AgentProps）；运行上限读实际生效的那一份（limitsOf：聚成一项的 limits 优先，
+  // 这张表单早期写的平铺 maxCredits / maxRetries 也认——保存时统一改写成 limits）
   const props: AgentProps = card.props ?? {}
+  const limits = limitsOf(props)
   return {
     name: card.name,
     role: card.role,
@@ -60,8 +62,8 @@ export function formOf(card: AgentCard | null): EditForm {
     ),
     mcps: card.mcps ?? [],
     params: JSON.stringify(props.params ?? {}, null, 2),
-    maxCredits: props.maxCredits != null ? String(props.maxCredits) : '',
-    maxRetries: props.maxRetries != null ? String(props.maxRetries) : '',
+    maxCredits: limits?.maxCredits != null ? String(limits.maxCredits) : '',
+    maxRetries: limits?.maxRetries != null ? String(limits.maxRetries) : '',
   }
 }
 
@@ -144,10 +146,11 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
     })
   }
 
-  const field = (id: string, label: string, node: React.ReactNode) => (
+  const field = (id: string, label: string, node: React.ReactNode, hint?: string) => (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       {node}
+      {hint ? <p className="text-xs leading-5 text-muted-foreground">{hint}</p> : null}
     </div>
   )
 
@@ -360,7 +363,7 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
           </div>
         </TabsContent>
 
-        {/* 高级：预算 / 重试 / 参数 */}
+        {/* 高级：运行上限（预算 / 重试）/ 参数 */}
         <TabsContent value="advanced" className="mt-4">
           <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
             {field('agent-credits', t('page.legion.budgetLabel'), (
@@ -372,7 +375,7 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
                 value={form.maxCredits}
                 onChange={e => setForm(f => ({ ...f, maxCredits: e.target.value }))}
               />
-            ))}
+            ), t('page.legion.budgetHint'))}
             {field('agent-retries', t('page.legion.retryLabel'), (
               <Input
                 id="agent-retries"
@@ -382,7 +385,7 @@ export function AgentEditorForm(p: AgentEditorFormProps) {
                 value={form.maxRetries}
                 onChange={e => setForm(f => ({ ...f, maxRetries: e.target.value }))}
               />
-            ))}
+            ), t('page.legion.retryHint'))}
           </div>
           <div className="mt-4 flex flex-col gap-1.5">
             <Label htmlFor="agent-params">{t('page.legion.paramsLabel')}</Label>

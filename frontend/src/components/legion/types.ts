@@ -11,9 +11,8 @@ export type { SkillMode }
 /** 技能绑定里「对象」的写法（绑定的读法在 shared/schemas/skills：裸字符串=pinned） */
 export type AgentSkillRef = Extract<SkillBinding, object>
 
-/** hardesk.json 里一张卡的 props。已知键取自 shared 的 schema；maxCredits / maxRetries 是卡编辑器自己写进
- *  配置的两项——引擎目前并不按它们限制（待定事项） */
-export type AgentProps = z.infer<typeof agentPropsSchema> & { maxCredits?: number; maxRetries?: number }
+/** hardesk.json 里一张卡的 props（含运行上限 limits）。已知键取自 shared 的 schema；读实际生效的上限用 limitsOf（两种写法都认） */
+export type AgentProps = z.infer<typeof agentPropsSchema>
 
 /** tRPC agents → AgentCard[]（snake_case 是引擎吐的形态） */
 export type AgentCard = Outputs['agents'][number]

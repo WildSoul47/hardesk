@@ -11,7 +11,7 @@ export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: 
   const idx = agents.findIndex(a => a.slug === payload.slug)
   if (idx === -1) throw new Error(notFoundMessage)
 
-  // 构建 props（空=不写，保持缺省）
+  // 构建 props（空=不写，保持缺省）。运行上限聚成一项 limits；这份表单早期写的平铺 maxCredits / maxRetries 不再写出去
   const props: AgentProps = {}
   if (payload.systemPrompt.trim()) props.systemPrompt = payload.systemPrompt.trim()
   if (payload.thinking) props.thinking = payload.thinking
@@ -22,8 +22,12 @@ export async function saveAgentCard(payload: AgentEditPayload, notFoundMessage: 
       /* 忽略坏 JSON */
     }
   }
-  if (payload.maxCredits !== null) props.maxCredits = payload.maxCredits
-  if (payload.maxRetries !== null) props.maxRetries = payload.maxRetries
+  if (payload.maxCredits !== null || payload.maxRetries !== null) {
+    props.limits = {
+      ...(payload.maxCredits !== null ? { maxCredits: payload.maxCredits } : {}),
+      ...(payload.maxRetries !== null ? { maxRetries: payload.maxRetries } : {}),
+    }
+  }
 
   agents[idx] = {
     ...agents[idx],

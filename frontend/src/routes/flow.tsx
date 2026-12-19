@@ -1084,6 +1084,17 @@ function AgentNodeSection(
   const access = agentAccessOf(node)
   const modelRef = paramText(node, 'modelRef')
   const thinking = paramText(node, 'thinking')
+  // 运行上限（parameters.limits）：一次调用的预算与自动重试次数；两项都空＝删掉这一项，不留空壳
+  const limits: Record<string, unknown> =
+    node.parameters.limits && typeof node.parameters.limits === 'object' ? (node.parameters.limits as Record<string, unknown>) : {}
+  const limitText = (key: 'maxCredits' | 'maxRetries') => (typeof limits[key] === 'number' ? String(limits[key]) : '')
+  const setLimit = (key: 'maxCredits' | 'maxRetries', raw: string) => {
+    const next: Record<string, unknown> = { ...limits }
+    if (raw.trim() === '') delete next[key]
+    else next[key] = Number(raw)
+    // 空串在 setNodeParams 里＝删键：所以两项都空时传 ''，把整个 limits 删掉
+    onChange({ limits: Object.keys(next).length ? next : '' })
+  }
   const toggle = (key: 'skills' | 'mcps' | 'receives', name: string, on: boolean) => {
     const next = new Set(paramList(node, key))
     if (on) next.add(name)
@@ -1164,6 +1175,33 @@ function AgentNodeSection(
           <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.thinkingHint')}</p>
         </div>
         <p className="text-xs leading-5 text-muted-foreground">{t(`page.flow.accessHint.${access}`)}</p>
+
+        {/* 运行上限：一次调用的预算与自动重试次数（规则与军团卡上的同一份；写坏了下方的即时校验会点名） */}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor="agent-node-credits">{t('page.flow.budgetLabel')}</Label>
+            <Input
+              id="agent-node-credits"
+              type="number"
+              min={1}
+              step={10000}
+              value={limitText('maxCredits')}
+              onChange={(e) => setLimit('maxCredits', e.target.value)}
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor="agent-node-retries">{t('page.flow.retryLabel')}</Label>
+            <Input
+              id="agent-node-retries"
+              type="number"
+              min={0}
+              max={10}
+              value={limitText('maxRetries')}
+              onChange={(e) => setLimit('maxRetries', e.target.value)}
+            />
+          </div>
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.limitsHint')}</p>
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="agent-node-prompt">{t('page.flow.systemPromptLabel')}</Label>
