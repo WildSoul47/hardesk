@@ -9,6 +9,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { asc, eq } from 'drizzle-orm';
 import { openDb, syncAgentCards, listAgents, defaultAgentCards, insertEvent, type DB } from '../db.js';
 import { dropPg, schemaKeyOfPath, shutdownPool } from '../db/pg.js';
 import { makeIdentity, type Identity, type Viewer } from '../auth.js';
@@ -141,7 +142,8 @@ async function listen(server: Server): Promise<number> {
 }
 
 async function providerEvents(db: DB): Promise<string[]> {
-  return ((await db.sql`SELECT payload FROM events WHERE kind = 'harness_provider_updated' ORDER BY id`) as unknown as { payload: string }[]).map(r => r.payload);
+  const ev = db.t.events;
+  return (await db.d.select({ payload: ev.payload }).from(ev).where(eq(ev.kind, 'harness_provider_updated')).orderBy(asc(ev.id))).map(r => r.payload);
 }
 
 describe('harnessProvidersSave：管理员闸', () => {
@@ -329,7 +331,7 @@ describe('harnessProvidersSave：落库', () => {
     const { repo, dbPath } = tmpRepo({ baseBranch: 'develop' });
     const { base, db } = await boot(repo, dbPath);
     await syncAgentCards(db, [custom, { slug: 'experimental', name: '试验', role: 'reviewer', modelRef: 'glm-5.3-flash' }]);
-    await db.sql`UPDATE agents SET source = 'local' WHERE slug = 'experimental'`;
+    await db.d.update(db.t.agents).set({ source: 'local' }).where(eq(db.t.agents.slug, 'experimental'));
     const r = await post(base, '/harness/providers', { name: 'relay', baseURL: DEAD, models: ['relay-model'], apiKey: KEY });
     expect(r.status).toBe(200);
     const onDisk = JSON.parse(readFileSync(confPath(repo), 'utf8'));

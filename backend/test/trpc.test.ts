@@ -6,6 +6,7 @@ import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
 import { openDb, syncAgentCards, DB } from '../db.js';
 import { createTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
+import { patchTask } from './db-fixture.js';
 import { createTestServer } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 import type { AppRouter } from '../trpc/router.js';
@@ -58,7 +59,7 @@ describe('tRPC 查询面冒烟', () => {
   it('board：任务形状齐（gates 三闸 + 父子挂接）', async () => {
     const opts = await memOpts();
     const parent = await createTask(opts.db, '父单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${parent.id}`;
+    await patchTask(opts.db, parent.id, { status: 'blocked' });
     await createTask(opts.db, '子单', '验收A', parent.id);
     const c = await boot(opts);
     const board = await c.board.query();
@@ -88,8 +89,8 @@ describe('tRPC 查询面冒烟', () => {
   it('板面统一轨（桥退役）：行无 project 判别字段、无 external_ref 泄露；stats 无 bridgeLastTick', async () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
-    await opts.db.sql`UPDATE tasks SET external_ref=${'plane:legacy-i1'} WHERE id=${legacy.id}`; // 存量行：来源指针留库溯源
-    await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${legacy.id}`;
+    await patchTask(opts.db, legacy.id, { external_ref: 'plane:legacy-i1' }); // 存量行：来源指针留库溯源
+    await patchTask(opts.db, legacy.id, { status: 'blocked' });
     await createTask(opts.db, '本地子单', '验收A', legacy.id);
     const c = await boot(opts);
     const board = await c.board.query();
@@ -138,7 +139,7 @@ describe('tRPC 变更面：工作流保存守卫（批 D，与 REST 同源 serve
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(devDoc));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     const t = await createTask(opts.db, '在途单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'} WHERE id=${t.id}`;
+    await patchTask(opts.db, t.id, { status: 'implementing', station: '施工' });
     const c = await boot(opts);
     const removed = {
       name: 'dev',

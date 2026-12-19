@@ -3,6 +3,7 @@
 // 2026-11-17 挂死案收口：租约写入路径（INSERT/心跳 UPDATE/释放 DELETE）必须走可观测 checkout
 // （sql.reserve → postgres:pool lease/release 配对），异常/零行/超时分支收尾配对归零。
 import { describe, it, expect, afterAll, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDb, setSetting } from '../db.js';
 import { acquireMergeLease, mergeLeases, MergeInProgressError, MERGE_LEASE_PREFIX } from '../merge-lock.js';
 import { getIdentitySql, openPg, shutdownPool, pgLeaseStats } from '../db/pg.js';
@@ -81,12 +82,12 @@ describe('合并租约写入路径的池 checkout 纪律', () => {
   it('被占（INSERT 零行拒绝）路径：拒绝后不持 checkout，且 inflight 已清（陈旧化后可接管）', async () => {
     const db = await openDb(':memory:');
     const fresh = new Date().toISOString();
-    await db.sql`INSERT INTO settings (key, value) VALUES (${MERGE_LEASE_PREFIX + 'p2'}, ${`${fresh}|foreign-owner|${fresh}`})`;
+    await db.d.insert(db.t.settings).values({ key: MERGE_LEASE_PREFIX + 'p2', value: `${fresh}|foreign-owner|${fresh}` });
     await expect(acquireMergeLease(db, 'p2')).rejects.toBeInstanceOf(MergeInProgressError);
     expect(statOf(db.schema).active).toBe(0); // 拒绝路径不留未还 checkout
     expect(statOf(db.schema).checkouts).toBeGreaterThanOrEqual(1); // INSERT..RETURNING 即便零行也进观测面
     const stale = new Date(Date.now() - 10 * 60_000).toISOString();
-    await db.sql`UPDATE settings SET value = ${`${stale}|foreign-owner|${stale}`} WHERE key = ${MERGE_LEASE_PREFIX + 'p2'}`;
+    await db.d.update(db.t.settings).set({ value: `${stale}|foreign-owner|${stale}` }).where(eq(db.t.settings.key, MERGE_LEASE_PREFIX + 'p2'));
     const rel = await acquireMergeLease(db, 'p2'); // 同进程可再取=进程内位已清（否则先撞 Map 快断）
     await rel();
   });

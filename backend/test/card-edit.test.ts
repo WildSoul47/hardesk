@@ -7,8 +7,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
+import { asc, eq } from 'drizzle-orm';
 import { openDb, getAgent, syncAgentCards, DB, AgentCardDecl } from '../db.js';
 import { resolveSlot } from '../engine.js';
+import { recordHrProposal } from '../hr.js';
 import { callerOf, createTestServer } from './serve-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
@@ -61,8 +63,8 @@ async function setup(): Promise<{ repo: string; db: DB }> {
 }
 
 async function agentEvents(db: DB) {
-  return (await db.sql`SELECT * FROM events WHERE kind = 'agent_config_updated' ORDER BY id`) as unknown as
-    { id: number; task_id: string; kind: string; payload: string; created_at: string }[];
+  const ev = db.t.events;
+  return db.d.select().from(ev).where(eq(ev.kind, 'agent_config_updated')).orderBy(asc(ev.id));
 }
 
 async function getConfig(base: string): Promise<Record<string, any>> {
@@ -175,8 +177,7 @@ describe('三写路径同产道（不旁路）', () => {
   it('HR 提案 approve 应用：走同一产道（落盘+留痕 via=hr-approve）', async () => {
     const { repo, db } = await setup();
     const { s } = await bootServe(repo, db);
-    const rows = await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${'legion'}, ${'hr_proposal'}, ${JSON.stringify({ analysis: '', proposals: [{ action: 'modify', card: { slug: 'pm', harness: 'pi' }, reason: 'DS key 未贴前初审切 pi' }] })}, ${new Date().toISOString()}) RETURNING id`;
-    const evId = Number((rows as unknown as { id: number }[])[0].id);
+    const evId = await recordHrProposal(db, { analysis: '', proposals: [{ action: 'modify', card: { slug: 'pm', harness: 'pi' }, reason: 'DS key 未贴前初审切 pi' }] });
     const r = await callerOf(s).hrResolve({ id: evId, action: 'approve' });
     expect(r.applied).toBe(1);
     expect(r.restartRequired).toBe(false);

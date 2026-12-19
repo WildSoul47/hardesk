@@ -1,3 +1,4 @@
+import { eq, sql } from 'drizzle-orm';
 import { type PgTable } from 'drizzle-orm/pg-core';
 import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -7,9 +8,10 @@ import type { Server } from 'node:http';
 import { makeIdentity } from '../auth.js';
 import { insertEvent, openDb } from '../db.js';
 import { createTask, transitionTask } from '../engine.js';
-import { DATABASE_URL, getIdentityDb, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { DATABASE_URL, getIdentityDb, shutdownPool } from '../db/pg.js';
 import { identitySchema, instanceSchema } from '../db/project-schema.js';
 import { createHardeskServer } from '../serve.js';
+import { countRows } from './db-fixture.js';
 
 const baseURL = 'http://localhost:4319';
 const password = 'only-for-isolated-tests';
@@ -44,12 +46,12 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
     await resetIdentityTables(); // 建表的 DDL 由上面两次开库幂等带起，之后才清得动
     try {
       const identity = makeIdentity({ baseURL });
-      const sql = getIdentitySql();
+      const idb = getIdentityDb();
       const oldEmail = 'former-plane@example.test';
-      await sql`INSERT INTO public."user"(id, name, email, plane_user_id, plane_role, created_at, updated_at)
-        VALUES ('old-user', '旧账号', ${oldEmail}, 'plane-user', 20, NOW(), NOW())`;
-      await sql`INSERT INTO public."account"(id, account_id, user_id, provider_id, password, created_at, updated_at)
-        VALUES ('old-account', 'old-user', 'old-user', 'credential', 'plane-token-login', NOW(), NOW())`;
+      // 一个只有占位凭据的旧账号（Plane token 登录时代的存量）：没有 hardesk_identity 行＝未启用
+      const now = new Date();
+      await idb.insert(instanceSchema.user).values({ id: 'old-user', name: '旧账号', email: oldEmail, planeUserId: 'plane-user', planeRole: 20, createdAt: now, updatedAt: now });
+      await idb.insert(instanceSchema.account).values({ id: 'old-account', accountId: 'old-user', userId: 'old-user', providerId: 'credential', password: 'plane-token-login', createdAt: now, updatedAt: now });
       const candidates = ['owner@example.test', 'other@example.test'];
       const results = await Promise.allSettled(candidates.map(email => identity.bootstrap(a.schema, { email, name: '部署者', password })));
       expect(results.filter(r => r.status === 'fulfilled'), results.map(r => r.status === 'rejected' ? r.reason?.stack ?? String(r.reason) : '').join('\n')).toHaveLength(1);
@@ -70,8 +72,9 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       // 仓库挪了位置＝新项目：进项目的其它入口（邀请、改角色）都要求先有该项目的权限，
       // 所以管理员本人再跑一次初始化命令应当被加进新项目；别人或密码不对都不行；重复执行无副作用。
       const ownerEmail = candidates[results.findIndex(r => r.status === 'fulfilled')];
-      const adminSessions = async () => (await sql`SELECT count(*)::int AS n FROM public.session s
-        JOIN public.hardesk_identity i ON i.user_id = s.user_id WHERE i.is_admin`)[0].n;
+      const { session: sess, hardesk_identity: ident } = instanceSchema;
+      const adminSessions = async () => (await idb.select({ n: sql<number>`count(*)::int` }).from(sess)
+        .innerJoin(ident, eq(ident.user_id, sess.userId)).where(eq(ident.is_admin, true)))[0]!.n;
       const sessionsBefore = await adminSessions();
       expect(await identity.role(owner.id, b.schema)).toBeNull();
       await identity.bootstrap(b.schema, { email: ownerEmail.toUpperCase(), name: '部署者', password });
@@ -80,7 +83,7 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       expect(await identity.role(owner.id, b.schema)).toBe('approver');
       await expect(identity.bootstrap(b.schema, { email: ownerEmail, name: '部署者', password: 'not-the-password' })).rejects.toMatchObject({ status: 409 });
       await expect(identity.bootstrap(b.schema, { email: 'stranger@example.test', name: '路人', password })).rejects.toMatchObject({ status: 409 });
-      expect((await sql`SELECT count(*)::int AS n FROM public.hardesk_identity WHERE is_admin`)[0].n).toBe(1);
+      expect(await countRows(idb, ident, eq(ident.is_admin, true))).toBe(1); // 实例只能有一位管理员
       expect(await adminSessions(), '验密码不应留下会话').toBe(sessionsBefore);
       const oldAttempt = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-in/email`, {
         method: 'POST', headers: { origin: baseURL, 'content-type': 'application/json' }, body: JSON.stringify({ email: oldEmail, password: 'plane-token-login' }),
@@ -92,7 +95,8 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       const signUp = await identity.authHandler(new Request(`${baseURL}/api/auth/sign-up/email`, { method: 'POST' }));
       expect(signUp.status).toBe(404);
       const expired = await identity.issueInvite(owner, a.schema, 'expired@example.test', 'member');
-      await sql`UPDATE public.hardesk_invite SET expires_at = NOW() - INTERVAL '1 second' WHERE email = 'expired@example.test'`;
+      const { hardesk_invite: invites } = instanceSchema;
+      await idb.update(invites).set({ expires_at: sql`now() - interval '1 second'` }).where(eq(invites.email, 'expired@example.test'));
       await expect(identity.acceptInvite(expired, '过期邀请', password)).rejects.toMatchObject({ status: 400 });
       const token = await identity.issueInvite(owner, a.schema, 'reviewer@example.test', 'approver');
       await identity.acceptInvite(token, '负责人', password);

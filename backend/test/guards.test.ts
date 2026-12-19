@@ -98,3 +98,36 @@ describe('守卫③：compose 冒烟走 tRPC', () => {
     expect(paths.every(p => p.startsWith('/api/auth/')), paths.join(', ')).toBe(true);
   });
 });
+
+describe('守卫④：后端零手写 SQL（数据层重写）', () => {
+  // 可以继续用 postgres.js 的只有两类：连接引导层，和「测的就是连接、ACL、建表语句本身」的测试。
+  // 其余一律走 Drizzle 查询构造器——聚合、jsonb、advisory 锁、行锁用 sql 片段嵌在构造器调用里。
+  const exempt = new Set([
+    'backend/db/pg.ts', // 连接引导层：建库、建角色、ACL、引导锁、开库守卫
+    'backend/test/pg-smoke.test.ts', // 项目 ACL、历史角色迁移、池重启、稳态开库不与登录抢锁
+    'backend/test/pg-leak.test.ts', // checkout 泄漏仪表
+    'backend/test/schema-parity.test.ts', // 在一次性库里逐个删对象，验证建表语句与开库守卫
+    'backend/test/merge-lock.test.ts', // 语句/排队有界超时、故障注入的 DDL
+    'backend/test/tickTimeout.test.ts', // reserve() 占住 max:1 池的唯一连接，模拟排队超时
+  ]);
+  const rules: [string, RegExp][] = [
+    ['引 postgres 包', /\bfrom\s+['"]postgres['"]|\brequire\(\s*['"]postgres['"]\s*\)/],
+    ['取原始客户端', /\bgetIdentitySql\b|\bwithReserve\b/],
+    ['在 .sql 上跑 SQL 模板或 checkout', /\.sql\s*`|\.sql\s*\.\s*(?:reserve|begin|unsafe)\s*\(/],
+  ];
+
+  it('除上述文件外没有任何 postgres.js 用法', () => {
+    const offenders: string[] = [];
+    for (const file of walk(path.join(root, 'backend'), ['.ts'])) {
+      if (exempt.has(rel(file))) continue;
+      const text = code(file);
+      for (const [name, re] of rules) if (re.test(text)) offenders.push(`${rel(file)}：${name}`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('豁免清单里的文件都还在（防止路径改名后守卫空转）', () => {
+    const present = new Set(walk(path.join(root, 'backend'), ['.ts']).map(rel));
+    expect([...exempt].filter(file => !present.has(file))).toEqual([]);
+  });
+});

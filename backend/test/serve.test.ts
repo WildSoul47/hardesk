@@ -2,13 +2,16 @@
 // 保留的 REST 文件合同（工作流 4 条、hardesk.json 2 条）。
 // 批 5 REST 收口：业务数据面经 createCaller（boot().c）；base 只给仍在 REST 的文件合同与静态托管用。
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
-import { openDb, syncAgentCards, DB, recordOp } from '../db.js';
+import { eq } from 'drizzle-orm';
+import { openDb, syncAgentCards, DB, recordOp, getTask, insertEvent, listEvents } from '../db.js';
 import { createTask, transitionTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
 import { callerOf, createTestServer, rest } from './serve-fixture.js';
+import { countRows, patchTask, taskField } from './db-fixture.js';
 import { makeIdentity } from '../auth.js';
 import { createHardeskServer } from '../serve.js';
-import { getIdentitySql, shutdownPool } from '../db/pg.js';
+import { getIdentityDb, shutdownPool } from '../db/pg.js';
+import { identitySchema } from '../db/project-schema.js';
 import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -50,7 +53,7 @@ describe('tRPC 只读数据面', () => {
   it('board：任务数组含三闸与父子字段', async () => {
     const opts = await memOpts();
     const parent = await createTask(opts.db, '父单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${parent.id}`;
+    await patchTask(opts.db, parent.id, { status: 'blocked' });
     await createTask(opts.db, '子单', '验收A', parent.id);
     const { c } = await boot(opts);
     const r = await c.board();
@@ -173,7 +176,7 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
   } finally {
     if (app) await new Promise<void>(resolve => app!.close(() => resolve()));
-    if (created) await getIdentitySql()`DELETE FROM public.hardesk_mcp_server WHERE id = ${id}`;
+    if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
     rmSync(repo, { recursive: true, force: true });
     rmSync(secondRepo, { recursive: true, force: true });
   }
@@ -204,7 +207,7 @@ describe('tRPC 任务动作与守卫', () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '升级单', '验收');
     await transitionTask(opts.db, t.id, 'planning');
-    await opts.db.sql`UPDATE tasks SET status=${'escalated'} WHERE id=${t.id}`;
+    await patchTask(opts.db, t.id, { status: 'escalated' });
     const { c } = await boot(opts);
     const body = await c.resume({ id: t.id, note: '定向：只补 X' });
     expect(body.resumed).toBe(t.id);
@@ -216,9 +219,9 @@ describe('tRPC 任务动作与守卫', () => {
 async function greenAwaitingMerge(db: DB, title = '示例'): Promise<string> {
   const t = await createTask(db, title, '验收');
   for (const g of ['self_check', 'rerun', 'review']) {
-    await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${t.id}, ${'gate_result'}, ${JSON.stringify({ gate: g, passed: true })}, ${new Date().toISOString()})`;
+    await insertEvent(db, t.id, 'gate_result', { gate: g, passed: true });
   }
-  await db.sql`UPDATE tasks SET status=${'awaiting_merge'} WHERE id=${t.id}`;
+  await patchTask(db, t.id, { status: 'awaiting_merge' });
   return t.id;
 }
 
@@ -251,10 +254,8 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     const body = await res.json();
     expect(body.error).toContain('合并中');
     await release();
-    const task = ((await opts.db.sql`SELECT status FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
-    expect(task.status).toBe('awaiting_merge'); // 409 ≠ 合并失败：不动状态
-    const esc = ((await opts.db.sql`SELECT COUNT(*)::int c FROM escalations`) as unknown as any[])[0];
-    expect(esc.c).toBe(0); // 不误 P2
+    expect(await taskField(opts.db, id, 'status')).toBe('awaiting_merge'); // 409 ≠ 合并失败：不动状态
+    expect(await countRows(opts.db, opts.db.t.escalations)).toBe(0); // 不误 P2
   });
 
   it('真并发：同任务两发同发，一 200 一 409，master 恰一笔合并、无 P2、坞位不互炸', async () => {
@@ -273,10 +274,8 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     // master 恰一笔合并提交（第二发没碰 git）
     const merges = (await execP('git', ['rev-list', '--count', '--merges', 'master'], { cwd: repo })).stdout.trim();
     expect(merges).toBe('1');
-    const task = ((await opts.db.sql`SELECT status, merge_commit FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
-    expect(task.status).toBe('merged');
-    const esc = ((await opts.db.sql`SELECT COUNT(*)::int c FROM escalations`) as unknown as any[])[0];
-    expect(esc.c).toBe(0);
+    expect(await taskField(opts.db, id, 'status')).toBe('merged');
+    expect(await countRows(opts.db, opts.db.t.escalations)).toBe(0);
   }, 20_000); // 真 git 仓初始化+1.2s 慢复验，全量并发下超默认 5s：显式给足
 
   it('board 瞬态：租约内任务行带 merging.since（存活秒数锚点）；释放后消失', async () => {
@@ -308,7 +307,7 @@ describe('ask 选卡泛化与直进件（M12）', () => {
     const { c } = await boot(opts);
     const r = await c.fileTask({ title: '做 X', acceptanceCriteria: '①pnpm test 全绿②不动 Y' });
     expect(r.filed).toBeTruthy();
-    const filed = ((await opts.db.sql`SELECT title, status FROM tasks WHERE id = ${r.filed}`) as unknown as any[])[0];
+    const filed = (await getTask(opts.db, r.filed))!;
     expect(filed.title).toBe('做 X');
     expect(filed.status).toBe('intake');
     expect((await rest(c.fileTask({ title: '缺验收', acceptanceCriteria: '' }))).status).toBe(400);
@@ -371,7 +370,7 @@ describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
   it('decompose / resolveDecompose：读草案→改稿放行建子单；坏 action 400', async () => {
     const opts = await memOpts();
     const parent = await createTask(opts.db, '大任务', '粗验收');
-    await opts.db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${parent.id}, ${'decompose_draft'}, ${JSON.stringify({ reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] })}, ${new Date().toISOString()})`;
+    await insertEvent(opts.db, parent.id, 'decompose_draft', { reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] });
     await transitionTask(opts.db, parent.id, 'planning');
     await transitionTask(opts.db, parent.id, 'awaiting_decompose');
     const { c } = await boot(opts);
@@ -384,7 +383,8 @@ describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
     // 改稿放行
     const ok = await c.resolveDecompose({ id: parent.id, action: 'approve', subtasks: [{ title: '子A改', acceptanceCriteria: '验收A改' }] });
     expect(ok.outcome).toBe('approved');
-    const kids = (await opts.db.sql`SELECT title FROM tasks WHERE parent_task_id = ${parent.id}`) as unknown as any[];
+    const tk = opts.db.t.tasks;
+    const kids: { title: string | null }[] = await opts.db.d.select({ title: tk.title }).from(tk).where(eq(tk.parent_task_id, parent.id));
     expect(kids.map(k => k.title)).toEqual(['子A改']);
   });
 });
@@ -547,13 +547,13 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     // 引用集：本单（workflow NULL=dev 停施工）｜既有孤儿（幽灵，旧档没有）｜别线单（workflow=copy）｜终态单（merged 停施工）
     const live = await createTask(opts.db, '在途单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'} WHERE id=${live.id}`;
+    await patchTask(opts.db, live.id, { status: 'implementing', station: '施工' });
     const orphan = await createTask(opts.db, '孤儿单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'幽灵'} WHERE id=${orphan.id}`;
+    await patchTask(opts.db, orphan.id, { status: 'implementing', station: '幽灵' });
     const copy = await createTask(opts.db, '别线单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'}, workflow=${'copy'} WHERE id=${copy.id}`;
+    await patchTask(opts.db, copy.id, { status: 'implementing', station: '施工', workflow: 'copy' });
     const merged = await createTask(opts.db, '已合单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'merged'}, station=${'施工'} WHERE id=${merged.id}`;
+    await patchTask(opts.db, merged.id, { status: 'merged', station: '施工' });
     const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
     // 删施工：只有 dev 线在途单挡——孤儿/别线/终态都不算
@@ -602,7 +602,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(devDoc));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     const t = await createTask(opts.db, '在途单', '验收');
-    await opts.db.sql`UPDATE tasks SET status=${'implementing'}, station=${'施工'} WHERE id=${t.id}`;
+    await patchTask(opts.db, t.id, { status: 'implementing', station: '施工' });
     const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
     // 结构坏文档：合同校验错误原样先报（守卫不越位，error 形状与批 B 一致）
@@ -610,7 +610,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toMatchObject({ error: expect.stringContaining('缺必填字段 name') });
     // 在途单回 legacy（station 清空）→ 删施工放行：引用没了守卫就不管
-    await opts.db.sql`UPDATE tasks SET station=${null} WHERE id=${t.id}`;
+    await patchTask(opts.db, t.id, { station: null });
     const removed = {
       name: 'dev',
       nodes: [devDoc.nodes[0], devDoc.nodes[2]],
@@ -661,8 +661,8 @@ describe('板面统一轨（桥退役）', () => {
   it('board：legacy plane 行与本地行同形——无 project 判别字段、无 external_ref 泄露', async () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
-    await opts.db.sql`UPDATE tasks SET external_ref=${'plane:legacy-i1'} WHERE id=${legacy.id}`; // 存量行：来源指针留在库里
-    await opts.db.sql`UPDATE tasks SET status=${'blocked'} WHERE id=${legacy.id}`;
+    await patchTask(opts.db, legacy.id, { external_ref: 'plane:legacy-i1' }); // 存量行：来源指针留在库里
+    await patchTask(opts.db, legacy.id, { status: 'blocked' });
     await createTask(opts.db, '本地子单', '验收A', legacy.id);
     const local = await createTask(opts.db, '本地根单', '验收');
     const { c } = await boot(opts);
@@ -680,7 +680,7 @@ describe('板面统一轨（桥退役）', () => {
 
   it('stats：bridgeLastTick 字段已删；projectName=仓目录名', async () => {
     const opts = await memOpts();
-    await opts.db.sql`INSERT INTO settings (key, value) VALUES (${'bridge:lastTick'}, ${'2026-11-20T00:00:00.000Z'})`; // 存量桥心跳行
+    await opts.db.d.insert(opts.db.t.settings).values({ key: 'bridge:lastTick', value: '2026-11-20T00:00:00.000Z' }); // 存量桥心跳行
     const { c } = await boot(opts);
     const s = await c.stats();
     expect(s).not.toHaveProperty('bridgeLastTick');
@@ -690,7 +690,7 @@ describe('板面统一轨（桥退役）', () => {
   it('历史本地签字合并：存量 plane 行三闸绿后 merge → 200 落 merged + merge_sign 审计（复用认证夹具）', async () => {
     const opts0 = await memOpts();
     const id = await greenAwaitingMerge(opts0.db, '旧桥单收尾');
-    await opts0.db.sql`UPDATE tasks SET external_ref=${'plane:legacy-i2'} WHERE id=${id}`; // 存量桥进件行——本地签字轨照常受理
+    await patchTask(opts0.db, id, { external_ref: 'plane:legacy-i2' }); // 存量桥进件行——本地签字轨照常受理
     const repo = await mergeRepoWithTask(id);
     const opts = { ...opts0, cfg: { repoRoot: repo, baseBranch: 'master', checks: ['node -e "0"'] } };
     const { c } = await boot(opts);
@@ -698,13 +698,11 @@ describe('板面统一轨（桥退役）', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.mergeCommit).toMatch(/^[0-9a-f]{40}$/);
-    const task = ((await opts.db.sql`SELECT status FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
-    expect(task.status).toBe('merged');
+    expect(await taskField(opts.db, id, 'status')).toBe('merged');
     // 签字审计：human_decision merge_sign（带会话身份——serve-fixture 的 test-operator）
-    const audits = (await opts.db.sql`SELECT payload FROM events WHERE task_id = ${id} AND kind = 'human_decision'`) as unknown as any[];
-    const sign = audits.map(a => JSON.parse(a.payload)).find((p: any) => p.action === 'merge_sign');
+    const sign = (await listEvents(opts.db, id, 'human_decision')).map(e => e.payload).find((p: Record<string, unknown>) => p.action === 'merge_sign');
     expect(sign).toBeTruthy();
-    expect(sign.userId).toBe('test-operator');
+    expect(sign!.userId).toBe('test-operator');
   }, 20_000);
 });
 

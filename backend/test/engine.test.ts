@@ -1,5 +1,7 @@
 import { describe, expect, it, afterAll, beforeAll, afterEach } from 'vitest';
-import { openDb, DB, syncAgentCards, insertEvent, listEvents } from '../db.js';
+import { and, asc, desc, eq, isNotNull, like } from 'drizzle-orm';
+import { openDb, DB, syncAgentCards, insertEvent, listEvents, getTask } from '../db.js';
+import { countRows, patchTask } from './db-fixture.js';
 import { createTask, engineTick, transitionTask, resolveSlot, DEFAULT_WORKFLOW_SLOTS, resolveDecompose, latestDecomposeDraft, mergeAndCloseAsync, mergeWithRetry, MAX_MERGE_RETRIES, realAdapter, type EngineAdapter } from '../engine.js';
 import { acquireMergeLease, MergeInProgressError } from '../merge-lock.js';
 import { shutdownPool } from '../db/pg.js';
@@ -35,7 +37,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     const t = await createTask(db, '示例任务', '验收标准');
     const r = await engineTick(db, wrapped);
     expect(r.transitions).toBeGreaterThanOrEqual(3);
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('awaiting_merge');
     expect(task.plan).toContain('做A');
     expect(implArgs[0].plan).toContain('做A'); // plan 真喂给了实现者
@@ -51,7 +53,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     const wrapped: EngineAdapter = { ...adapter, runImplementer: async a => { implArgs.push(a); return adapter.runImplementer(a); } };
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, wrapped); // 打回
-    const note = (await db.sql`SELECT payload FROM events WHERE kind='transition_note'`)[0] as any;
+    const note = (await db.d.select({ payload: db.t.events.payload }).from(db.t.events).where(eq(db.t.events.kind, 'transition_note')))[0]!;
     expect(JSON.parse(note.payload).note).toContain('缺边界用例 X');
     expect(JSON.parse(note.payload).note).toContain('连续第 1 轮');
     await engineTick(db, wrapped); // 重做
@@ -67,12 +69,12 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter); // 第1轮打回
     await engineTick(db, adapter); // 第2轮打回
-    let task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let task = (await getTask(db, t.id))!;
     expect(task.status).toBe('implementing');
     await engineTick(db, adapter); // 第3轮 → 升级
-    task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated');
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.severity).toBe('P1');
     expect(esc.reason).toContain('连续 3 轮');
     // 人工打回（新循环基线）→ 第 4、5 次拒绝不再立刻升级
@@ -81,7 +83,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     const adapter2 = fakeAdapter({ runReviewer: async () => ({ passed: false, comments: `新循环第${++rejectCount}轮` }) });
     await engineTick(db, adapter2);
     await engineTick(db, adapter2);
-    task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    task = (await getTask(db, t.id))!;
     expect(task.status).toBe('implementing'); // 未再升级
   });
 
@@ -90,11 +92,11 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     const adapter = fakeAdapter({ runSelfCheck: async () => ({ passed: false, detail: 'typecheck error' }) });
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter);
-    let task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let task = (await getTask(db, t.id))!;
     expect(task.status).toBe('implementing');
     expect(task.retries).toBe(1);
     await engineTick(db, adapter);
-    task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated');
   });
 
@@ -107,9 +109,9 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     });
     const t = await createTask(db, '示例', '验收');
     // 直接置 reviewing 测该分支
-    await db.sql`UPDATE tasks SET status = 'reviewing' WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { status: 'reviewing' });
     await engineTick(db, adapter);
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated');
     expect(reviewerCalled).toBe(false);
   });
@@ -137,11 +139,12 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     });
     const t = await createTask(db, '小改动', '验收');
     const r = await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('merged');
     expect(task.merge_commit).toBe('abc123def456');
     expect(merges).toHaveLength(1);
-    const ev = (await db.sql`SELECT payload FROM events WHERE kind='state_change' AND payload LIKE ${'%"auto":true%'}`)[0] as any;
+    const ev = (await db.d.select({ payload: db.t.events.payload }).from(db.t.events)
+      .where(and(eq(db.t.events.kind, 'state_change'), like(db.t.events.payload, '%"auto":true%'))))[0]!;
     expect(ev).toBeTruthy();
     expect(r.log.some(l => l.includes('T0 自动合并'))).toBe(true);
   });
@@ -163,9 +166,9 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     });
     const t = await createTask(db, '双自愈改 roles', '验收');
     await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated'); // P2 叫人
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.severity).toBe('P2');
     const reason = String(esc.reason);
     expect(reason).toContain('预检发现合并冲突'); // 人话直达升级流
@@ -182,7 +185,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
     });
     const t = await createTask(db, '依赖变更', '验收');
     await engineTick(db, adapter, { autoMerge: true, sensitivePaths: ['package.json'], maxAutoDiffChars: 20_000 });
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('awaiting_merge'); // 敏感路径 → 人签
   });
 });
@@ -209,7 +212,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
   }
 
   async function taskOf(db: DB, id: string) {
-    return (await db.sql`SELECT * FROM tasks WHERE id = ${id}`)[0] as any;
+    return (await getTask(db, id))!;
   }
 
   it(`T0 环境性失败（主树脏/EOF 假脏家族）自动重试：第 1-${MAX_MERGE_RETRIES} 次失败不升级，期间任务保持原态，重试中成功即 merged 且计数归零`, async () => {
@@ -221,7 +224,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
     expect(task.status).toBe('merged'); // 第 1/2 次失败被自动重试消化，未升级
     expect(task.merge_commit).toBe('retrymerge01');
     expect(task.merge_retries).toBe(0); // 成功归零
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM escalations`)[0]).toMatchObject({ c: 0 });
+    expect(await countRows(db, db.t.escalations)).toBe(0);
     expect(r.escalated).toBe(0);
     expect(r.log.some(l => l.includes('环境故障') && l.includes('自动重试'))).toBe(true); // 重试留痕
   });
@@ -234,14 +237,15 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
     const task = await taskOf(db, t.id);
     expect(task.status).toBe('escalated');
     expect(task.merge_retries).toBe(3); // 预算烧满才升级
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.severity).toBe('P2');
     const reason = String(esc.reason);
     expect(reason).toContain('环境故障'); // 验收口径：升级理由标环境故障
     expect(reason).toContain('重试合并');
     expect(reason).toContain('主工作树');
     expect(reason).not.toMatch(/resume|打回/); // 不是叫人打回施工
-    const brief = (await db.sql`SELECT actions FROM briefs WHERE title LIKE ${'[P2]%'} AND actions IS NOT NULL`)[0] as any;
+    const brief = (await db.d.select({ actions: db.t.briefs.actions }).from(db.t.briefs)
+      .where(and(like(db.t.briefs.title, '[P2]%'), isNotNull(db.t.briefs.actions))))[0]!;
     expect(String(brief.actions)).toContain('重试合并'); // 战报处置指向重试合并
     expect(String(brief.actions)).not.toMatch(/resume|打回/);
   });
@@ -254,7 +258,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
     const task = await taskOf(db, t.id);
     expect(task.status).toBe('escalated'); // 冲突无重试意义，直达升级
     expect(task.merge_retries).toBe(0); // 预算未烧
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(String(esc.reason)).toContain('内容冲突');
     expect(String(esc.reason)).toContain('roles.ts');
     expect(String(esc.reason)).not.toContain('Command failed');
@@ -263,7 +267,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
   it('mergeWithRetry 中间态：签字轨（awaiting_merge）两次 env 失败后仍停原态，重试点不迁移不升级', async () => {
     const db = await memDb();
     const t = await createTask(db, '示例', '验收');
-    await db.sql`UPDATE tasks SET status='awaiting_merge' WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { status: 'awaiting_merge' });
     const seenStatuses: string[] = [];
     let calls = 0;
     const r = await mergeWithRetry(db, t.id, async () => {
@@ -278,7 +282,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
     expect(calls).toBe(3);
     expect(seenStatuses).toEqual(['awaiting_merge', 'awaiting_merge']); // 失败间隙不升级不迁移
     expect((await taskOf(db, t.id)).merge_retries).toBe(0);
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM escalations`)[0]).toMatchObject({ c: 0 });
+    expect(await countRows(db, db.t.escalations)).toBe(0);
   });
 });
 
@@ -287,7 +291,7 @@ describe('军团化 M1：工作流换装', () => {
     const db = await memDb(); // 无 init、无 profiles——纯默认卡解析
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, fakeAdapter());
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.planner_profile_id).toBe('planner');
     expect(task.implementer_profile_id).toBe('implementer');
     expect(task.reviewer_profile_id).toBe('reviewer');
@@ -307,9 +311,9 @@ describe('军团化 M1：工作流换装', () => {
     const adapter = fakeAdapter({ runReviewer: async () => ({ passed: false, comments: '不行' }) });
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20_000, workflow: { ...DEFAULT_WORKFLOW_SLOTS, reviewRejectCap: 1 } });
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated');
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.reason).toContain('连续 1 轮');
   });
 
@@ -324,7 +328,7 @@ describe('军团化 M1：工作流换装', () => {
       autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000,
       workflow: { ...DEFAULT_WORKFLOW_SLOTS, humanGates: ['post_review'] },
     });
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('awaiting_merge');
     expect(merged).toBe(0); // T0 被人闸硬断，mergeTask 根本没被调
     expect(r.log.some(l => l.includes('人闸 post_review'))).toBe(true);
@@ -381,24 +385,24 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     const parent = await createTask(db, '大任务', '粗验收');
     const r = await engineTick(db, adapter, pmPolicy());
     // 第一段：草案落档，不建子单
-    let p = (await db.sql`SELECT * FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    let p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('awaiting_decompose');
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE parent_task_id = ${parent.id}`)[0] as any).toMatchObject({ c: 0 });
+    expect(await countRows(db, db.t.tasks, eq(db.t.tasks.parent_task_id, parent.id))).toBe(0);
     const draft = (await latestDecomposeDraft(db, parent.id))!;
     expect(draft.reason).toContain('任务过大');
     expect(draft.subtasks).toHaveLength(2);
     expect(r.log.some(l => l.includes('草案落档'))).toBe(true);
     // 空子单父单不会被 closeFinishedParents 误关（awaiting_decompose 不在其扫描范围）
     await engineTick(db, adapter, pmPolicy());
-    p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('awaiting_decompose');
     // 第二段：人审放行 → 子单落地 + 父单转容器
     const res = await resolveDecompose(db, parent.id, 'approve');
     expect(res.outcome).toBe('approved');
     expect(res.children).toHaveLength(2);
-    p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('blocked');
-    const kids = (await db.sql`SELECT * FROM tasks WHERE parent_task_id = ${parent.id} ORDER BY title`) as any[];
+    const kids = await db.d.select().from(db.t.tasks).where(eq(db.t.tasks.parent_task_id, parent.id)).orderBy(asc(db.t.tasks.title));
     expect(kids[0].parent_task_id).toBe(parent.id);
   });
 
@@ -420,7 +424,7 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
       { title: '子C（人加）', acceptanceCriteria: '验收C' },
     ]);
     expect(res.children).toHaveLength(2);
-    const kids = (await db.sql`SELECT title FROM tasks WHERE parent_task_id = ${parent.id} ORDER BY title`) as any[];
+    const kids = await db.d.select({ title: db.t.tasks.title }).from(db.t.tasks).where(eq(db.t.tasks.parent_task_id, parent.id)).orderBy(asc(db.t.tasks.title));
     expect(kids.map(k => k.title)).toEqual(['子A（人改）', '子C（人加）']);
     expect((await listEvents(db, parent.id)).some(e => e.kind === 'gate_result' && String((e.payload as any).gate) === 'decompose_review')).toBe(true);
   });
@@ -434,9 +438,9 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     await transitionTask(db, parent.id, 'awaiting_decompose');
     const res = await resolveDecompose(db, parent.id, 'reject');
     expect(res.outcome).toBe('rejected');
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    const p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('escalated');
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE parent_task_id = ${parent.id}`)[0] as any).toMatchObject({ c: 0 });
+    expect(await countRows(db, db.t.tasks, eq(db.t.tasks.parent_task_id, parent.id))).toBe(0);
   });
 
   it('裁决幂等守卫：非 awaiting_decompose 态调 resolveDecompose 抛人话', async () => {
@@ -462,9 +466,9 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     const adapter = fakeAdapter({ runDecompose: async () => ({ action: 'reject', reason: '验收标准无边界不可验证', subtasks: [] }) });
     const t = await createTask(db, '软任务', '做好一点');
     const r = await engineTick(db, adapter, pmPolicy());
-    const task = (await db.sql`SELECT * FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated');
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.reason).toContain('PM 初审打回');
     expect(r.escalated).toBe(1);
   });
@@ -479,13 +483,13 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     await engineTick(db, adapter, pmPolicy()); // 草案落档
     await resolveDecompose(db, parent.id, 'approve'); // 人审放行 → 2 子单，父单 blocked
     // 子A 子B 走完链路到 awaiting_merge，人工直书 merged（绕过 git，测试只关心聚合语义）
-    await db.sql`UPDATE tasks SET status='merged' WHERE parent_task_id = ${parent.id} AND title='子A'`;
+    await db.d.update(db.t.tasks).set({ status: 'merged' }).where(and(eq(db.t.tasks.parent_task_id, parent.id), eq(db.t.tasks.title, '子A')));
     let r = await engineTick(db, adapter, pmPolicy()); // 只有一半 → 不收官
-    let p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    let p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('blocked');
-    await db.sql`UPDATE tasks SET status='merged' WHERE parent_task_id = ${parent.id} AND title='子B'`;
+    await db.d.update(db.t.tasks).set({ status: 'merged' }).where(and(eq(db.t.tasks.parent_task_id, parent.id), eq(db.t.tasks.title, '子B')));
     r = await engineTick(db, adapter, pmPolicy()); // 全合入 → 收官
-    p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('merged');
     expect(r.log.some(l => l.includes('父单收官：子单 2/2'))).toBe(true);
   });
@@ -503,10 +507,10 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     const parent = await createTask(db, '大任务', '粗验收');
     await engineTick(db, adapter, pmPolicy()); // 草案落档
     await resolveDecompose(db, parent.id, 'approve'); // 放行 → 拆出子A
-    const child = (await db.sql`SELECT id FROM tasks WHERE parent_task_id = ${parent.id}`)[0] as any;
+    const child = (await db.d.select({ id: db.t.tasks.id }).from(db.t.tasks).where(eq(db.t.tasks.parent_task_id, parent.id)))[0]!;
     await engineTick(db, adapter, pmPolicy()); // 子A 进 planning——PM 不再介入
     expect(decomposeCalls).toEqual([parent.id]); // 只有父单被 PM 审过
-    const c = (await db.sql`SELECT status FROM tasks WHERE id = ${child.id}`)[0] as any;
+    const c = (await getTask(db, child.id))!;
     expect(c.status).toBe('awaiting_merge'); // 子A 正常走完链
   });
 
@@ -517,7 +521,7 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20_000 }); // 无 pm
     expect(called).toBe(false);
-    const task = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('awaiting_merge');
   });
 });
@@ -543,7 +547,7 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
   async function seedSplitParent(db: DB, adapter: EngineAdapter, parentLegacy: boolean) {
     await syncAgentCards(db, [{ slug: 'pm-01', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3' }]);
     const parent = await createTask(db, '大任务', '粗验收');
-    if (parentLegacy) await db.sql`UPDATE tasks SET external_ref='plane:i1' WHERE id=${parent.id}`;
+    if (parentLegacy) await patchTask(db, parent.id, { external_ref: 'plane:i1' });
     await engineTick(db, adapter, pmPolicy()); // PM 草案落档
     await resolveDecompose(db, parent.id, 'approve'); // 放行 → 2 子单，父单 blocked
     return parent;
@@ -552,10 +556,10 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
   it('拆解放行建的是本地子单：external_ref 全空（无外部回灌）', async () => {
     const db = await memDb();
     const parent = await seedSplitParent(db, splitAdapter(), false);
-    const kids = (await db.sql`SELECT external_ref FROM tasks WHERE parent_task_id = ${parent.id}`) as any[];
+    const kids = await db.d.select({ external_ref: db.t.tasks.external_ref }).from(db.t.tasks).where(eq(db.t.tasks.parent_task_id, parent.id));
     expect(kids).toHaveLength(2);
     expect(kids.every(k => k.external_ref === null)).toBe(true); // 本地单不带外部指针
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    const p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('blocked');
   });
 
@@ -563,9 +567,9 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
     const db = await memDb();
     const adapter = splitAdapter();
     const parent = await seedSplitParent(db, adapter, true); // 存量 plane: 行——收官不得因遗留指针外呼/报错
-    await db.sql`UPDATE tasks SET status='merged' WHERE parent_task_id = ${parent.id}`; // 人工直书终态（只关心聚合语义）
+    await db.d.update(db.t.tasks).set({ status: 'merged' }).where(eq(db.t.tasks.parent_task_id, parent.id)); // 人工直书终态（只关心聚合语义）
     const r = await engineTick(db, adapter, pmPolicy());
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    const p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('merged'); // 引擎关单照旧
     expect(r.log.some(l => l.includes('父单收官：子单 2/2'))).toBe(true);
     expect(r.log.some(l => l.includes('Plane'))).toBe(false); // 无回写留痕（轨已删）
@@ -575,9 +579,9 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
     const db = await memDb();
     const adapter = splitAdapter();
     const parent = await seedSplitParent(db, adapter, false);
-    await db.sql`UPDATE tasks SET status='merged' WHERE parent_task_id = ${parent.id} AND title='子A'`;
+    await db.d.update(db.t.tasks).set({ status: 'merged' }).where(and(eq(db.t.tasks.parent_task_id, parent.id), eq(db.t.tasks.title, '子A')));
     const r = await engineTick(db, adapter, pmPolicy());
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${parent.id}`)[0] as any;
+    const p = (await getTask(db, parent.id))!;
     expect(p.status).toBe('blocked');
     expect(r.log.some(l => l.includes('父单收官'))).toBe(false);
   });
@@ -759,9 +763,9 @@ describe('合并幂等闸（任务级并发保护）', () => {
   async function greenAwaitingMerge(db: DB, title = '示例'): Promise<string> {
     const t = await createTask(db, title, '验收');
     for (const g of ['self_check', 'rerun', 'review']) {
-      await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${t.id}, ${'gate_result'}, ${JSON.stringify({ gate: g, passed: true })}, ${new Date().toISOString()})`;
+      await insertEvent(db, t.id, 'gate_result', { gate: g, passed: true });
     }
-    await db.sql`UPDATE tasks SET status=${'awaiting_merge'} WHERE id=${t.id}`;
+    await patchTask(db, t.id, { status: 'awaiting_merge' });
     return t.id;
   }
 
@@ -771,10 +775,9 @@ describe('合并幂等闸（任务级并发保护）', () => {
     const release = await acquireMergeLease(db, id); // 模拟 CLI 进程正在合并该任务
     await expect(mergeAndCloseAsync(db, noCfg, id)).rejects.toBeInstanceOf(MergeInProgressError);
     await expect(mergeAndCloseAsync(db, noCfg, id)).rejects.toThrow(/合并中/);
-    const task = ((await db.sql`SELECT status FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
+    const task = (await getTask(db, id))!;
     expect(task.status).toBe('awaiting_merge');
-    const esc = ((await db.sql`SELECT COUNT(*)::int c FROM escalations`) as unknown as any[])[0];
-    expect(esc.c).toBe(0);
+    expect(await countRows(db, db.t.escalations)).toBe(0);
     await release();
   });
 
@@ -793,9 +796,9 @@ describe('合并幂等闸（任务级并发保护）', () => {
     const id = await greenAwaitingMerge(db, '无分支任务');
     const cfg = { repoRoot: dir, baseBranch: 'master', checks: [] } as never;
     await expect(mergeAndCloseAsync(db, cfg, id)).rejects.toThrow(); // 真失败：git merge 无 hardesk/ 分支
-    const row = ((await db.sql`SELECT status FROM tasks WHERE id = ${id}`) as unknown as any[])[0];
+    const row = (await getTask(db, id))!;
     expect(row.status).toBe('escalated'); // 真失败仍走 C-004 升级，不被 409 闸吞掉
-    const esc = ((await db.sql`SELECT severity FROM escalations ORDER BY created_at DESC LIMIT 1`) as unknown as any[])[0];
+    const esc = (await db.d.select({ severity: db.t.escalations.severity }).from(db.t.escalations).orderBy(desc(db.t.escalations.created_at)).limit(1))[0]!;
     expect(esc.severity).toBe('P2');
     const release2 = await acquireMergeLease(db, id); // finally 已放锁：可再拿
     await release2();
@@ -817,10 +820,9 @@ describe('合并幂等闸（任务级并发保护）', () => {
     });
     const t = await createTask(db, '小改动', '验收');
     const r = await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
-    const task = ((await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`) as unknown as any[])[0];
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('reviewing'); // 未 merged、未 escalated：hold 等下一拍
-    const esc = ((await db.sql`SELECT COUNT(*)::int c FROM escalations`) as unknown as any[])[0];
-    expect(esc.c).toBe(0); // 撞闸 ≠ 合并失败，绝不假 P2
+    expect(await countRows(db, db.t.escalations)).toBe(0); // 撞闸 ≠ 合并失败，绝不假 P2
     expect(r.log.some(l => l.includes('合并中'))).toBe(true); // 看板可分辨「在合并」
   });
 });

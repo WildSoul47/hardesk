@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { and, eq, sql } from 'drizzle-orm';
 import { openDb, syncAgentCards, listAgents, getAgent, defaultAgentCards, type AgentCardDecl, type DB } from '../db.js';
 import { createHarness } from '../harness/adapter.js';
 import { shutdownPool } from '../db/pg.js';
@@ -21,7 +22,8 @@ describe('agents 表 DDL 与同步', () => {
     const { dir, db } = await tmpDb();
     await db.close();
     const db2 = await openDb(path.join(dir, 'state.db')); // 第二次开机
-    const tables = (await db2.sql`SELECT table_name FROM information_schema.tables WHERE table_schema = ${db2.schema} AND table_name = 'agents'`) as unknown as any[];
+    const tables = await db2.d.select({ name: sql<string>`table_name` }).from(sql`information_schema.tables`)
+      .where(and(eq(sql`table_schema`, db2.schema), eq(sql`table_name`, 'agents')));
     expect(tables.length).toBe(1);
     await db2.close();
   });
@@ -30,8 +32,7 @@ describe('agents 表 DDL 与同步', () => {
     const { db } = await tmpDb();
     // 手插一张 local 试验卡（模拟 DB 手工添加）
     const now = new Date().toISOString();
-    await db.sql`INSERT INTO agents (slug, name, role, model_ref, source, status, created_at, updated_at)
-      VALUES ('lab-rat', '试验卡', 'scout', 'glm-5.3-flash', 'local', 'active', ${now}, ${now})`;
+    await db.d.insert(db.t.agents).values({ slug: 'lab-rat', name: '试验卡', role: 'scout', model_ref: 'glm-5.3-flash', source: 'local', status: 'active', created_at: now, updated_at: now });
 
     const decl: AgentCardDecl[] = [{ slug: 'red-team', name: '红队评审', role: 'reviewer', modelRef: 'glm-5.3' }];
     await syncAgentCards(db, decl);
@@ -116,8 +117,7 @@ describe('卡生命周期（M12：declared 不再声明→删；local 永不动�
     const { db } = await tmpDb();
     await syncAgentCards(db, [{ slug: 'a-1', name: '卡一', role: 'reviewer', modelRef: 'glm-5.3' }, { slug: 'b-2', name: '卡二', role: 'reviewer', modelRef: 'glm-5.3' }]);
     const now = new Date().toISOString();
-    await db.sql`INSERT INTO agents (slug, name, role, model_ref, source, status, created_at, updated_at)
-      VALUES ('lab-rat', '试验卡', 'scout', 'glm-5.3-flash', 'local', 'active', ${now}, ${now})`;
+    await db.d.insert(db.t.agents).values({ slug: 'lab-rat', name: '试验卡', role: 'scout', model_ref: 'glm-5.3-flash', source: 'local', status: 'active', created_at: now, updated_at: now });
     await syncAgentCards(db, [{ slug: 'b-2', name: '卡二', role: 'reviewer', modelRef: 'glm-5.3' }]);
     expect(await getAgent(db, 'a-1')).toBeUndefined(); // 不再声明 → 删
     expect(await getAgent(db, 'b-2')).toBeDefined(); // 仍声明 → 留

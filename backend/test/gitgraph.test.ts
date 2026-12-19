@@ -33,8 +33,10 @@ async function fixtureRepo(db: DB): Promise<string> {
   }
   // 夹具库补两张对应任务行（id8 前缀映射用）
   const now = new Date().toISOString();
-  await db.sql`INSERT INTO tasks (id, title, acceptance_criteria, status, retries, created_at, updated_at) VALUES (${'aaaaaaaa-0000-0000-0000-000000000001'}, ${'任务A'}, ${'验收'}, ${'merged'}, ${0}, ${now}, ${now})`;
-  await db.sql`INSERT INTO tasks (id, title, acceptance_criteria, status, retries, created_at, updated_at) VALUES (${'bbbbbbbb-0000-0000-0000-000000000002'}, ${'任务B'}, ${'验收'}, ${'merged'}, ${0}, ${now}, ${now})`;
+  await db.d.insert(db.t.tasks).values([
+    { id: 'aaaaaaaa-0000-0000-0000-000000000001', title: '任务A', acceptance_criteria: '验收', status: 'merged', retries: 0, created_at: now, updated_at: now },
+    { id: 'bbbbbbbb-0000-0000-0000-000000000002', title: '任务B', acceptance_criteria: '验收', status: 'merged', retries: 0, created_at: now, updated_at: now },
+  ]);
   return repo;
 }
 

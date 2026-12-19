@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb, syncAgentCards, listBriefs, getTask, listEvents } from '../db.js';
+import { patchTask } from './db-fixture.js';
 import { createTask, engineTick, resolveDecompose, resolveNovel, latestDecomposeDraft, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { shutdownPool } from '../db/pg.js';
 
@@ -76,7 +77,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     const db = await openDb(':memory:');
     const t = await createTask(db, '示例单', '验收');
     const r = await engineTick(db, fakeAdapter(), autoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
     expect(r.log.some(l => l.includes('T0 自动合并'))).toBe(true);
@@ -89,11 +90,11 @@ describe('Slice 3a：DAG 驱动执行', () => {
     let call = 0;
     const adapter = fakeAdapter({ runReviewer: async () => (call++ === 0 ? { passed: false, comments: '第一轮打回：X 不对' } : { passed: true, comments: '改好了' }) });
     await engineTick(db, adapter, noAutoPolicy, { repoRoot: repo });
-    const mid = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const mid = (await getTask(db, t.id))!;
     expect(mid.status).toBe('implementing');
     expect(mid.station).toBe('施工');
     await engineTick(db, adapter, noAutoPolicy, { repoRoot: repo });
-    const end = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const end = (await getTask(db, t.id))!;
     expect(end.status).toBe('awaiting_merge');
     expect(end.station).toBe('合并');
   });
@@ -196,10 +197,10 @@ describe('Slice 3a：DAG 驱动执行', () => {
       runDecompose: async () => ({ action: 'split', reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] }),
     });
     await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo });
-    let row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let row = (await getTask(db, t.id))!;
     expect(row.status).toBe('awaiting_decompose');
     await resolveDecompose(db, t.id, 'approve', undefined, repo);
-    row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.status).toBe('blocked');
   });
 
@@ -219,11 +220,11 @@ describe('Slice 3a：DAG 驱动执行', () => {
     const t = await createTask(db, '写产品文案', '①改 README 语气');
     await engineTick(db, adapter, { ...autoPolicy, pm: 'pm' }, { repoRoot: repo }); // 第一拍：PM 选 copy 即停（不跨图串门）
     expect((seen[0] as any[]).map((w: any) => w.file)).toEqual(['copy', 'dev']);
-    let row = (await db.sql`SELECT workflow, status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let row = (await getTask(db, t.id))!;
     expect(row.workflow).toBe('copy');
     expect(row.status).toBe('planning'); // 换线停拍
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 第二拍：按 copy 图走完
-    row = (await db.sql`SELECT workflow, status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
   });
@@ -238,7 +239,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     const t = await createTask(db, '回退单', '验收');
     const r = await engineTick(db, fakeAdapter(), noAutoPolicy, { repoRoot: repo });
     expect(r.log.some(l => l.includes('解析失败'))).toBe(true);
-    const row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('awaiting_merge');
     expect(row.station).toBe(null);
   });
@@ -247,9 +248,9 @@ describe('Slice 3a：DAG 驱动执行', () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
     const t = await createTask(db, '存量单', '验收');
-    await db.sql`UPDATE tasks SET status='planning' WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { status: 'planning' });
     await engineTick(db, fakeAdapter(), noAutoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('awaiting_merge');
     expect(row.station).toBe('合并');
   });
@@ -279,7 +280,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     });
     const t = await createTask(db, '搭视频剪辑阵列', '验收');
     await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo });
-    const row = (await db.sql`SELECT status, workflow, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('awaiting_decompose'); // 复用拆解闸人审 hold 位
     expect(row.workflow).toBe(null); // 不硬塞管线：workflow 不落库
     const draft = await latestDecomposeDraft(db, t.id);
@@ -302,11 +303,11 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo }); // novel hold
     const r = await resolveNovel(db, t.id, { kind: 'route', workflow: 'copy' }, repo);
     expect(r.outcome).toBe('routed');
-    let row = (await db.sql`SELECT status, workflow FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let row = (await getTask(db, t.id))!;
     expect(row.status).toBe('planning');
     expect(row.workflow).toBe('copy');
     await engineTick(db, adapter, { ...autoPolicy, pm: 'pm' }, { repoRoot: repo }); // 强行路由后走完
-    row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
     expect(decomposeCalls).toBe(1); // 强行路由=人拍板，PM 不重审（novel 判定不再拦截）
@@ -323,10 +324,10 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo });
     const r = await resolveNovel(db, t.id, { kind: 'assemble' }, repo);
     expect(r.outcome).toBe('assembling');
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('awaiting_decompose'); // 原单保持 hold：新阵列落地后回此强行路由
     expect(r.childTaskId).toBeTruthy();
-    const kid = (await db.sql`SELECT title, acceptance_criteria FROM tasks WHERE id = ${r.childTaskId!}`)[0] as any;
+    const kid = (await getTask(db, r.childTaskId!))!;
     expect(kid.title).toContain('起草新阵列');
     expect(kid.acceptance_criteria).toContain(t.title); // 编排官单带原单需求
     expect(kid.acceptance_criteria).toContain(t.id.slice(0, 8)); // 落地后回强行路由的衔接锚
@@ -343,7 +344,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     await engineTick(db, adapter, { ...noAutoPolicy, pm: 'pm' }, { repoRoot: repo });
     const r = await resolveNovel(db, t.id, { kind: 'discard' }, repo);
     expect(r.outcome).toBe('discarded');
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('abandoned');
     expect((await listBriefs(db, { status: 'open' })).some(b => b.task_id === t.id)).toBe(false); // 需阵列组装战报随处置闭环
   });
@@ -374,11 +375,11 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
     });
     const t = await createTask(db, '写产品文案', '①改 README 语气');
     await engineTick(db, adapter, { ...autoPolicy, pm: 'pm' }, { repoRoot: repo }); // 第一拍：选 copy 即停（不跨图串门）
-    let row = (await db.sql`SELECT workflow, status FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let row = (await getTask(db, t.id))!;
     expect(row.workflow).toBe('copy');
     expect(row.status).toBe('planning'); // 换线停拍（与无 fit 旧形态同拍）
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 第二拍：按 copy 图走完
-    row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
   });

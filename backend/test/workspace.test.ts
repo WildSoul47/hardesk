@@ -26,7 +26,7 @@ async function gitRepo(withTask?: string): Promise<string> {
   if (withTask) {
     const db = await openDb(path.join(repo, '.hardesk', 'state.db'));
     const now = new Date().toISOString();
-    await db.sql`INSERT INTO tasks (id, title, acceptance_criteria, status, retries, created_at, updated_at) VALUES (${withTask}, ${withTask + ' 的任务'}, ${'验收'}, ${'merged'}, ${0}, ${now}, ${now})`;
+    await db.d.insert(db.t.tasks).values({ id: withTask, title: `${withTask} 的任务`, acceptance_criteria: '验收', status: 'merged', retries: 0, created_at: now, updated_at: now });
     await db.close();
   }
   return repo;

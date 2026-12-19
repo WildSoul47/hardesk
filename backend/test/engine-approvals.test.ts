@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDb, insertEvent, listEvents, type DB } from '../db.js';
+import { countRows, patchTask, taskField } from './db-fixture.js';
 import { createTask, transitionTask, escalateTask, resolveDecompose, resolveNovel, mergeAndCloseAsync, retryTaskMerge, recordHumanDecision, type HumanActor } from '../engine.js';
 import { shutdownPool, pgLeaseStats } from '../db/pg.js';
 import type { RepoConfig } from '../worktree.js';
@@ -27,10 +29,9 @@ afterAll(async () => { await shutdownPool(); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const actorOf = (db: DB, userId = 'user-stable-1'): HumanActor => ({ userId, project: db.schema });
 
-/** 人工决策审计行读取（kind 不在 EventRow 联合类型内——raw SQL 读，不与 listEvents 的 kind 比对） */
+/** 人工决策审计行读取（按 id 升序；payload 读出即解析） */
 async function decisionsOf(db: DB, taskId: string): Promise<Record<string, unknown>[]> {
-  const rows = (await db.sql`SELECT payload FROM events WHERE task_id = ${taskId} AND kind = 'human_decision' ORDER BY id`) as unknown as { payload: string }[];
-  return rows.map(r => JSON.parse(r.payload) as Record<string, unknown>);
+  return (await listEvents(db, taskId, 'human_decision')).map(e => e.payload);
 }
 
 /** 拆解草案直落档 + 父单进 awaiting_decompose（照 engine.test.ts 的公开接口惯例） */
@@ -54,8 +55,7 @@ describe('resolveDecompose：人工裁决审计 + 单事务原子 + 并发串行
     const res = await resolveDecompose(db, id, 'approve', undefined, undefined, actorOf(db));
     expect(res.outcome).toBe('approved');
     expect(res.children).toHaveLength(2);
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${id}`)[0] as any;
-    expect(p.status).toBe('blocked');
+    expect(await taskField(db, id, 'status')).toBe('blocked');
     // 既有闸留痕不动（自动化闸语义保持——审计另立一行，不冒充闸）
     expect((await listEvents(db, id)).some(e => e.kind === 'gate_result' && String((e.payload as any).gate) === 'decompose_review')).toBe(true);
     const rows = await decisionsOf(db, id);
@@ -69,9 +69,8 @@ describe('resolveDecompose：人工裁决审计 + 单事务原子 + 并发串行
     const id = await awaitingDecomposeWithDraft(db, [{ title: '子A', acceptanceCriteria: '验收A' }]);
     const res = await resolveDecompose(db, id, 'reject', undefined, undefined, actorOf(db, 'user-2'));
     expect(res.outcome).toBe('rejected');
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${id}`)[0] as any;
-    expect(p.status).toBe('escalated');
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM tasks WHERE parent_task_id = ${id}`)[0] as any).toMatchObject({ c: 0 });
+    expect(await taskField(db, id, 'status')).toBe('escalated');
+    expect(await countRows(db, db.t.tasks, eq(db.t.tasks.parent_task_id, id))).toBe(0);
     const rows = await decisionsOf(db, id);
     expect(rows).toEqual([{ action: 'decompose_reject', userId: 'user-2', project: db.schema }]);
   });
@@ -81,8 +80,7 @@ describe('resolveDecompose：人工裁决审计 + 单事务原子 + 并发串行
     const id = await awaitingDecomposeWithDraft(db, [{ title: '子A', acceptanceCriteria: '验收A' }]);
     const res = await resolveDecompose(db, id, 'approve'); // 老签名照常
     expect(res.outcome).toBe('approved');
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${id}`)[0] as any;
-    expect(p.status).toBe('blocked');
+    expect(await taskField(db, id, 'status')).toBe('blocked');
     expect(await decisionsOf(db, id)).toHaveLength(0);
   });
 
@@ -100,16 +98,17 @@ describe('resolveDecompose：人工裁决审计 + 单事务原子 + 并发串行
     const loser = settled.find(r => r.status === 'rejected') as PromiseRejectedResult;
     expect(String((loser.reason as Error).message)).toMatch(/仅「等拆解」态可裁决/); // 后到者=幂等守卫人话拒
     const winner = (settled.find(r => r.status === 'fulfilled') as PromiseFulfilledResult<Awaited<ReturnType<typeof resolveDecompose>>>).value;
-    const p = (await db.sql`SELECT status FROM tasks WHERE id = ${id}`)[0] as any;
-    const kids = (await db.sql`SELECT id FROM tasks WHERE parent_task_id = ${id}`) as unknown as { id: string }[];
+    const status = await taskField(db, id, 'status');
+    const tk = db.t.tasks;
+    const kids = await db.d.select({ id: tk.id }).from(tk).where(eq(tk.parent_task_id, id));
     const rows = await decisionsOf(db, id);
     expect(rows).toHaveLength(1); // 恰一行人工审计（胜者）；败者整笔回滚零残笔
     if (winner.outcome === 'approved') {
-      expect(p.status).toBe('blocked');
+      expect(status).toBe('blocked');
       expect(kids).toHaveLength(winner.children.length); // 子单与放行一致——无双份子单、无双份升级
       expect(rows[0]).toMatchObject({ action: 'decompose_approve', userId: 'user-stable-1' });
     } else {
-      expect(p.status).toBe('escalated');
+      expect(status).toBe('escalated');
       expect(kids).toHaveLength(0);
       expect(rows[0]).toMatchObject({ action: 'decompose_reject', userId: 'user-2' });
     }
@@ -182,7 +181,7 @@ describe('resolveNovel：三处置各记实举审计行', () => {
     const t3 = await seedNovel(db);
     const r3 = await resolveNovel(db, t3, { kind: 'discard' }, repo, actorOf(db, 'user-d'));
     expect(r3.outcome).toBe('discarded');
-    expect((await db.sql`SELECT status FROM tasks WHERE id = ${t3}`)[0] as any).toMatchObject({ status: 'abandoned' });
+    expect(await taskField(db, t3, 'status')).toBe('abandoned');
     expect(await decisionsOf(db, t3)).toEqual([{ action: 'novel_discard', userId: 'user-d', project: db.schema }]);
 
     const t4 = await seedNovel(db);
@@ -218,7 +217,7 @@ async function makeSignRepo(branch: string): Promise<{ repo: string }> {
 
 /** 任务直落 awaiting_merge + 三闸全绿（绕过引擎推进，只测合并闭环；merge-close.test.ts 同款） */
 async function greenAwaitingMerge(db: DB, taskId: string): Promise<void> {
-  await db.sql`UPDATE tasks SET status='awaiting_merge' WHERE id = ${taskId}`;
+  await patchTask(db, taskId, { status: 'awaiting_merge' });
   for (const gate of ['self_check', 'rerun', 'review']) {
     await insertEvent(db, taskId, 'gate_result', { gate, passed: true, detail: '绿' });
   }
@@ -235,7 +234,7 @@ describe('mergeAndCloseAsync / retryTaskMerge：签字审计（实合成功才�
     await greenAwaitingMerge(db, t1.id);
     const r1 = await mergeAndCloseAsync(db, cfgOf(repo1), t1.id, actorOf(db));
     expect(r1.mergeCommit).toBeTruthy();
-    expect((await db.sql`SELECT status FROM tasks WHERE id = ${t1.id}`)[0] as any).toMatchObject({ status: 'merged' });
+    expect(await taskField(db, t1.id, 'status')).toBe('merged');
     expect(await decisionsOf(db, t1.id)).toEqual([
       { action: 'merge_sign', userId: 'user-stable-1', project: db.schema, mergeCommit: r1.mergeCommit },
     ]);
@@ -254,8 +253,7 @@ describe('mergeAndCloseAsync / retryTaskMerge：签字审计（实合成功才�
     await greenAwaitingMerge(db, t.id);
     writeFileSync(path.join(repo, 'roles.ts'), 'export const ROLES = ["pm"];\nexport const LOCAL_EDIT = 1;\n'); // 主树真脏
     await expect(mergeAndCloseAsync(db, cfgOf(repo), t.id, actorOf(db))).rejects.toThrow(/主工作树有未提交改动/);
-    const task = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(task.status).toBe('escalated'); // 既有升级轨不动
+    expect(await taskField(db, t.id, 'status')).toBe('escalated'); // 既有升级轨不动
     expect(await decisionsOf(db, t.id)).toHaveLength(0); // 失败不记成功
   }, 60_000);
 
@@ -269,7 +267,7 @@ describe('mergeAndCloseAsync / retryTaskMerge：签字审计（实合成功才�
     await exec('git', ['checkout', '--', 'roles.ts'], { cwd: repo }); // 环境复原（人处置）
     const { mergeCommit } = await retryTaskMerge(db, cfgOf(repo), t.id, actorOf(db, 'user-retry'));
     expect(mergeCommit).toBeTruthy();
-    expect((await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any).toMatchObject({ status: 'merged' });
+    expect(await taskField(db, t.id, 'status')).toBe('merged');
     expect(await decisionsOf(db, t.id)).toEqual([
       { action: 'retry_merge', userId: 'user-retry', project: db.schema, mergeCommit },
     ]); // 一次人审动作一行——内层 merge 不双计 merge_sign
@@ -282,15 +280,15 @@ describe('recordHumanDecision：审计 primitive 合同', () => {
   it('动作+稳定身份+detail 摊平入档；legion 级（task_id=legion）可落', async () => {
     const db = await openDb(':memory:');
     await recordHumanDecision(db, 'legion', 'resume', { userId: 'u9', project: db.schema }, { note: '定向重做' });
-    const rows = (await db.sql`SELECT payload FROM events WHERE task_id = 'legion' AND kind = 'human_decision'`) as unknown as { payload: string }[];
+    const rows = await listEvents(db, 'legion', 'human_decision');
     expect(rows).toHaveLength(1);
-    expect(JSON.parse(rows[0].payload)).toEqual({ action: 'resume', userId: 'u9', project: db.schema, note: '定向重做' });
+    expect(rows[0]!.payload).toEqual({ action: 'resume', userId: 'u9', project: db.schema, note: '定向重做' });
   });
 
   it('缺稳定身份=拒（不伪造 local 兜底——HTTP 轨必须传真实会话身份）', async () => {
     const db = await openDb(':memory:');
     await expect(recordHumanDecision(db, 'legion', 'resume', { userId: '', project: db.schema })).rejects.toThrow(/稳定身份/);
     await expect(recordHumanDecision(db, 'legion', 'resume', { userId: 'u1', project: '' })).rejects.toThrow(/稳定身份/);
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'human_decision'`)[0] as any).toMatchObject({ c: 0 });
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'human_decision'))).toBe(0);
   });
 });

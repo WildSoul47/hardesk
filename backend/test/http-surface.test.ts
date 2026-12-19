@@ -11,8 +11,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AccessError, makeIdentity, type AccessAction, type Viewer } from '../auth.js';
-import { openDb, type DB } from '../db.js';
+import { openDb, insertEvent, type DB } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
+import { patchTask } from './db-fixture.js';
 import { createTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
 import { createHardeskServer, type ServeOpts } from '../serve.js';
@@ -201,9 +202,9 @@ describe('HTTP 层③：错误码到 HTTP 状态的映射', () => {
         // 三闸绿、停在待签，另有一端持有合并租约（如 CLI 进程/另一浏览器）
         const t = await createTask(db, '合并中', '验收');
         for (const gate of ['self_check', 'rerun', 'review']) {
-          await db.sql`INSERT INTO events (task_id, kind, payload, created_at) VALUES (${t.id}, ${'gate_result'}, ${JSON.stringify({ gate, passed: true })}, ${new Date().toISOString()})`;
+          await insertEvent(db, t.id, 'gate_result', { gate, passed: true });
         }
-        await db.sql`UPDATE tasks SET status=${'awaiting_merge'} WHERE id=${t.id}`;
+        await patchTask(db, t.id, { status: 'awaiting_merge' });
         const release = await acquireMergeLease(db, t.id);
         try { return await call(base, 'POST', '/trpc/merge', { role: 'admin', body: JSON.stringify({ project: 'alpha', id: t.id }) }); }
         finally { await release(); }

@@ -9,7 +9,8 @@ import {
 } from '../ar-config.js';
 import { providerKeyRef } from '../harness/provider-config.js';
 import { openDb } from '../db.js';
-import { DATABASE_URL, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { DATABASE_URL, getIdentityDb, shutdownPool } from '../db/pg.js';
+import { identitySchema } from '../db/project-schema.js';
 import { memoryArConfigPort, providerRow, testEnv, testPillars } from './ar-config-fixture.js';
 
 const enabledSet = (pillars = testPillars(), version = 4) => ({ version, pillars, verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'admin' });
@@ -151,11 +152,12 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('PG 端口（独占�
     if (new URL(DATABASE_URL).pathname !== '/hardesk_identity_test') throw new Error('仅在一次性 hardesk_identity_test 数据库运行');
     await openDb(':memory:'); // 触发 AUTH_DDL：两张新表随建库幂等创建
     const port = pgArConfigPort();
-    const sql = getIdentitySql();
+    const db = getIdentityDb();
+    const { hardesk_ar_config: config, hardesk_ar_provider: provider } = identitySchema;
     const checks = { arbp: { hash: 'h', at: '2026-12-09T00:00:00.000Z', by: 'a', ok: true, message: 'm' } };
     try {
-      await sql`DELETE FROM public.hardesk_ar_config`;
-      await sql`DELETE FROM public.hardesk_ar_provider`;
+      await db.delete(config);
+      await db.delete(provider);
       expect(await port.read()).toEqual({ revision: 1, draft: null, enabled: null, checks: {} });
       expect(await port.update(1, { draft: testPillars(), enabled: enabledSet(testPillars(), 3), checks })).toBe(true);
       expect(await port.update(1, { draft: null, enabled: null, checks: {} })).toBe(false); // 版本号已被上一次写走
@@ -168,8 +170,8 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('PG 端口（独占�
       await port.deleteProviderRow('relay');
       expect(await port.listProviderRows()).toEqual([]);
     } finally {
-      await sql`DELETE FROM public.hardesk_ar_config`;
-      await sql`DELETE FROM public.hardesk_ar_provider`;
+      await db.delete(config);
+      await db.delete(provider);
     }
   });
 });

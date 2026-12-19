@@ -4,7 +4,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { vi, describe, expect, it, afterAll } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDb, setSetting, getSetting, type DB } from '../db.js';
+import { countRows, patchTask } from './db-fixture.js';
 import { createTask } from '../engine.js';
 import {
   HEARTBEAT_KEY,
@@ -40,7 +42,7 @@ describe('心跳（loop_heartbeat / loop_stopped）', () => {
     expect((await readHeartbeat(db, Date.parse(ts) + 5_000))?.ageMs).toBe(5_000);
     // 再写一次：settings 单键覆盖（心跳是「最新一拍」，不是流水）
     await writeHeartbeat(db);
-    const cnt = ((await db.sql`SELECT COUNT(*)::int AS c FROM settings WHERE key = ${HEARTBEAT_KEY}`) as unknown as { c: number }[])[0]!.c;
+    const cnt = await countRows(db, db.t.settings, eq(db.t.settings.key, HEARTBEAT_KEY));
     expect(cnt).toBe(1);
     // 退出留痕
     const stopped = await markLoopStopped(db);
@@ -85,8 +87,7 @@ describe('watchdog 三分支判定', () => {
     const v = await runWatchdog({ db, repoRoot: '/tmp/repo', graceMs: 60_000, spawnFn });
     expect(v).toBe('fresh');
     expect(spawnFn).not.toHaveBeenCalled();
-    const ev = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'watchdog_restart'`) as unknown as { c: number }[])[0]!;
-    expect(ev.c).toBe(0);
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'watchdog_restart'))).toBe(0);
   });
 
   it('分支 b：超时+有活单 → detached 拉起新 start（参数/选项断言）+ 事件留痕', async () => {
@@ -109,8 +110,8 @@ describe('watchdog 三分支判定', () => {
     expect(args[args.indexOf('--repo') + 1]).toBe(repo);
     expect(opts).toMatchObject({ cwd: repo, detached: true, stdio: 'ignore', shell: true });
     expect(child.unref).toHaveBeenCalledTimes(1); // 不阻塞不挂死
-    const ev = ((await db.sql`SELECT payload FROM events WHERE kind = 'watchdog_restart'`) as unknown as any[])[0]!;
-    const p = JSON.parse(ev.payload);
+    const ev = db.t.events;
+    const p = JSON.parse((await db.d.select({ payload: ev.payload }).from(ev).where(eq(ev.kind, 'watchdog_restart')))[0]!.payload);
     expect(p.activeTasks).toBe(1);
     expect(p.graceMs).toBe(360_000);
     expect(String(p.cmd)).toContain('start');
@@ -120,13 +121,12 @@ describe('watchdog 三分支判定', () => {
     const db = await memDb();
     await setSetting(db, HEARTBEAT_KEY, new Date(Date.now() - 3_600_000).toISOString());
     const t = await createTask(db, '已完', '验收');
-    await db.sql`UPDATE tasks SET status = 'merged' WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { status: 'merged' });
     const spawnFn = vi.fn();
     const v = await runWatchdog({ db, repoRoot: '/tmp/repo', graceMs: 360_000, spawnFn });
     expect(v).toBe('stale-idle');
     expect(spawnFn).not.toHaveBeenCalled();
-    const ev = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'watchdog_restart'`) as unknown as { c: number }[])[0]!;
-    expect(ev.c).toBe(0);
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'watchdog_restart'))).toBe(0);
   });
 
   it('分支 c：从无心跳记录 → 提示不动作', async () => {
@@ -136,7 +136,6 @@ describe('watchdog 三分支判定', () => {
     const v = await runWatchdog({ db, repoRoot: '/tmp/repo', graceMs: 360_000, spawnFn });
     expect(v).toBe('no-heartbeat');
     expect(spawnFn).not.toHaveBeenCalled();
-    const ev = ((await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE kind = 'watchdog_restart'`) as unknown as { c: number }[])[0]!;
-    expect(ev.c).toBe(0);
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'watchdog_restart'))).toBe(0);
   });
 });

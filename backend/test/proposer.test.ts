@@ -3,9 +3,11 @@ import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import {
-  openDb, insertProposal, listProposals, recentRejectedProposals, todayProposalCount, nextProposalRound,
+  openDb, insertProposal, listProposals, recentRejectedProposals, todayProposalCount, nextProposalRound, setSetting,
 } from '../db.js';
+import { patchTask, taskField } from './db-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -89,15 +91,15 @@ describe('M10b tick 自主提案接线', () => {
     };
     const r = await engineTick(db, adapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, proposer: 'proposer', gatekeeper: 'gatekeeper' }, { repoRoot: repo });
     expect(proposeCalls).toBe(1);
-    const passed = (await db.sql`SELECT * FROM proposals WHERE verdict='pass'`)[0] as any;
-    const rejected = (await db.sql`SELECT * FROM proposals WHERE verdict='reject'`)[0] as any;
+    const pr = db.t.proposals;
+    const passed = (await db.d.select().from(pr).where(eq(pr.verdict, 'pass')))[0]!;
+    const rejected = (await db.d.select().from(pr).where(eq(pr.verdict, 'reject')))[0]!;
     expect(passed.title).toBe('提过闸单');
     expect(passed.task_id).toBeTruthy();
     expect(rejected.title).toBe('被毙单');
     expect(r.log.some(l => l.includes('自主提案过闸入队'))).toBe(true);
     expect(r.log.some(l => l.includes('提案被毙'))).toBe(true);
-    const task = (await db.sql`SELECT status FROM tasks WHERE id = ${passed.task_id}`)[0] as any;
-    expect(['awaiting_merge', 'reviewing', 'implementing']).toContain(task.status); // 入队后同拍被链吃掉
+    expect(['awaiting_merge', 'reviewing', 'implementing']).toContain(await taskField(db, passed.task_id!, 'status')); // 入队后同拍被链吃掉
     await db.close();
   });
 
@@ -156,9 +158,9 @@ describe('M10d 双熔断', () => {
     await insertProposal(db, { id: 'd', round: 4, title: 't', acceptance: 'a', verdict: 'pass', reason: '', task_id: 'x2' });
     expect(await consecutiveDryRounds(db)).toBe(0);
     // 连败：3 自主任务（x1 败、x2 败、x3 非终态跳过、x4 merged 断）
-    const t1 = await createTask(db, 'A', 'v'); await db.sql`UPDATE tasks SET status='escalated' WHERE id=${t1.id}`;
+    const t1 = await createTask(db, 'A', 'v'); await patchTask(db, t1.id, { status: 'escalated' });
     await insertProposal(db, { id: 'p-t1', round: 9, title: '提A', acceptance: 'a', verdict: 'pass', reason: '', task_id: t1.id });
-    const t2 = await createTask(db, 'B', 'v'); await db.sql`UPDATE tasks SET status='abandoned' WHERE id=${t2.id}`;
+    const t2 = await createTask(db, 'B', 'v'); await patchTask(db, t2.id, { status: 'abandoned' });
     await insertProposal(db, { id: 'p-t2', round: 9, title: '提B', acceptance: 'a', verdict: 'pass', reason: '', task_id: t2.id });
     expect(await consecutiveFailedAutoTasks(db)).toBeGreaterThanOrEqual(2);
     await db.close();
@@ -187,7 +189,8 @@ describe('M10d 双熔断', () => {
     const r = await engineTick(db, adapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, proposer: 'proposer', gatekeeper: 'gatekeeper' }, { repoRoot: repo });
     expect(await getSetting(db, 'proposerPaused')).toBe('1');
     expect(r.log.some(l => l.includes('自主提案熔断'))).toBe(true);
-    const task = (await db.sql`SELECT status FROM tasks WHERE acceptance_criteria='验收'`)[0] as any;
+    const tk = db.t.tasks;
+    const task = (await db.d.select({ status: tk.status }).from(tk).where(eq(tk.acceptance_criteria, '验收')))[0]!;
     expect(['awaiting_merge', 'reviewing', 'implementing']).toContain(task.status); // 人工单照跑
     await db.close();
   });
@@ -196,7 +199,7 @@ describe('M10d 双熔断', () => {
     const { insertProposal, getSetting, consecutiveDryRounds } = await import('../db.js');
     const db = await openDb(':memory:');
     for (let r = 1; r <= 3; r++) await insertProposal(db, { id: 'r' + r, round: r, title: 't', acceptance: 'a', verdict: 'reject', reason: '毙' });
-    await db.sql`INSERT INTO settings (key, value) VALUES ('proposerFuseResetAt', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+    await setSetting(db, 'proposerFuseResetAt', '3');
     expect(await consecutiveDryRounds(db)).toBe(0); // 基线 R3：旧连毙不计
     await insertProposal(db, { id: 'r4', round: 4, title: 't', acceptance: 'a', verdict: 'reject', reason: '毙' });
     expect(await consecutiveDryRounds(db)).toBe(1);

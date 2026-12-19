@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
+import { eq, isNull, like } from 'drizzle-orm';
 import {
   openDb, DB, insertBrief, listBriefs, resolveBrief, openUrgentBriefs, openBriefExists, autoResolveBriefs,
   insertEscalation, closeEscalations, recordOp, setSetting, getSetting, proposerResume, syncAgentCards,
@@ -12,6 +13,7 @@ import {
 import { createTask, transitionTask, escalateTask, engineTick, mergeBrief, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { parseWorktreeList, auditWorktrees } from '../worktree.js';
 import { callerOf, createTestServer, rest } from './serve-fixture.js';
+import { countRows, patchTask, taskField } from './db-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const servers: Server[] = [];
@@ -56,7 +58,7 @@ describe('升级单闭环（D3）', () => {
     const t = await createTask(db, '示例', '验收');
     await transitionTask(db, t.id, 'planning');
     await escalateTask(db, t.id, 'P1', '评审打回超帽\n需要人定向');
-    const esc = await db.sql`SELECT * FROM escalations`;
+    const esc = await db.d.select().from(db.t.escalations);
     expect(esc).toHaveLength(1);
     expect((esc as any[])[0]!.status).toBe('open');
     const briefs = await listBriefs(db);
@@ -66,10 +68,10 @@ describe('升级单闭环（D3）', () => {
     // 同因再升级不刷屏（去重闸）
     await transitionTask(db, t.id, 'implementing'); // resume：升级单+该任务战报自动闭环
     await escalateTask(db, t.id, 'P1', '评审打回超帽\n需要人定向'); // implementing→escalated 再升级
-    expect(((await db.sql`SELECT * FROM escalations WHERE status='open'`) as any[]).length).toBe(1);
+    expect(await countRows(db, db.t.escalations, eq(db.t.escalations.status, 'open'))).toBe(1);
     // resume（离开 escalated）
     await transitionTask(db, t.id, 'implementing');
-    const closed = (await db.sql`SELECT * FROM escalations WHERE status='resolved'`) as any[];
+    const closed = await db.d.select().from(db.t.escalations).where(eq(db.t.escalations.status, 'resolved'));
     expect(closed).toHaveLength(2);
     expect(closed[0]!.resolved_at).toBeTruthy();
     expect((await listBriefs(db)).length).toBe(0); // 任务级战报随 resume 自动闭环
@@ -81,7 +83,7 @@ describe('升级单闭环（D3）', () => {
     await insertEscalation(db, 'proposals', 'P1', '自主循环熔断');
     await setSetting(db, 'proposerPaused', '1');
     await proposerResume(db);
-    const esc = (await db.sql`SELECT * FROM escalations`) as any[];
+    const esc = await db.d.select().from(db.t.escalations);
     expect(esc[0]!.status).toBe('resolved');
     expect(esc[0]!.resolved_at).toBeTruthy();
   });
@@ -124,13 +126,13 @@ describe('执行台账 operations', () => {
     const db = await memDb();
     const t = await createTask(db, 'A', '验收');
     await recordOp(db, t.id, 'implement', { input: 100, output: 50 }, { modelRef: 'glm-5.3', durationMs: 1200, ok: true, summary: '完成' });
-    const op = (await db.sql`SELECT * FROM operations`) as any[];
+    const op = await db.d.select().from(db.t.operations);
     expect(op).toHaveLength(1);
     expect(op[0]).toMatchObject({ stage: 'implement', input_tokens: 100, output_tokens: 50, duration_ms: 1200, ok: 1, model_ref: 'glm-5.3' });
-    const ev = (await db.sql`SELECT * FROM events WHERE kind='cost'`) as any[];
+    const ev = await db.d.select().from(db.t.events).where(eq(db.t.events.kind, 'cost'));
     expect(ev).toHaveLength(1); // 事件流兼容保留
     await recordOp(db, null, 'ask', { input: 1, output: 1 }, {}); // 军团级（task 空）
-    expect(((await db.sql`SELECT * FROM operations WHERE task_id IS NULL`) as any[]).length).toBe(1);
+    expect(await countRows(db, db.t.operations, isNull(db.t.operations.task_id))).toBe(1);
   });
 
   it('mergeBrief handoff 模板结构', async () => {
@@ -190,10 +192,8 @@ describe('废单出口与循环整树停（首跑事故修刀）', () => {
     const c = callerOf(s);
     const ok = await c.abandon({ id: t.id, note: '提案撞车' });
     expect(ok).toMatchObject({ abandoned: t.id, note: '提案撞车' });
-    const row = (await db.sql`SELECT status FROM tasks WHERE id=${t.id}`)[0] as any;
-    expect(row.status).toBe('abandoned');
-    const cnt = (await db.sql`SELECT COUNT(*)::int AS c FROM events WHERE payload LIKE '%提案撞车%'`) as { c: number }[];
-    expect(cnt[0]!.c).toBeGreaterThan(0);
+    expect(await taskField(db, t.id, 'status')).toBe('abandoned');
+    expect(await countRows(db, db.t.events, like(db.t.events.payload, '%提案撞车%'))).toBeGreaterThan(0);
     expect((await listBriefs(db)).length).toBe(0); // 战报随废弃闭环
     // 终态再废 → 400
     const again = await rest(c.abandon({ id: t.id }));
@@ -254,7 +254,7 @@ describe('tRPC 战报/归档（Slice 2.8）', () => {
     await transitionTask(db, done.id, 'implementing');
     await transitionTask(db, done.id, 'reviewing');
     await transitionTask(db, done.id, 'awaiting_merge');
-    await db.sql`UPDATE tasks SET status='merged' WHERE id=${done.id}`;
+    await patchTask(db, done.id, { status: 'merged' });
     const c = callerOf(await boot(opts(db)));
     const bad = await rest(c.archive({ id: live.id }));
     expect(bad.status).toBe(400);

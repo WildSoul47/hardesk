@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
+import { eq } from 'drizzle-orm';
 import { openDb, DB, syncAgentCards } from '../db.js';
 import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings, validateBindings, invalidateSkillsCache } from '../skills.js';
 import { resolveSlot } from '../engine.js';
@@ -101,7 +102,8 @@ describe('卡片注入与入口校验', () => {
     }));
     invalidateSkillsCache(repo);
     const r = await resolveCfg(repo);
-    const rows = (await r.db.sql`SELECT skills FROM agents WHERE slug = ${'impl-x'}`) as unknown as { skills: string }[];
+    const ag = r.db.t.agents;
+    const rows = await r.db.d.select({ skills: ag.skills }).from(ag).where(eq(ag.slug, 'impl-x'));
     expect(rows[0]).toBeTruthy();
     await r.db.close();
   });

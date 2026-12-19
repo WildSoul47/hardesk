@@ -9,6 +9,7 @@ import { DEFAULT_HARNESS_CONFIGS, resolveHarnessConfig } from '../harness/regist
 import { collectProjectIssues } from '../workflow-project.js';
 import { AGENT_NODE, agentSpecOf, type WorkflowDoc } from '../workflow.js';
 import { pillarSet } from '../ar-config.js';
+import { eq } from 'drizzle-orm';
 import { defaultAgentCards } from '../db.js';
 import { ROLE_TEMPLATES } from '../hr.js';
 
@@ -110,7 +111,8 @@ describe('Agent 自己选档位', () => {
       await expect(resolveCfg(repoRoot)).rejects.toThrow(/agents\.writer\.props\.thinking.*不在模型/);
       writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({ agents: [card('low')] }));
       const ok = await resolveCfg(repoRoot);
-      expect((await ok.db.sql`SELECT props FROM agents WHERE slug = 'writer'`)[0]).toMatchObject({ props: JSON.stringify({ thinking: 'low' }) });
+      const cards = ok.db.t.agents;
+      expect((await ok.db.d.select({ props: cards.props }).from(cards).where(eq(cards.slug, 'writer')))[0]).toMatchObject({ props: JSON.stringify({ thinking: 'low' }) });
       // 供应商的 thinking 段同样过闸：键不是自己的模型
       writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({ agents: [card('low')],
         harnesses: { pi: { providers: { zhipu: { models: ['glm-5.4'], apiKeyEnv: 'HARDESK_GLM_KEY', thinking: { ghost: ['low'] } } } } } }));

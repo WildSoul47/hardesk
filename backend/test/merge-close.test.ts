@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { openDb, insertEvent, listEvents } from '../db.js';
+import { openDb, insertEvent, listEvents, getTask } from '../db.js';
+import { countRows, patchTask, taskField } from './db-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 import { createTask, mergeAndCloseAsync, mergeWithRetry, retryTaskMerge } from '../engine.js';
 import { mergeTaskBranch, type RepoConfig } from '../worktree.js';
@@ -56,7 +57,7 @@ async function makeSignRepo(branch: string, collide: boolean): Promise<{ repo: s
 
 /** 任务直落 awaiting_merge + 三闸全绿（绕过引擎推进，只测合并闭环；db 与用例同实例） */
 async function greenAwaitingMerge(db: Awaited<ReturnType<typeof openDb>>, taskId: string): Promise<void> {
-  await db.sql`UPDATE tasks SET status='awaiting_merge' WHERE id = ${taskId}`;
+  await patchTask(db, taskId, { status: 'awaiting_merge' });
   for (const gate of ['self_check', 'rerun', 'review']) {
     await insertEvent(db, taskId, 'gate_result', { gate, passed: true, detail: '绿' });
   }
@@ -89,8 +90,8 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
     expect(retryInfos[0].kind).toBe('env');
     expect(readFileSync(path.join(repo, 'roles.ts'), 'utf8')).toContain('SELF_HEAL'); // 第二次合并真落了
     expect((await exec('git', ['rev-parse', 'master'], { cwd: repo })).stdout.trim()).not.toBe(baseBefore); // master 前进
-    expect((await db.sql`SELECT COUNT(*)::int AS c FROM escalations`)[0]).toMatchObject({ c: 0 }); // 无升级
-    const task = (await db.sql`SELECT status, merge_retries FROM tasks WHERE id = ${t.id}`)[0] as any;
+    expect(await countRows(db, db.t.escalations)).toBe(0); // 无升级
+    const task = (await getTask(db, t.id))!;
     expect(task.merge_retries).toBe(0); // 成功归零
   }, 60_000);
 
@@ -109,10 +110,10 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
       msg = String((err as Error).message);
     }
     expect(msg).toContain('主工作树有未提交改动'); // 人话直达
-    const task = (await db.sql`SELECT status, merge_retries FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('escalated'); // 烧满 3 次才升 P2
     expect(task.merge_retries).toBe(3);
-    const esc = (await db.sql`SELECT * FROM escalations`)[0] as any;
+    const esc = (await db.d.select().from(db.t.escalations))[0]!;
     expect(esc.severity).toBe('P2');
     const reason = String(esc.reason);
     expect(reason).toContain('环境故障');
@@ -133,12 +134,12 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
     await exec('git', ['checkout', '--', 'roles.ts'], { cwd: repo }); // 环境复原（人处置）
     const { mergeCommit } = await retryTaskMerge(db, cfg, t.id);
     expect(mergeCommit).toBeTruthy();
-    const task = (await db.sql`SELECT status, merge_retries, merge_commit FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('merged');
     expect(task.merge_retries).toBe(0); // 预算归零重跑
     expect(task.merge_commit).toBe(mergeCommit);
     expect(readFileSync(path.join(repo, 'roles.ts'), 'utf8')).toContain('SELF_HEAL'); // 合并真落了
-    const escs = (await db.sql`SELECT status FROM escalations`)[0] as any;
+    const escs = (await db.d.select({ status: db.t.escalations.status }).from(db.t.escalations))[0]!;
     expect(escs.status).toBe('resolved'); // 离开升级态=升级单闭环
     const notes = (await listEvents(db, t.id)).filter(e => e.kind === 'transition_note');
     expect(notes.some(e => String((e.payload as any).note).includes('重试合并'))).toBe(true); // 重跑留痕
@@ -169,8 +170,7 @@ describe('mergeAndCloseAsync：合并闸预检人话直达签字人', () => {
     expect(msg).toContain(branch);
     expect(msg).toContain('roles.ts'); // 冲突文件清单
     expect(msg).not.toContain('Command failed'); // 非裸 git 错误
-    const task = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(task.status).toBe('escalated'); // P2 叫人
+    expect(await taskField(db, t.id, 'status')).toBe('escalated'); // P2 叫人
   }, 60_000);
 
   it('主工作树不相交放行：合并成功，transition_note 落「合并预检」日志说明', async () => {
@@ -215,7 +215,7 @@ describe('合并链路的池 checkout 纪律（mergeWithRetry / retryTaskMerge /
   it('env 失败烧满预算：重试环与退避 sleep 期间全程不持 checkout，升级收口后配对归零', async () => {
     const db = await openDb(':memory:');
     const t = await createTask(db, '重试环', '验收');
-    await db.sql`UPDATE tasks SET status='awaiting_merge' WHERE id = ${t.id}`; // 合法迁移基线（awaiting_merge→escalated）
+    await patchTask(db, t.id, { status: 'awaiting_merge' }); // 合法迁移基线（awaiting_merge→escalated）
     const samples: number[] = [];
     const r = await mergeWithRetry(db, t.id, async () => ({ ok: false, stage: 'preflight' as const, detail: '模拟环境故障' }), {
       retryDelayMs: 40,
@@ -243,6 +243,6 @@ describe('合并链路的池 checkout 纪律（mergeWithRetry / retryTaskMerge /
     expect(checkoutsOf(db.schema)).toBeGreaterThan(before); // 租约取/放等语句进 reserve 观测面
     await sleep(80);
     expect(activeOf(db.schema)).toBe(0); // 全链收尾配对归零
-    expect((await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0]).toMatchObject({ status: 'merged' });
+    expect(await taskField(db, t.id, 'status')).toBe('merged');
   }, 60_000);
 });

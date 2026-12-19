@@ -15,6 +15,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...orig, spawn: (...a: unknown[]) => fakeSpawn(...a) };
 });
 
+import { asc, eq } from 'drizzle-orm';
 import { openDb, syncAgentCards, updateTask } from '../db.js';
 import { createTask, realAdapter } from '../engine.js';
 import { makeRoles } from '../harness/roles.js';
@@ -109,7 +110,8 @@ describe.skip('engine 侧落 events(kind=pi_spawn)（realAdapter，harness 层�
     await adapter.runPlanner({ taskId: t.id, title: t.title, acceptanceCriteria: t.acceptance_criteria });
     await adapter.runImplementer({ taskId: t.id, title: t.title, acceptanceCriteria: t.acceptance_criteria, worktreePath: '/wt', feedback: null, plan: null });
     await adapter.runReviewer({ taskId: t.id, title: t.title, acceptanceCriteria: t.acceptance_criteria, diff: 'diff --git a/x b/x' });
-    const rows = (await db.sql`SELECT payload FROM events WHERE kind = 'pi_spawn' ORDER BY id`) as unknown as any[];
+    const ev = db.t.events;
+    const rows = await db.d.select({ payload: ev.payload }).from(ev).where(eq(ev.kind, 'pi_spawn')).orderBy(asc(ev.id));
     expect(rows).toHaveLength(3);
     const roles = rows.map(r => JSON.parse(r.payload));
     expect(roles.map(p => p.role)).toEqual(['planner', 'implement', 'review']);

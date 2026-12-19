@@ -5,7 +5,8 @@ import { describe, it, expect, afterEach, afterAll } from 'vitest';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openDb, syncAgentCards } from '../db.js';
+import { openDb, syncAgentCards, getTask, listEvents } from '../db.js';
+import { taskField } from './db-fixture.js';
 import { createTask, engineTick, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { shutdownPool } from '../db/pg.js';
 
@@ -81,8 +82,7 @@ const unionVerdict = {
 };
 
 async function eventsOf(db: any, taskId: string) {
-  const rows = await db.sql`SELECT kind, payload FROM events WHERE task_id = ${taskId} ORDER BY id`;
-  return (rows as unknown as any[]).map(r => ({ kind: r.kind, payload: JSON.parse(r.payload) }));
+  return (await listEvents(db, taskId)).map(r => ({ kind: r.kind, payload: r.payload }));
 }
 
 describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
@@ -109,7 +109,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     });
     // 拍 1：全链走到合并闸→git 冲突→沿 main[1] 进整合工位（hold）
     let r = await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    let row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    let row = (await getTask(db, t.id))!;
     expect(row.status).toBe('reviewing');
     expect(row.station).toBe('整合');
     expect(r.log.some(l => l.includes('冲突恢复') || l.includes('整合'))).toBe(true);
@@ -120,7 +120,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     expect(evs.some(e => e.kind === 'escalation')).toBe(false);
     // 拍 2：整合工位跑判定→union 判定书落流→引擎侧验证复核→回合并闸（hold）
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.station).toBe('合并');
     expect(integrateCalls).toHaveLength(1);
     expect(integrateCalls[0].profile.slug).toBe('integrator-special');
@@ -135,7 +135,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     expect(String(verdict!.payload.verification)).toContain('pnpm test');
     // 拍 3：合并闸重试→T0 合入→完成
     r = await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    row = (await getTask(db, t.id))!;
     expect(row.status).toBe('merged');
     expect(row.station).toBe('完成');
     expect(mergeCalls).toBe(2);
@@ -160,7 +160,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 冲突→整合
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 整合→escalate
-    const row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('escalated');
     expect(row.station).toBe('毙单退回');
     const evs = await eventsOf(db, t.id);
@@ -187,7 +187,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status, station FROM tasks WHERE id = ${t.id}`)[0] as any;
+    const row = (await getTask(db, t.id))!;
     expect(row.status).toBe('escalated');
     const evs = await eventsOf(db, t.id);
     const esc = evs.find(e => e.kind === 'escalation');
@@ -203,8 +203,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     const adapter = fakeAdapter({ mergeTask: async () => ({ ok: false, stage: 'merge', detail: 'CONFLICT in x.ts' }) });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 冲突→整合
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 整合位发现无执行器
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(row.status).toBe('escalated');
+    expect(await taskField(db, t.id, 'status')).toBe('escalated');
     const evs = await eventsOf(db, t.id);
     const esc = evs.find(e => e.kind === 'escalation');
     expect(esc!.payload.severity).toBe('P1');
@@ -221,8 +220,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
     });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(row.status).toBe('escalated');
+    expect(await taskField(db, t.id, 'status')).toBe('escalated');
     const evs = await eventsOf(db, t.id);
     expect(String(evs.find(e => e.kind === 'escalation')!.payload.reason)).toContain('integrator');
   });
@@ -236,8 +234,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
       runIntegrate: async () => { throw new Error('不应被调'); },
     });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(row.status).toBe('escalated');
+    expect(await taskField(db, t.id, 'status')).toBe('escalated');
     const evs = await eventsOf(db, t.id);
     expect(evs.find(e => e.kind === 'escalation')!.payload.severity).toBe('P2');
     expect(evs.some(e => e.kind === 'merge_conflict')).toBe(false);
@@ -254,8 +251,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
       runIntegrate: async () => { integrateCalls += 1; return unionVerdict; },
     });
     for (let i = 0; i < 7; i++) await engineTick(db, adapter, autoPolicy, { repoRoot: repo });
-    const row = (await db.sql`SELECT status FROM tasks WHERE id = ${t.id}`)[0] as any;
-    expect(row.status).toBe('escalated');
+    expect(await taskField(db, t.id, 'status')).toBe('escalated');
     expect(integrateCalls).toBe(2);
     const evs = await eventsOf(db, t.id);
     expect(evs.filter(e => e.kind === 'integration_verdict')).toHaveLength(2);

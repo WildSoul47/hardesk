@@ -277,7 +277,8 @@ export const authSchema = {
     // password 位存 hash——我们的 Plane-token 登录自定义 hash 置空（token 永不落库）
     password: text('password'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+    // 建表语句里这一列是后补的（ALTER TABLE … ADD COLUMN … DEFAULT NOW()），定义照抄它的默认值
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   }, (t) => [index('idx_account_user').on(t.userId)]),
   verification: pgTable('verification', {
     id: text('id').primaryKey(),

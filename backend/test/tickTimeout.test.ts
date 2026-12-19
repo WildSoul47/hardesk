@@ -5,7 +5,9 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vites
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import { openDb, DB, getTask, listEvents } from '../db.js';
+import { countRows } from './db-fixture.js';
 import {
   createTask, engineTick, TickTimeoutError, TICK_TIMEOUT_MS, resetTickSingleFlightForTest,
   type EngineAdapter,
@@ -68,8 +70,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
     const r = await engineTick(db, fakeAdapter());
     expect(r.processed).toBe(1);
     expect((await getTask(db, t.id))!.status).toBe('awaiting_merge');
-    const timeout = (await db.sql`SELECT * FROM events WHERE kind = 'engine_tick_timeout'`) as unknown as unknown[];
-    expect(timeout).toHaveLength(0);
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'engine_tick_timeout'))).toBe(0);
   });
 
   it('首条任务查询暂时无响应：唤醒式时间跳跃不应让本进程永久停拍', async () => {
@@ -134,8 +135,8 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
     const r = await p;
     expect(r.processed).toBe(1);
     expect((await getTask(db, t.id))!.status).toBe('awaiting_merge');
-    expect((await db.sql`SELECT * FROM events WHERE kind = 'engine_tick_timeout'`) as unknown as unknown[]).toHaveLength(0);
-    expect((await db.sql`SELECT * FROM escalations`) as unknown as unknown[]).toHaveLength(0);
+    expect(await countRows(db, db.t.events, eq(db.t.events.kind, 'engine_tick_timeout'))).toBe(0);
+    expect(await countRows(db, db.t.escalations)).toBe(0);
   });
 
   it('45min 触发：强制 reject + 在飞任务 escalated + 留尸事件落盘（legacy 轨）+ 毒化单飞闸', async () => {
@@ -154,7 +155,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
     // 强制 reject：在飞任务转 escalated（TRANSITIONS 合法目标，非终态）
     const task = await getTask(db, t.id);
     expect(task!.status).toBe('escalated');
-    const esc = (await db.sql`SELECT * FROM escalations`) as unknown as { severity: string }[];
+    const esc = await db.d.select().from(db.t.escalations);
     expect(esc[0]?.severity).toBe('P1');
     // transition_note 带环境性超时意见（反馈线惯例）
     const note = (await listEvents(db, t.id)).filter(e => e.kind === 'transition_note').at(-1);

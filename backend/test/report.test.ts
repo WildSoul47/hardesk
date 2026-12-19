@@ -4,6 +4,7 @@ import { openDb, DB, setSetting, syncAgentCards, defaultAgentCards } from '../db
 import { createTask, transitionTask, escalateTask, recordGate } from '../engine.js';
 import { HEARTBEAT_KEY } from '../loop.js';
 import { pmReport, pmBoard, legionRoster, tasksBoardLines } from '../report.js';
+import { patchTask } from './db-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -21,7 +22,7 @@ describe('pmReport（异常即报层）', () => {
     await transitionTask(db, t1.id, 'planning'); // 状态机合法轨：intake→planning→escalated
     await escalateTask(db, t1.id, 'P1', '评审连续打回\n需要人裁');
     const t2 = await createTask(db, '任务B', '验收');
-    await db.sql`UPDATE tasks SET status = ${'reviewing'} WHERE id = ${t2.id}`;
+    await patchTask(db, t2.id, { status: 'reviewing' });
     await transitionTask(db, t2.id, 'awaiting_merge');
     const rep = await pmReport(db);
     expect(rep.hasAlerts).toBe(true);
@@ -63,7 +64,7 @@ describe('pmReport 循环心跳行（loop_heartbeat 计龄，读 loop.ts 同源�
     const db = await memDb();
     await setHeartbeat(db, 7 * 60_000);
     const t = await createTask(db, '任务C', '验收');
-    await db.sql`UPDATE tasks SET status = ${'reviewing'} WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { status: 'reviewing' });
     await transitionTask(db, t.id, 'awaiting_merge'); // 造一条既有告警，验心跳行占首不扰后
     const rep = await pmReport(db, undefined, NOW);
     expect(rep.alerts[0]).toBe('[循环] 心跳 7 分钟前（可疑冻结）');
@@ -84,7 +85,7 @@ describe('pmBoard（ask 上下文看板）', () => {
   it('父子单缩进展示', async () => {
     const db = await memDb();
     const parent = await createTask(db, '父单大任务', '粗验收');
-    await db.sql`UPDATE tasks SET status = ${'blocked'} WHERE id = ${parent.id}`; // 父单容器
+    await patchTask(db, parent.id, { status: 'blocked' }); // 父单容器
     const kid = await createTask(db, '子单A', '验收A', parent.id);
     const board = await pmBoard(db);
     expect(board).toContain('父单大任务');
@@ -122,7 +123,7 @@ describe('pmBoard（ask 上下文看板）', () => {
 
 describe('tasksBoardLines（tasks 命令看板：父子单缩进）', () => {
   // created_at 同毫秒会并列：测试里强制互异，钉死顺序断言
-  const setCreated = async (db: DB, id: string, at: string) => { await db.sql`UPDATE tasks SET created_at = ${at} WHERE id = ${id}`; };
+  const setCreated = async (db: DB, id: string, at: string) => { await patchTask(db, id, { created_at: at }); };
 
   it('子单紧随父单下方带 └ 缩进，夹在中间的根单不吸子单、根单间保持原序', async () => {
     const db = await memDb();
@@ -167,7 +168,7 @@ describe('tasksBoardLines（tasks 命令看板：父子单缩进）', () => {
   it('孤儿子单（父单引用悬空）：不丢行、平铺根位无缩进', async () => {
     const db = await memDb();
     const t = await createTask(db, '孤儿子单', '验收');
-    await db.sql`UPDATE tasks SET parent_task_id = ${'00000000-dead-beef-0000-000000000000'} WHERE id = ${t.id}`;
+    await patchTask(db, t.id, { parent_task_id: '00000000-dead-beef-0000-000000000000' });
     const lines = await tasksBoardLines(db);
     expect(lines).toHaveLength(1);
     expect(lines[0].startsWith(t.id.slice(0, 8))).toBe(true);
@@ -179,8 +180,8 @@ describe('tasksBoardLines（tasks 命令看板：父子单缩进）', () => {
     const db = await memDb();
     const a = await createTask(db, '环A', '验收');
     const b = await createTask(db, '环B', '验收');
-    await db.sql`UPDATE tasks SET parent_task_id = ${b.id} WHERE id = ${a.id}`;
-    await db.sql`UPDATE tasks SET parent_task_id = ${a.id} WHERE id = ${b.id}`;
+    await patchTask(db, a.id, { parent_task_id: b.id });
+    await patchTask(db, b.id, { parent_task_id: a.id });
     await setCreated(db, a.id, '2026-10-22T12:00:00.000Z');
     await setCreated(db, b.id, '2026-10-22T12:00:01.000Z');
     const lines = await tasksBoardLines(db);
@@ -222,7 +223,7 @@ describe('legionRoster（digest 军团阵容段）', () => {
 
   it('空注册表=（无卡）兜底，不报错不残缺', async () => {
     const db = await memDb();
-    await db.sql`DELETE FROM agents`; // 清仓（绕过表空自动种默认卡）
+    await db.d.delete(db.t.agents); // 清仓（绕过表空自动种默认卡）
     const s = await legionRoster(db, { planner: 'p-a', implementer: 'i-a', reviewer: 'r-a' });
     expect(s).toContain('军团阵容：');
     expect(s).toContain('  （无卡）');

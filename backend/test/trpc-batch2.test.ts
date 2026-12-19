@@ -8,8 +8,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { createTRPCProxyClient, httpBatchLink, type TRPCClientError } from '@trpc/client';
+import { eq } from 'drizzle-orm';
 import { openDb, type DB } from '../db.js';
-import { getIdentitySql, shutdownPool } from '../db/pg.js';
+import { getIdentityDb, shutdownPool } from '../db/pg.js';
+import { identitySchema } from '../db/project-schema.js';
 import { createTask } from '../engine.js';
 import { createHardeskServer, testAppRouterOf } from '../serve.js';
 import { makeIdentity, IdentityError, type Identity, type Viewer } from '../auth.js';
@@ -209,7 +211,7 @@ describe('tRPC 设置面新 procedure（harness 2 + MCP 写 5 + 补交材料 1�
       const after = await caller.mcp();
       expect(after.servers.find(s => s.id === id)!.enabled).toBe(false);
     } finally {
-      if (created) await getIdentitySql()`DELETE FROM public.hardesk_mcp_server WHERE id = ${id}`;
+      if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
     }
   });
 

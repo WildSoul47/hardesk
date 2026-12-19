@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { eq } from 'drizzle-orm';
 import { afterAll, expect, it, vi } from 'vitest';
 import { runHarness } from '../harness/runner.js';
-import { getIdentityDb, getIdentitySql, shutdownPool } from '../db/pg.js';
+import { getIdentityDb, shutdownPool } from '../db/pg.js';
 import { identitySchema } from '../db/project-schema.js';
 import { openDb } from '../db.js';
 import { approveMcpTool, createMcpServer, discoverMcpServer, emergencyDisableMcp, enabledMcpIds, listMcpServers, openMcpRun, updateMcpServer } from '../mcp.js';
@@ -117,7 +117,7 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
     }
     expect(JSON.stringify(events)).not.toMatch(/SAMPLE REPORT|unreviewed_tool|\["bad"\]/);
   } finally {
-    if (created) await getIdentitySql()`DELETE FROM public.hardesk_mcp_server WHERE id = ${id}`;
+    if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
     await new Promise<void>(resolve => endpoint.close(() => resolve()));
   }
 }, 20_000);
