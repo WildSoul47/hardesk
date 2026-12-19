@@ -110,10 +110,22 @@ describe('PG 地基（批 0 冒烟）', () => {
     const admin = getIdentitySql();
     const [context] = await admin`SELECT current_database() AS database, current_user AS owner`;
     // 夹具角色是集群级的：上一轮被掐断（用例超时、进程被杀）时 finally 跑不到，残留会一直留在集群里。
-    // 开跑前清掉同前缀的残留（2026-12-19 收尾时清出两个）。
-    for (const stale of await admin`SELECT rolname FROM pg_roles WHERE rolname LIKE 'usr\\_proj\\_legacy\\_%'`) {
-      await admin`REVOKE ALL FROM ${admin(stale.rolname)}`;
-      await admin`DROP ROLE IF EXISTS ${admin(stale.rolname)}`;
+    // 开跑前清掉同前缀的残留（2026-12-19 收尾时清出两个）。顺序与 finally 的清场同理：先在引导锁里收回 hardesk 成员资格
+    // （扫描靠它认「历史项目」，不先收回，并发的开库会在这段窗口里把残留当成要迁移的对象）；再 DROP OWNED 清掉它在
+    // 本库的权限，角色才删得掉。（第一版这里写的是 `REVOKE ALL FROM <角色>`——不是合法 SQL；这段只在真有残留时才执行，
+    // 所以一直没被跑到，2026-12-19 夜机器忙掐断一轮后才第一次执行、当场语法错。）
+    const staleRoles = (await admin`SELECT rolname FROM pg_roles WHERE rolname LIKE 'usr\\_proj\\_legacy\\_%'`).map(r => r.rolname);
+    if (staleRoles.length) {
+      await admin.begin(async (tx) => {
+        await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
+        for (const role of staleRoles) await tx`REVOKE hardesk FROM ${tx(role)}`;
+      });
+      for (const role of staleRoles) {
+        await admin`DROP OWNED BY ${admin(role)}`; // 它在本库被授的权限（夹具给过 TRUNCATE／SELECT）
+        await admin`ALTER ROLE ${admin(role)} RESET ALL`; // 与「像历史项目」有关的那几句 ALTER ROLE … SET
+        await admin`ALTER ROLE ${admin(role)} IN DATABASE ${admin(context.database)} RESET ALL`;
+        await admin`DROP ROLE IF EXISTS ${admin(role)}`;
+      }
     }
     // The historical implementation granted the hardesk role irrespective of the admin login.
     const [legacyOwner] = await admin`SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hardesk') AS present`;
