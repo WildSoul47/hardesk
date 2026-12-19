@@ -19,6 +19,7 @@ import path from 'node:path';
 import { spawnManaged } from './spawn.js';
 import type { RoleRun } from './roles.js';
 import { isThinkingLevel } from '../thinking.js';
+import { tokenCount, zcodeResultSchema } from '../../shared/schemas/llm.js';
 
 /** 模型名映射：卡里的裸 modelRef（pi 命名习惯，小写）→ zcode 官方模型 id（驼峰）。
  *  未知模型原样透传（zcode 侧认不出会报错，人话可见）。 */
@@ -153,26 +154,26 @@ export function buildZcodeModelConfig(modelRef: string, thinking?: string): stri
   }
 }
 
-/** 解析 zcode stream-json 输出：尾行 type=result 带 response+usage（inputTokens/outputTokens 驼峰） */
+/** 解析 zcode stream-json 输出：尾行 type=result 带 response+usage（inputTokens/outputTokens 驼峰）。
+ *  结果行的形状在仓库根 shared/schemas/llm.ts（Zod schema）；不是这种行的继续回扫。 */
 export function parseZcodeStream(stdout: string): { text: string; usage: { input: number; output: number } } | null {
   const lines = stdout.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const s = lines[i].trim();
     if (!s.startsWith('{')) continue;
+    let event: unknown;
     try {
-      const j = JSON.parse(s) as {
-        type?: string; response?: unknown;
-        usage?: { inputTokens?: unknown; outputTokens?: unknown };
-      };
-      if (j.type === 'result' && typeof j.response === 'string' && j.response.length > 0) {
-        return {
-          text: j.response,
-          usage: { input: Number(j.usage?.inputTokens ?? 0), output: Number(j.usage?.outputTokens ?? 0) },
-        };
-      }
+      event = JSON.parse(s);
     } catch {
-      // 继续回扫
+      continue; // 继续回扫
     }
+    const parsed = zcodeResultSchema.safeParse(event);
+    if (!parsed.success) continue;
+    const u = parsed.data.usage;
+    return {
+      text: parsed.data.response,
+      usage: { input: tokenCount(u?.inputTokens), output: tokenCount(u?.outputTokens) },
+    };
   }
   return null;
 }

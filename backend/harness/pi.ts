@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { HarnessProfileSpec } from './prompts.js';
 import { spawnManaged, type PiSpawnMeta, type SpawnMeta } from './spawn.js';
 import type { RoleRun } from './roles.js';
+import { piAssistantEventSchema, piTailDocSchema, textOf, tokenCount } from '../../shared/schemas/llm.js';
 
 export function resolvePiEntrySafe(): string | undefined {
   const entryRel = path.join('@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
@@ -65,49 +66,46 @@ export function parsePiJson(stdout: string): PiResult | null {
   for (const line of stdout.split('\n')) {
     const s = line.trim();
     if (!s.startsWith('{')) continue;
-    let j: any;
+    let event: unknown;
     try {
-      j = JSON.parse(s);
+      event = JSON.parse(s);
     } catch {
       continue;
     }
-    if ((j.type === 'message_end' || j.type === 'turn_end') && j.message?.role === 'assistant') {
-      const blocks: any[] = Array.isArray(j.message.content) ? j.message.content : [];
-      const text = blocks
-        .filter(b => b?.type === 'text' && typeof b.text === 'string')
-        .map(b => b.text)
-        .join('\n')
-        .trim();
-      const u = j.message.usage ?? {};
-      if (text) {
-        result = {
-          text,
-          usage: { input: Number(u.input ?? u.inputTokens ?? 0), output: Number(u.output ?? u.outputTokens ?? 0) },
-        };
-      }
+    // 事件的形状过 shared 的 schema（message_end / turn_end 且是 assistant 消息）；不是的行跳过
+    const parsed = piAssistantEventSchema.safeParse(event);
+    if (!parsed.success) continue;
+    const text = textOf(parsed.data.message.content);
+    if (text) {
+      const u = parsed.data.message.usage;
+      result = {
+        text,
+        usage: { input: tokenCount(u?.input, u?.inputTokens), output: tokenCount(u?.output, u?.outputTokens) },
+      };
     }
   }
   if (result) return result;
   const lines = stdout.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].trimStart().startsWith('{')) continue;
+    let doc: unknown;
     try {
-      const j = JSON.parse(lines.slice(i).join('\n')) as {
-        text?: unknown; content?: unknown; response?: unknown;
-        usage?: { input?: unknown; inputTokens?: unknown; output?: unknown; outputTokens?: unknown };
-      };
-      const text = [j.text, j.content, j.response].find(v => typeof v === 'string' && v.length > 0);
-      if (text === undefined) continue;
-      return {
-        text: text as string,
-        usage: {
-          input: Number(j.usage?.input ?? j.usage?.inputTokens ?? 0),
-          output: Number(j.usage?.output ?? j.usage?.outputTokens ?? 0),
-        },
-      };
+      doc = JSON.parse(lines.slice(i).join('\n'));
     } catch {
-      // 继续回扫
+      continue;
     }
+    const parsed = piTailDocSchema.safeParse(doc);
+    if (!parsed.success) continue;
+    const text = [parsed.data.text, parsed.data.content, parsed.data.response].find((v): v is string => typeof v === 'string' && v.length > 0);
+    if (text === undefined) continue;
+    const u = parsed.data.usage;
+    return {
+      text,
+      usage: {
+        input: tokenCount(u?.input, u?.inputTokens),
+        output: tokenCount(u?.output, u?.outputTokens),
+      },
+    };
   }
   return null;
 }

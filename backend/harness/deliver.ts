@@ -3,12 +3,10 @@
 //   {"outlet": "出口名", "summary": "一句话", "artifacts": [{"name": "…", "content": "…"}, {"name": "…", "files": ["相对路径"]}]}
 //   或 {"ask": "要问人的问题"}——需要人决定时不硬做，流程停下等人。
 // 本文件只负责「认出来」；交得齐不齐、文件在不在，由引擎对照节点声明核对。
+// 批 8：交付对象与产物的形状在仓库根 shared/schemas/llm.ts（Zod schema）；文本里的 JSON 对象仍在这里找。
+import { deliverDocSchema, deliveredArtifactSchema, type DeliveredArtifact } from '../../shared/schemas/llm.js';
 
-export interface DeliveredArtifact {
-  name: string;
-  content?: string;
-  files?: string[];
-}
+export type { DeliveredArtifact };
 
 export type DeliverOutcome =
   | { kind: 'deliver'; outlet: string | null; summary: string; artifacts: DeliveredArtifact[] }
@@ -63,25 +61,21 @@ export function parseDeliver(text: string): DeliverOutcome {
   const candidates: (Record<string, unknown> | null)[] = [];
   if (fenced) candidates.push(tryJson(fenced[1]) ?? lastJsonObjectWithKeys(fenced[1], MEANINGFUL_KEYS));
   candidates.push(lastJsonObjectWithKeys(text, MEANINGFUL_KEYS));
-  for (const j of candidates) {
-    if (!j) continue;
-    if (typeof j.ask === 'string' && j.ask.trim()) return { kind: 'ask', question: j.ask.trim().slice(0, 2000) };
-    if (Array.isArray(j.artifacts)) {
-      const artifacts = j.artifacts
-        .filter((a: unknown): a is Record<string, unknown> => {
-          if (!a || typeof a !== 'object') return false;
-          const rec = a as Record<string, unknown>;
-          return typeof rec.name === 'string' && rec.name.trim().length > 0;
-        })
-        .map(a => ({
-          name: String(a.name).trim(),
-          ...(typeof a.content === 'string' ? { content: a.content } : {}),
-          ...(Array.isArray(a.files) ? { files: a.files.filter((f: unknown): f is string => typeof f === 'string') } : {}),
-        }));
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    // 找到的 JSON 对象先过 schema（字段类型不对的当没给），再按「先问人、后交付」判
+    const doc = deliverDocSchema.parse(candidate);
+    if (doc.ask?.trim()) return { kind: 'ask', question: doc.ask.trim().slice(0, 2000) };
+    if (doc.artifacts) {
+      // 产物逐条过 schema：不是对象的、没有名称的条目丢弃
+      const artifacts = doc.artifacts.flatMap((artifact) => {
+        const parsed = deliveredArtifactSchema.safeParse(artifact);
+        return parsed.success ? [parsed.data] : [];
+      });
       return {
         kind: 'deliver',
-        outlet: typeof j.outlet === 'string' && j.outlet.trim() ? j.outlet.trim() : null,
-        summary: typeof j.summary === 'string' ? j.summary.trim().slice(0, 1000) : '',
+        outlet: doc.outlet?.trim() ? doc.outlet.trim() : null,
+        summary: doc.summary ? doc.summary.trim().slice(0, 1000) : '',
         artifacts,
       };
     }

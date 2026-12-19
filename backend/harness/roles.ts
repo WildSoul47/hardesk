@@ -14,6 +14,7 @@ import {
   type HarnessProfileSpec, type HarnessTaskSpec,
 } from './prompts.js';
 import { spawnMetaOf, type SpawnMeta } from './spawn.js';
+import { integrationVerdictDocSchema, reviewVerdictDocSchema } from '../../shared/schemas/llm.js';
 import type { ImplementerResult, IntegratorResult, IntegrationVerdict, PlannerResult, ReviewerResult } from './adapter.js';
 
 export const IMPL_TIMEOUT_MS = 30 * 60_000;
@@ -80,12 +81,16 @@ function firstJsonObjectWithKeys(text: string, keys: readonly string[]): Record<
   return null;
 }
 
-/** 评审判定解析（reviewer/designer 共用，没有可解析的布尔结论就不出业务判定） */
+/** 评审判定解析（reviewer/designer 共用，没有可解析的布尔结论就不出业务判定）。
+ *  判定书的形状在仓库根 shared/schemas/llm.ts（Zod schema）。 */
 function parseVerdict(text: string): { passed: boolean; comments: string; score?: number } | null {
-  const parsed = firstJsonObjectWithKeys(text, ['passed']) as { passed?: unknown; comments?: unknown; score?: unknown } | null;
-  if (typeof parsed?.passed !== 'boolean') return null;
-  const scoreNum = typeof parsed.score === 'number' && Number.isFinite(parsed.score) ? Math.max(1, Math.min(5, parsed.score)) : undefined; // Slice 3.5：评审分 1-5
-  return { passed: parsed.passed === true, comments: String(parsed.comments ?? '').slice(0, 4000), ...(scoreNum !== undefined ? { score: scoreNum } : {}) };
+  const found = firstJsonObjectWithKeys(text, ['passed']);
+  if (!found) return null;
+  const parsed = reviewVerdictDocSchema.safeParse(found);
+  if (!parsed.success) return null; // passed 不是布尔：不出业务判定
+  const scoreNum = typeof parsed.data.score === 'number' && Number.isFinite(parsed.data.score)
+    ? Math.max(1, Math.min(5, parsed.data.score)) : undefined; // Slice 3.5：评审分 1-5
+  return { passed: parsed.data.passed, comments: String(parsed.data.comments ?? '').slice(0, 4000), ...(scoreNum !== undefined ? { score: scoreNum } : {}) };
 }
 
 /** 整合判定书解析（降级语义=不可解析/缺字段/字段不实在→escalate，禁静默并集的解析层铁闸）：
@@ -97,15 +102,16 @@ export function parseIntegrationVerdict(text: string): IntegrationVerdict {
     safety: `整合判定书不可解析，保守升级人审（禁静默并集）：${why}`,
     verification: '未验证（判定书未产出可信验证结果）',
   });
-  const parsed = firstJsonObjectWithKeys(text, ['strategy']) as Record<string, unknown> | null;
-  if (!parsed) return degrade(`输出里找不到含 strategy 的 JSON 对象（前 300 字）：${text.slice(0, 300)}`);
+  const found = firstJsonObjectWithKeys(text, ['strategy']);
+  if (!found) return degrade(`输出里找不到含 strategy 的 JSON 对象（前 300 字）：${text.slice(0, 300)}`);
+  // 字段读成形走 shared 的 schema（类型不对的当没给）；降级与否仍由下面的规则判
+  const parsed = integrationVerdictDocSchema.parse(found);
   const strategy = parsed.strategy === 'union' || parsed.strategy === 'pick' ? parsed.strategy : 'escalate';
-  const intents = parsed.intents as { base?: unknown; branch?: unknown } | undefined;
-  const base = typeof intents?.base === 'string' ? intents.base : '';
-  const branch = typeof intents?.branch === 'string' ? intents.branch : '';
-  const safety = typeof parsed.safety === 'string' ? parsed.safety : '';
-  const verification = typeof parsed.verification === 'string' ? parsed.verification : '';
-  const resolution = typeof parsed.resolution === 'string' ? parsed.resolution : undefined;
+  const base = parsed.intents?.base ?? '';
+  const branch = parsed.intents?.branch ?? '';
+  const safety = parsed.safety ?? '';
+  const verification = parsed.verification ?? '';
+  const resolution = parsed.resolution || undefined;
   if (strategy === 'escalate') {
     // 模型自己判打架：意图/论证有则透传，缺则补占位但保持 escalate 语义
     return { strategy, intents: { base: base || '（未陈述）', branch: branch || '（未陈述）' }, safety: safety || '意图打架，升级人审（禁静默并集）', verification: verification || '无需并集验证（未落解）' };

@@ -11,6 +11,7 @@ import { dirtyFilesSchema, worktreeEntrySchema } from '../../shared/schemas/git.
 import { eventPayloadSchema } from '../../shared/schemas/event.js';
 import { RELATION_TYPES, SPECIAL_NODES, relationSchema } from '../../shared/schemas/relations.js';
 import { KNOWLEDGE_PREFIX_FILE, knowledgeEntrySchema } from '../../shared/schemas/knowledge.js';
+import { deliverDocSchema, deliveredArtifactSchema, integrationVerdictDocSchema, piAssistantEventSchema, reviewVerdictDocSchema, textOf, tokenCount, zcodeResultSchema } from '../../shared/schemas/llm.js';
 import { skillBindingSchema, storedSkillBindings } from '../../shared/schemas/skills.js';
 import { mcpToolSchema, mcpTextBlockSchema, verifiedToolSchema } from '../../shared/schemas/mcp.js';
 import { livePortEntrySchema, portClaimSchema, forbiddenPortSchema } from '../../shared/schemas/ports.js';
@@ -177,5 +178,36 @@ describe('第三部分：工作区注册表、模型探测响应、git 输出、
     expect(knowledgeEntrySchema.safeParse({ id: 'X-001', file: 'decisions', date: '2026-10-23', title: '标题', body: '' }).success).toBe(false);
     expect(knowledgeEntrySchema.safeParse({ id: 'D-001', file: 'decisions', date: '20261023', title: '标题', body: '' }).success).toBe(false); // 日期只认 YYYY-MM-DD 的形状
     expect(knowledgeEntrySchema.safeParse({ id: 'D-001', file: 'decisions', date: '2026-10-23', title: '', body: '' }).success).toBe(false);
+  });
+});
+
+describe('LLM 与子进程输出：不可靠的输出只管认出来，类型不对的字段当没给', () => {
+  it('pi 的 NDJSON 事件与 zcode 的结果行', () => {
+    const event = { type: 'turn_end', message: { role: 'assistant', content: [{ type: 'text', text: 'a' }, { type: 'toolCall' }, { type: 'text', text: 'b' }], usage: { input: 3, outputTokens: 5 } } };
+    const parsed = piAssistantEventSchema.parse(event);
+    expect(textOf(parsed.message.content)).toBe('a\nb'); // 文本块之间换行；非文本块跳过
+    expect(tokenCount(parsed.message.usage?.input, parsed.message.usage?.inputTokens)).toBe(3);
+    expect(tokenCount(parsed.message.usage?.output, parsed.message.usage?.outputTokens)).toBe(5);
+    expect(piAssistantEventSchema.safeParse({ ...event, type: 'agent_start' }).success).toBe(false);
+    expect(piAssistantEventSchema.safeParse({ ...event, message: { ...event.message, role: 'user' } }).success).toBe(false);
+    const bare = piAssistantEventSchema.safeParse({ type: 'turn_end', message: { role: 'assistant' } });
+    expect(bare.success && textOf(bare.data.message.content)).toBe(''); // 没有正文与用量也算事件：正文为空、用量为 0
+    expect(bare.success && tokenCount(bare.data.message.usage?.input)).toBe(0);
+    expect(tokenCount(undefined, null, undefined)).toBe(0);
+    expect(zcodeResultSchema.parse({ type: 'result', response: 'ok', usage: { inputTokens: 1, outputTokens: 2 } })).toEqual({ type: 'result', response: 'ok', usage: { inputTokens: 1, outputTokens: 2 } });
+    expect(zcodeResultSchema.safeParse({ type: 'result', response: '' }).success).toBe(false);
+    expect(zcodeResultSchema.safeParse({ type: 'text', response: 'ok' }).success).toBe(false);
+  });
+
+  it('交付、评审与整合判定书：缺键与类型不对的字段当没给，不整份作废（曾踩：转换结果 undefined 的必填键会把整份判不合格）', () => {
+    expect(deliverDocSchema.parse({ outlet: '完成', summary: 's', artifacts: [{ name: 'a', content: 'c' }] })).toEqual({ outlet: '完成', summary: 's', artifacts: [{ name: 'a', content: 'c' }] });
+    expect(deliverDocSchema.parse({ ask: 'q' })).toEqual({ ask: 'q' });
+    expect(deliverDocSchema.parse({ ask: 5, artifacts: 'no' })).toEqual({});
+    expect(deliveredArtifactSchema.parse({ name: ' a ', files: ['x', 7], extra: 1 })).toEqual({ name: 'a', files: ['x'] });
+    expect(deliveredArtifactSchema.safeParse({ name: ' ' }).success).toBe(false);
+    expect(reviewVerdictDocSchema.safeParse({ passed: 'yes' }).success).toBe(false);
+    expect(reviewVerdictDocSchema.parse({ passed: true, comments: 7, score: 9 })).toEqual({ passed: true, comments: undefined, score: 9 });
+    expect(integrationVerdictDocSchema.parse({ strategy: 'union', intents: 'bad', safety: 1 })).toEqual({ strategy: 'union', intents: null, safety: undefined, verification: undefined, resolution: undefined });
+    expect(integrationVerdictDocSchema.parse({ strategy: 'escalate', intents: { base: '白名单', branch: 'x' }, safety: 's', verification: 'v' })).toEqual({ strategy: 'escalate', intents: { base: '白名单', branch: 'x' }, safety: 's', verification: 'v', resolution: undefined });
   });
 });
