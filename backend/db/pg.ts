@@ -4,13 +4,14 @@
 //    postgres.js connection 启动参数不随重连重发——会话态路线全部否决）
 // - admin 池（hardesk 用户）管 DDL/建角色；业务池以 usr_<schema> 角色登录，max:1 顺序查询
 // - 旧 backend/db.ts（better-sqlite3 同步）已由本体系整体取代
-import postgres, { type Sql, type ReservedSql, type TransactionSql } from 'postgres';
+import postgres, { type Sql, type ISql, type ReservedSql, type TransactionSql } from 'postgres';
 import dc from 'node:diagnostics_channel';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import { makeProjectSchema, instanceSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema } from './project-schema.js';
 
 export const DATABASE_URL = process.env.HARDESK_DATABASE_URL ?? 'postgres://hardesk:hardesk@127.0.0.1:5433/hardesk';
@@ -381,6 +382,39 @@ async function migrateLegacyProjects(tx: TransactionSql): Promise<void> {
   }
 }
 
+/** public 认证表（AUTH_DDL 建的 11 张）是不是已经是终态——逐项按表定义查：表、列、声明的索引都在，且没有待迁移的旧类型
+ *  （两条触发条件照抄 AUTH_DDL 里那段 DO 块）。表定义与建表语句有对账测试守着（schema-parity），清单从表定义推出来，
+ *  就不会和建表语句脱节。
+ *
+ *  为什么开库要问它（2026-12-19 死锁修刀）：AUTH_DDL 里的 CREATE INDEX / ALTER TABLE … IF NOT EXISTS 即使对象已存在，
+ *  也会先给表上 ShareLock / AccessExclusiveLock。原先每次开库都无条件重跑这段 DDL，和并发的登录事务（读 account →
+ *  写 session）各持一把、各等一把：开库这边拿着 session 等 account，登录那边拿着 account 等 session，PG 判死锁后掐掉
+ *  开库。稳态下跳过这段 DDL，开库就不再碰认证表上的重锁；只在真缺东西（首次初始化、升级补对象）时才跑。 */
+export async function authSchemaIsCurrent(client: ISql): Promise<boolean> {
+  const tables = Object.values(instanceSchema).map(table => getTableConfig(table));
+  const columns = tables.flatMap(t => t.columns.map(c => [t.name, c.name] as const));
+  const indexes = tables.flatMap(t => t.indexes.map(i => i.config.name!));
+  const [state] = await client<{ missing: number; legacy: boolean }[]>`
+    WITH have AS (
+      SELECT c.relname AS table_name, a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS type
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+    )
+    SELECT (
+      (SELECT count(*) FROM unnest(${tables.map(t => t.name)}::text[]) AS t(name)
+         WHERE pg_catalog.to_regclass('public.' || t.name) IS NULL)
+      + (SELECT count(*) FROM unnest(${indexes}::text[]) AS i(name)
+         WHERE pg_catalog.to_regclass('public.' || i.name) IS NULL)
+      + (SELECT count(*) FROM unnest(${columns.map(c => c[0])}::text[], ${columns.map(c => c[1])}::text[]) AS c(table_name, column_name)
+         WHERE NOT EXISTS (SELECT 1 FROM have h WHERE h.table_name = c.table_name AND h.column_name = c.column_name))
+    )::int AS missing,
+    EXISTS (SELECT 1 FROM have WHERE table_name = 'user' AND column_name = 'email_verified' AND type = 'integer')
+      OR EXISTS (SELECT 1 FROM have WHERE table_name = 'account' AND column_name = 'updated_at' AND type = 'text') AS legacy`;
+  return state!.missing === 0 && !state!.legacy;
+}
+
 async function initializeProjectStorage(tx: TransactionSql): Promise<void> {
   await tx`SELECT pg_catalog.pg_advisory_xact_lock(${bootstrapLock})`;
   await tx`SET LOCAL search_path TO pg_catalog, public`;
@@ -392,7 +426,7 @@ async function initializeProjectStorage(tx: TransactionSql): Promise<void> {
       AND (pg_catalog.pg_get_userbyid(n.nspowner) <> current_user
         OR (c.oid IS NOT NULL AND (pg_catalog.pg_get_userbyid(c.relowner) <> current_user OR c.relkind <> 'r')))`;
   if (foreignRegistry) throw new Error('Refusing to use an unrelated PostgreSQL credential registry');
-  await tx.unsafe(AUTH_DDL);
+  if (!(await authSchemaIsCurrent(tx))) await tx.unsafe(AUTH_DDL);
   await tx.unsafe(CREDENTIAL_DDL);
   await migrateLegacyProjects(tx);
 }

@@ -2,11 +2,13 @@
 // 列名、类型、可空、索引。建表语句仍是手写的（projectDdl / AUTH_DDL，另立项），表定义是查询与行类型的唯一来源；
 // 两边任何一处改了另一处没跟，这里立刻红。另核对「建表语句里的表都在表定义里」（原先缺的 artifacts 与
 // 7 张全局表就是这么漏的）。比对器自带反例：故意改坏一份期望必须报出来——永远不会失败的对账等于没有。
+import { randomBytes } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
+import postgres from 'postgres';
 import { sql } from 'drizzle-orm';
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core';
-import { getIdentityDb, openPg, shutdownPool, type PgDb, type ProjectDb } from '../db/pg.js';
-import { AUTH_DDL, authSchema, identitySchema, makeProjectSchema, projectDdl } from '../db/project-schema.js';
+import { authSchemaIsCurrent, getIdentityDb, getIdentitySql, DATABASE_URL, openPg, shutdownPool, type PgDb, type ProjectDb } from '../db/pg.js';
+import { AUTH_DDL, authSchema, identitySchema, instanceSchema, makeProjectSchema, projectDdl } from '../db/project-schema.js';
 
 interface ColumnDesc { name: string; type: string; nullable: boolean }
 interface IndexDesc { name: string; columns: string[]; unique: boolean; partial: boolean }
@@ -141,4 +143,66 @@ describe('表定义对账：Drizzle 表定义 == 建表语句建出来的表', (
     ]));
     expect(diffTables([good], [good])).toEqual([]); // 原样比对恒绿——上面的红确实来自被改坏的那几处
   });
+});
+
+// 开库守卫（2026-12-19 死锁修刀）：pg.ts 的 authSchemaIsCurrent 判定「AUTH_DDL 要不要跑」。清单从表定义推出来，
+// 这里逐个对象验证它不漏：任何一张表、一列、一个声明的索引缺失，或旧类型待迁移，都必须判「要跑」。
+describe('开库守卫：AUTH_DDL 只在 public 认证表不是终态时才跑', () => {
+  it('清单跟着表定义走：缺表、缺列、缺声明的索引、旧类型待迁移都判「要跑」；建完即「不用跑」', async () => {
+    const admin = getIdentitySql();
+    const name = `hardesk_guard_${randomBytes(6).toString('hex')}`;
+    // 逐个删对象要动公共表：放进单独建的一次性库里做，不碰并行用例正在用的那套
+    await admin`CREATE DATABASE ${admin(name)}`;
+    const scratch = postgres(DATABASE_URL.replace(/\/[^/]*$/, `/${name}`), { max: 1 });
+    const rebuild = async () => {
+      await scratch`DROP SCHEMA public CASCADE`;
+      await scratch`CREATE SCHEMA public`;
+      await scratch.unsafe(AUTH_DDL);
+    };
+    const current = async (want: boolean, what: string) => { expect(await authSchemaIsCurrent(scratch), what).toBe(want); };
+    try {
+      await rebuild();
+      await current(true, '刚按 AUTH_DDL 建完');
+      const tables = Object.values(instanceSchema).map(t => getTableConfig(t));
+      for (const t of tables) {
+        await scratch`DROP TABLE public.${scratch(t.name)} CASCADE`;
+        await current(false, `缺表 ${t.name}`);
+        await rebuild();
+      }
+      for (const t of tables) for (const c of t.columns) {
+        // 级联：被外键引用的列（user.id 等）连约束一起删，随后整库重建
+        await scratch`ALTER TABLE public.${scratch(t.name)} DROP COLUMN ${scratch(c.name)} CASCADE`;
+        await current(false, `缺列 ${t.name}.${c.name}`);
+        await rebuild();
+      }
+      for (const t of tables) for (const i of t.indexes) {
+        await scratch`DROP INDEX public.${scratch(i.config.name!)}`;
+        await current(false, `缺索引 ${i.config.name}`);
+        await rebuild();
+      }
+      // 旧类型：AUTH_DDL 里那段 DO 块的两条触发条件——判「要跑」，跑完各自迁回终态。
+      // 第一条分支假定的是整套旧版布局（sqlite 迁移来的那套）：email_verified 是整数，且各时间列是文本；
+      // 只改一列是现实中到不了的半迁移状态（那段迁移在一个事务里全成或全不做），所以这里把整套都摆出来
+      const stamps: Record<string, string[]> = {
+        user: ['created_at', 'updated_at'], session: ['expires_at', 'created_at', 'updated_at'],
+        account: ['created_at', 'access_token_expires_at', 'refresh_token_expires_at'],
+        verification: ['expires_at', 'created_at', 'updated_at'],
+      };
+      for (const [table, cols] of Object.entries(stamps)) for (const col of cols) {
+        await scratch`ALTER TABLE public.${scratch(table)} ALTER COLUMN ${scratch(col)} TYPE text USING (${scratch(col)}::text)`;
+      }
+      await scratch`ALTER TABLE public."user" ALTER COLUMN email_verified DROP DEFAULT`;
+      await scratch`ALTER TABLE public."user" ALTER COLUMN email_verified TYPE integer USING (CASE WHEN email_verified THEN 1 ELSE 0 END)`;
+      await current(false, 'user.email_verified 还是 integer（旧版布局）');
+      await scratch.unsafe(AUTH_DDL);
+      await current(true, '旧版布局已迁到终态');
+      await scratch`ALTER TABLE public."account" ALTER COLUMN updated_at TYPE text USING (updated_at::text)`;
+      await current(false, 'account.updated_at 还是 text');
+      await scratch.unsafe(AUTH_DDL);
+      await current(true, 'updated_at 已迁回 timestamptz');
+    } finally {
+      await scratch.end();
+      await admin`DROP DATABASE IF EXISTS ${admin(name)}`;
+    }
+  }, 120_000);
 });

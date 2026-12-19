@@ -177,4 +177,31 @@ describe('PG 地基（批 0 冒烟）', () => {
       if (!legacyOwner.present) await admin`DROP ROLE hardesk`;
     }
   }, 30_000);
+
+  it('an open in steady state does not contend with a sign-in for the shared auth tables (deadlock fix, 2026-12-19)', async () => {
+    // A sign-in holds locks of this kind on the shared tables: it reads account, then writes session
+    // (row-level write locks; they never block each other). The IF NOT EXISTS statements of AUTH_DDL take
+    // ShareLock / AccessExclusiveLock on a table even when the object already exists. Every open used to
+    // rerun that DDL, so an open and a sign-in each held one lock and waited for the other: a deadlock.
+    // In steady state an open must not even ask for those locks.
+    const blocker = postgres(DATABASE_URL, { max: 1 });
+    // If the fix regresses, release the lock after 12 s so the assertion fails instead of hanging to the test timeout.
+    const release = setTimeout(() => { void blocker`ROLLBACK`.catch(() => {}); }, 12_000);
+    try {
+      await openPg(`guard_warm_${unique()}`); // make sure the shared tables exist (parallel files usually have)
+      const base = Date.now();
+      await openPg(`guard_base_${unique()}`);
+      const baseline = Date.now() - base; // an uncontended open: bootstrap-lock queue and disk speed land in here
+      await blocker`BEGIN`;
+      await blocker`LOCK TABLE public."session", public."account" IN ROW EXCLUSIVE MODE`;
+      const held = Date.now();
+      await openPg(`guard_held_${unique()}`);
+      const blocked = Date.now() - held;
+      expect(blocked, 'a steady-state open waited for auth-table locks held by a sign-in').toBeLessThan(baseline + 5_000);
+    } finally {
+      clearTimeout(release);
+      await blocker`ROLLBACK`.catch(() => {});
+      await blocker.end();
+    }
+  }, 30_000);
 });
