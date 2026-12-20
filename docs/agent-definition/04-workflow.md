@@ -118,9 +118,9 @@ flowchart LR
 
 交付的机制是**交付块**（`hardesk-deliver`，保留）：Agent 的最后一条消息是一块 `hardesk-deliver` 代码块，写出口名、一句话摘要和各产物的内容——
 
-    ```hardesk-deliver
-    {"outlet": "通过", "summary": "一句话", "artifacts": [{"name": "内核接口说明", "content": "正文"}]}
-    ```
+```hardesk-deliver
+{"outlet": "通过", "summary": "一句话", "artifacts": [{"name": "内核接口说明", "content": "正文"}]}
+```
 
 交不齐（缺产物、出口名不对、文件路径不存在）自动提醒一次，还没有就停下等人；需要人决定时改输出 `{"ask": "问题"}`，同样停下等人。
 

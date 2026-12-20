@@ -1,30 +1,32 @@
 ---
 slug: /
-title: hardesk docs
-description: Design documentation for hardesk — the agent definition and the reasoning behind it. Currently written in Simplified Chinese.
+title: "Hardesk agent definition: terms and spec"
+sidebar_label: Start here
+sidebar_position: 0
+description: "The Hardesk agent definition spec: what an agent is, the layers that run it, the roadmap, and how the design aligns with Zhipu Managed Agents."
 ---
 
-import BrowserOnly from '@docusaurus/BrowserOnly';
+> **Status:** **Design finalized, not implemented yet.** Settled with the project owner in a question-by-question review on 2026-12-19 (Q1–Q28). Before implementation, this set of documents is the design premise; the product's current terminology lives in [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) at the repo root — during implementation, update it to match this set.
+>
+> Terminology: for any term that exists in Zhipu's Managed Agents [official documentation](https://docs.bigmodel.cn/cn/managed-agents/overview), use Zhipu's term and meaning as-is. Hardesk-only terms are marked "Hardesk-only" next to their definitions. For the term-by-term similarities and differences with Zhipu, see [07](agent-definition/07-glossary.md); for the reasoning behind each decision, see [the comparison document](rationale/zhipu-managed-agents.md).
 
-The design documentation on this site is currently written in **Simplified Chinese**. It covers two things: what an agent is in hardesk — the fields, versioning, the workflow layer, sessions and the project layer — and why every decision was made the way it was. An English translation is planned but not available yet.
+## Chapters
 
-{/* 入口卡指向中文版的页面。Docusaurus 逐语言构建，英文版的静态页面里出现中文版的路由会被判成坏链接、
-    让构建失败，所以这两张卡等页面在浏览器里加载后再画；不执行脚本时靠上面的语言菜单切换。 */}
-<BrowserOnly>
-  {() => (
-    <div className="en-entry-cards">
-      <a className="en-entry-card" href="/docs/zh-cn/">
-        <strong>Agent 定义：术语与规格</strong>
-        <span>What an agent is: fields, versioning, the workflow layer, sessions, the project layer, a guided walkthrough and an FAQ. Ten chapters.</span>
-      </a>
-      <a className="en-entry-card" href="/docs/zh-cn/rationale/zhipu-managed-agents">
-        <strong>设计依据</strong>
-        <span>How the definition compares with Zhipu Managed Agents, side by side, and the reasoning behind each decision.</span>
-      </a>
-    </div>
-  )}
-</BrowserOnly>
+| Chapter | What it covers |
+|---|---|
+| [01 Overview](agent-definition/01-overview.md) | The one-liner, the four layers, the three judging questions, the four principles, how to read the spec |
+| [02 Agent](agent-definition/02-agent.md) | The definition, the thirteen fields, versioning and the lifecycle, the three reference forms in a node |
+| [03 Model, harness, mode, tools, skills, memory, limits](agent-definition/03-model-harness-mode-tools.md) | The detailed rules for each part of the agent definition |
+| [04 The workflow layer](agent-definition/04-workflow.md) | Workflows, nodes, connections, outlets, artifacts, gates, the nine relationship types, the three AR pillars |
+| [05 Runtime](agent-definition/05-runtime.md) | Sessions, tasks, events, stop reasons, cost accounting |
+| [06 The project layer](agent-definition/06-project.md) | Projects, model providers, the vault, MCP registration, the skill library, the memory store, environments, project configuration |
+| [07 Glossary: comparison and index](agent-definition/07-glossary.md) | A term-by-term comparison of Hardesk and Zhipu; an index of every term |
+| [08 Roadmap](agent-definition/08-roadmap.md) | What each of tiers A–D contains, term definitions for the parts not implemented yet, the not-adopted list, the implementation order |
+| [09 Walkthrough](agent-definition/09-walkthrough.md) | A complete example of a three-step workflow: create a project, save an agent, draw the workflow, file a task, and run it |
+| [10 FAQ](agent-definition/10-faq.md) | About twenty of the most frequently asked questions, each answered in a few sentences with a pointer back to the definitions |
 
-Use the language menu in the top bar to switch to 简体中文; every page is reachable from the sidebar there.
+## How to use this spec
 
-For the user guide in English — quickstart, concepts, self-hosting, architecture and FAQ — see [hardesk.com/docs](https://www.hardesk.com/docs/).
+- To look up what a term means: start with [the glossary index in 07](agent-definition/07-glossary.md), then jump to the chapter that defines it.
+- To see how the whole thing fits together: read [01](agent-definition/01-overview.md), then follow [09](agent-definition/09-walkthrough.md) step by step.
+- To learn why each decision was made and where Hardesk differs from Zhipu: see the comparison tables in [07](agent-definition/07-glossary.md) and [the comparison document](rationale/zhipu-managed-agents.md).

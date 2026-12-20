@@ -19,7 +19,7 @@ const SITE = {
 
 const config: Config = {
   title: 'hardesk docs',
-  tagline: 'Agent 定义、设计依据与产品文档',
+  tagline: 'Agent definition, design rationale and product documentation',
   favicon: 'img/favicon.svg',
 
   // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future
@@ -52,7 +52,7 @@ const config: Config = {
         docs: {
           // 站点已经挂在 /docs/ 下，文档直接从站点根出：/docs/ 是英文入口页，/docs/zh-cn/… 是中文各页
           routeBasePath: '/',
-          // 英文只有一页手写的入口页，侧栏写死；中文跟着语言包目录生成
+          // 两种语言各用各的侧栏文件，都跟着各自的目录生成，分组名跟着语言走
           sidebarPath: isZh ? './sidebars.zh-cn.ts' : './sidebars.ts',
         },
         blog: false,
@@ -85,13 +85,19 @@ const config: Config = {
         height: 26,
       },
       items: [
-        // 中文语言包里才有这两份文档，所以只在中文下出现。文档 id 不带文件名开头的序号（01-overview.md → overview）
-        ...(isZh
-          ? [
-              {type: 'doc', docId: 'agent-definition/overview', label: 'Agent 定义', position: 'left'} as const,
-              {type: 'doc', docId: 'rationale/zhipu-managed-agents', label: '设计依据', position: 'left'} as const,
-            ]
-          : []),
+        // 两份文档的入口，两种语言各用自己的文案。文档 id 不带文件名开头的序号（01-overview.md → overview）
+        {
+          type: 'doc',
+          docId: 'agent-definition/overview',
+          label: isZh ? 'Agent 定义' : 'Agent definition',
+          position: 'left',
+        } as const,
+        {
+          type: 'doc',
+          docId: 'rationale/zhipu-managed-agents',
+          label: isZh ? '设计依据' : 'Design rationale',
+          position: 'left',
+        } as const,
         {type: 'localeDropdown', position: 'right'},
         {
           label: isZh ? '官网' : 'Website',
@@ -131,7 +137,11 @@ const config: Config = {
         : [
             {
               title: 'Documentation',
-              items: [{label: 'User docs (English)', href: SITE.userDocs}],
+              items: [
+                {label: 'Agent definition: terms and spec', to: '/docs/'},
+                {label: 'Design rationale', to: '/docs/rationale/zhipu-managed-agents'},
+                {label: 'User guide (English, on hardesk.com)', href: SITE.userDocs},
+              ],
             },
             {
               title: 'Project',

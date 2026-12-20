@@ -7,11 +7,9 @@
 # Generated files
 .docusaurus
 .cache-loader
-# 构建前由 scripts/pull-docs.mjs 生成——不入库，源头只有仓库 docs/ 里那一份：
-# 中文语言包，和英文这边给每篇中文文档留的占位页
+# 构建前由 scripts/pull-docs.mjs 生成——不入库，源头只有仓库 docs/ 里的中文那一份。
+# 英文正文（docs/index.md、docs/agent-definition/、docs/rationale/）是入库的源文件，不在这里忽略
 /i18n/zh-cn/docusaurus-plugin-content-docs/current/
-/docs/agent-definition/
-/docs/rationale/
 
 # Misc
 .DS_Store

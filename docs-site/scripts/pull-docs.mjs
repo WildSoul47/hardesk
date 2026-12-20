@@ -1,11 +1,10 @@
-// 构建前把引擎仓 docs/ 里的中文文档接进 Docusaurus。落点都不入库（见 .gitignore），是构建产物——
-// 全文只有 docs/agent-definition/ 和 docs/zhipu-managed-agents.md 这一份源，不可能漂。
+// 构建前把引擎仓 docs/ 里的中文文档接进 Docusaurus。落点不入库（见 .gitignore），是构建产物——
+// 中文全文只有 docs/agent-definition/ 和 docs/zhipu-managed-agents.md 这一份源，不可能漂。
+// 英文是站点的默认语言，正文是入库的源文件（docs/index.md、docs/agent-definition/、docs/rationale/），这个脚本不碰。
 //
-// 两条 Docusaurus 的规矩决定了这里的做法：
-//   1) 站点默认语言是英文，非默认语言的文档必须放在 i18n/<语言>/docusaurus-plugin-content-docs/current/ 下，
-//      配置里的 path 指不过去——所以中文要拷一份语言包；
-//   2) 翻译语言包只能逐个覆盖默认语言里已有的文档：默认语言里没有的，语言包里放了也不会被加载——
-//      所以英文这边要给每篇中文文档留一个占位页（标明暂无英文版、不进侧栏），中文版才会被加载。
+// 一条 Docusaurus 的规矩决定了这里的做法：非默认语言的文档必须放在 i18n/<语言>/docusaurus-plugin-content-docs/current/ 下，
+// 配置里的 path 指不过去——所以中文要拷一份语言包。语言包按文件路径逐个对应默认语言里的同名文档，
+// 所以这里的落点要和英文那边的文件一一对应（入口页都是 index.md，章文件同名，对照文档都在 rationale/ 下）。
 //
 // 只做拷贝和几样机械改写，内容的意思一字不动：
 //   1) 重新归位：README 落成语言包根上的 index.md（也就是 /docs/zh-cn/ 这个入口页），十章进 agent-definition/，
@@ -24,8 +23,6 @@ const SRC_DIR = path.join(repo, 'docs', 'agent-definition');
 const SRC_RATIONALE = path.join(repo, 'docs', 'zhipu-managed-agents.md');
 // 中文语言包
 const ZH = path.join(site, 'i18n', 'zh-cn', 'docusaurus-plugin-content-docs', 'current');
-// 英文（默认语言）那边的占位页
-const EN = path.join(site, 'docs');
 const ENGINE = 'https://github.com/WildSoul47/hardesk/blob/master';
 const CHAPTERS = 'docs/agent-definition/';
 const RATIONALE = 'docs/zhipu-managed-agents.md';
@@ -81,33 +78,10 @@ function toChinese(md, repoFile, extra) {
   return `${lines.join('\n')}\n---\n\n${rewriteLinks(body, repoFile)}`;
 }
 
-// 英文占位页：不进侧栏、不被收录；正文不写指向中文版的链接（跨语言的静态链接会让英文版构建判成坏链接）
-function toEnglishStub(title) {
-  return [
-    '---',
-    `title: ${JSON.stringify(`${title}（暂无英文版）`)}`,
-    'unlisted: true',
-    '---',
-    '',
-    'This page is only available in Simplified Chinese for now. Use the language menu in the top bar to switch; the Chinese page lives at the same address under `/docs/zh-cn/`.',
-    '',
-  ].join('\n');
-}
+rmSync(ZH, { recursive: true, force: true });
 
-for (const dir of [ZH, path.join(EN, 'agent-definition'), path.join(EN, 'rationale')]) {
-  rmSync(dir, { recursive: true, force: true });
-}
-
-// 侧栏分组的名字、次序、能不能折叠。Docusaurus 只从默认语言的目录读这份分组信息，所以两边都写
-const categories = {
-  'agent-definition': { label: 'Agent 定义：术语与规格', position: 1, collapsible: true, collapsed: false },
-  rationale: { label: '设计依据', position: 2, collapsible: true, collapsed: true },
-};
-for (const [dir, json] of Object.entries(categories)) {
-  const content = `${JSON.stringify(json, null, 2)}\n`;
-  write(path.join(ZH, dir, '_category_.json'), content);
-  write(path.join(EN, dir, '_category_.json'), content);
-}
+// 侧栏分组不在这里处理：Docusaurus 只从默认语言的目录读分组信息（_category_.json），所以英文分组名写在
+// docs/ 下的 _category_.json，中文分组名写在 sidebars.zh-cn.ts 里。
 
 let count = 0;
 const files = readdirSync(SRC_DIR)
@@ -119,18 +93,16 @@ files.push([RATIONALE, SRC_RATIONALE]);
 for (const [repoFile, absolute] of files) {
   const md = readFileSync(absolute, 'utf8');
   const dest = layout(repoFile);
-  const title = titleOf(md);
   const name = path.posix.basename(repoFile);
   if (name === 'README.md') {
-    // 英文自己的入口页 docs/index.md 是手写的，中文入口页只进语言包
+    // 中文入口页只进语言包（英文自己的入口页 docs/index.md 是入库的源文件）
     write(path.join(ZH, dest), toChinese(md, repoFile, {slug: '/', label: '总入口', position: 0}));
   } else {
     const number = Number(/^(\d+)-/.exec(name)?.[1]);
     const position = name.startsWith('zhipu-') ? 1 : number || undefined;
     write(path.join(ZH, dest), toChinese(md, repoFile, {position}));
-    write(path.join(EN, dest), toEnglishStub(title));
   }
   count++;
 }
 
-console.log(`pulled ${count} docs → ${path.relative(site, ZH)}${path.sep} (+ English stubs under docs/)`);
+console.log(`pulled ${count} Chinese docs → ${path.relative(site, ZH)}${path.sep}`);
