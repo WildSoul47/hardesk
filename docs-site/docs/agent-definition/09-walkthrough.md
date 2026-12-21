@@ -3,7 +3,7 @@ title: "09 Walkthrough"
 sidebar_position: 9
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this document set is the design premise; for current-state terminology, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repository root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this document set is the design premise; for current-state terminology, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repository root.
 >
 > This chapter strings the earlier terms together through one small workflow. It is a **complete design-level example** — each step answers "what to do → what the file looks like → what gets validated on save". Click-by-click UI steps will be added once the product exists. Field meanings are not explained here; each step points back to its chapter.
 
@@ -24,7 +24,7 @@ content-project/
 ├─ SKILLS/
 │  └─ writing-guidelines/
 │     └─ SKILL.md      ← Step 2: a skill — one folder per skill
-├─ relations.json      ← the file for the nine relationship types at the project-organization level, sitting alongside agents/ and workflows/ (shipped with step 1; when the file is absent, the default relations are synthesized as before)
+├─ relations.json      ← the file for the nine relationship types at the project-organization level, sitting alongside agents/ and workflows/ (shipped with step 1; when the file is absent there are no relations — no default synthesis)
 └─ hardesk.json        ← project configuration: providers, registered commands, guard checks, auto-merge policy
 ```
 
@@ -157,7 +157,7 @@ Field meanings are not explained here: identity, version and lifecycle are in [0
 }
 ```
 
-Two notes: (1) Drafting declares only one outlet — a send-back outlet must actually lead backward, and the only node before Drafting is Intake, which no edge may point back into, so a send-back from the first node has no legal destination; rework comes back through the send-back outlets of Review or Human sign-off. (2) The `agent` form inside node `parameters` is the newly finalized shape (inline, reference, and reference with overrides — the three forms are in [02](02-agent.md)); the current contract at [SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md) still has `modelRef` / `thinking` flat on the node, and implementation will change it to match this set.
+Two notes: (1) Drafting declares only one outlet — a send-back outlet must actually lead backward, and the only node before Drafting is Intake, which no edge may point back into, so a send-back from the first node has no legal destination; rework comes back through the send-back outlets of Review or Human sign-off. (2) The `agent` form inside node `parameters` shipped with tier A (inline, reference, and reference with overrides — the three forms are in [02](02-agent.md)); the current contract at [SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md) has been rewritten to match this set, and the old flat fields (`modelRef` / `thinking`) are no longer accepted.
 
 **What gets validated on save** (per [SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md); a file that fails is never written to disk):
 
@@ -170,7 +170,7 @@ Two notes: (1) Drafting declares only one outlet — a send-back outlet must act
 
 ## Step 5: file the task
 
-**What to do:** the task sheet has exactly three things — a title ("December issue: agent terminology quick reference"), acceptance criteria (as written text), and the workflow to run: content. Attached: one material, "topic brief". Filing creates a task (Task, Hardesk-only) ([05](05-runtime.md)); each material becomes an artifact of its own ([04](04-workflow.md)).
+**What to do:** the task sheet has exactly three things — a title ("December issue: agent terminology quick reference"), acceptance criteria (as written text), and the workflow to run: content (filing must name the workflow; there is no default line). Attached: one material, "topic brief". Filing creates a task (Task, Hardesk-only) ([05](05-runtime.md)); each material becomes an artifact of its own ([04](04-workflow.md)).
 
 **What gets frozen the moment the task is filed** (not implemented yet, tier B): the agent configuration of both nodes is resolved and frozen into snapshots — Drafting resolves to the then-latest version of `writer` (version 1), and the reviewer's inline definition is copied verbatim. Changing `agents/writer.json` afterwards does not affect this running task; it only affects tasks filed later ([02](02-agent.md), [05](05-runtime.md)).
 

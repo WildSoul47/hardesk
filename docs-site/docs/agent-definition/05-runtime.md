@@ -4,7 +4,7 @@ sidebar_label: 05 Runtime
 sidebar_position: 5
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set is the design premise; for the terminology in current use, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set is the design premise; for the terminology in current use, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
 >
 > This chapter governs one run: sessions, tasks, events, stop reasons, and cost accounting. Workflows and nodes belong to [chapter 04](04-workflow.md). Resources (memory store, files, vault) belong to [chapter 06](06-project.md). For the item-by-item similarities and differences with Zhipu, see [chapter 07](07-glossary.md).
 

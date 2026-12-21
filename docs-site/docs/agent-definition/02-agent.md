@@ -4,7 +4,7 @@ sidebar_label: 02 Agent
 sidebar_position: 2
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
 >
 > This chapter covers the agent definition itself: what it is, which thirteen fields it has, how to save it to the library, versioning and the lifecycle, and how to reference it from nodes. The details inside the fields (model, harness, mode, tools, skills, memory mounts, limits) belong to [chapter 03](03-model-harness-mode-tools.md); the workflow wiring on nodes (task for this step, receiving and delivering artifacts, outlets, connections) belongs to [chapter 04](04-workflow.md) — this chapter only links there and does not expand on it.
 
@@ -20,7 +20,7 @@ Same as Zhipu: **an agent is a reusable, versioned configuration** that defines 
 
 ## 2. Inline, library, reference
 
-By default an agent is **inline** in the node. To reuse it, "save as an agent" to put it into the library. Once it is in the library, other nodes can reference it.
+By default an agent is **inline** in the node. To reuse it, "save as an agent" to put it into the library. Once it is in the library, other nodes can reference it. All three forms shipped with tier A (2026-12-21): the library lives at `agents/<id>.json` at the project root, and every version keeps a full snapshot in the project database.
 
 | Form | What it is | Where it is stored | Identity |
 |---|---|---|---|
@@ -80,18 +80,18 @@ Inline and library differ only in how the configuration is stored; the same conf
 
 ## 5. Versioning and lifecycle
 
-Same as Zhipu, with the differences noted:
+Implemented (2026-12-21). Same as Zhipu, with the differences noted:
 
-- **Storage**: a versioned agent is stored at `agents/<id>.json` in the project root; full snapshots of older versions are recorded in the database, used to pin versions and for later evaluation comparisons (evaluation is tier D; see [chapter 08](08-roadmap.md)).
+- **Storage**: a versioned agent is stored at `agents/<id>.json` in the project root; full snapshots of older versions are recorded in the database, used to pin versions and for later evaluation comparisons (evaluation is tier D; see [chapter 08](08-roadmap.md)). **The file is the truth**: a file edited outside the save path is recorded as a new version when it is loaded.
 - **Versioning**: `version` starts at 1, and **it increments only when the content truly changes**; if the submitted result is exactly identical to the current version, no new version is created (the same as Zhipu's "no-change detection").
 - **Updates**: omitted fields stay untouched; scalars are replaced wholesale; arrays are replaced wholesale; `metadata` merges by key. Passing the current `version` with an update guards against overwriting — if someone else changed it in the meantime, the update is rejected (Zhipu returns 409 for the same semantics).
 - **Version history**: it can be listed; each entry is a complete configuration snapshot of that version (same as Zhipu).
-- **Archiving**: once archived, the agent is read-only; new sessions can no longer reference it, and existing sessions keep running. The operation is idempotent. The `status` field (active / retired) on the existing agent card is folded into archiving.
+- **Archiving**: archiving is a flag in the database. Once archived, the agent is read-only; new sessions can no longer reference it, and existing sessions keep running. The operation is idempotent. The `status` field (active / retired) on the old agent cards is folded into archiving.
 - **Anonymous inline**: not stored separately and has no version; it travels with the workflow file.
 
 ## 6. Three ways to reference an agent from a node
 
-The node's `agent` field takes one of three reference forms. `inline` is the third form and is Hardesk-only; the other two use the same identifiers as Zhipu.
+The node's `agent` field takes one of three reference forms. `inline` is the third form and is Hardesk-only; the other two use the same identifiers as Zhipu. All three forms shipped with tier A (2026-12-21) — the canvas agent node overlay switches between them.
 
 ### 1. Inline (`inline`, Hardesk-only)
 

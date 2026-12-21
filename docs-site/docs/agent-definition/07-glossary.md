@@ -3,7 +3,7 @@ title: "Glossary: comparison and index"
 sidebar_position: 7
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
 >
 > This chapter does two things: a term-by-term comparison of Hardesk and Zhipu Managed Agents, and an index of the terms used across the doc set. It does not cover the full definitions of the terms (those live in their own chapters) or the reasoning behind each trade-off (see sections 10 and 11 of [the comparison document](../rationale/zhipu-managed-agents.md)).
 
@@ -32,7 +32,7 @@ There are four verdicts: **same** (the meaning is the same); **same but with dif
 | Custom tool (自定义工具) | Yes | Same (not implemented yet, tier C) | Initiated by the model, executed by the host |
 | `enabled`, `permission_policy`, `always_allow`, `always_ask` | Yes | Same | Two levels — run automatically or wait for approval — with nothing in between |
 | `skills` (技能) | Yes | Same, plus one more way to bind | The extra one is `mode`; the engine injects prompts, and Hardesk does not copy Zhipu's "a skill requires built-in tools to be on"; no skill marketplace |
-| Memory mounts, memory store (记忆挂载、记忆库) | Yes | Same (not implemented yet, tier C) | Stores are created in project settings and mounts are configured on the agent; the existing card's memory is not migrated |
+| Memory mounts, memory store (记忆挂载、记忆库) | Yes | Same (not implemented yet, tier C) | Stores are created in project settings and mounts are configured on the agent; the old cards' memory is not migrated |
 | `limits` (运行上限) | No, `budget` is always null | Hardesk-only | Budget, retries; not implemented yet, tier B |
 | `version`, archive (version、归档) | Yes | Same | +1 only when the configuration truly changes; `retired` folds into archiving |
 | Reference forms `agent`, `agent_with_overrides` (引用写法) | Yes | Same | Plus Hardesk-only `inline` (anonymous inline); frozen into a snapshot at the moment a task is filed |
@@ -91,10 +91,10 @@ Terms that do not exist in Zhipu's official documentation and are Hardesk's own.
 | Materials (材料) | No | Hardesk-only | What is attached when a task is filed (text), each piece becoming one artifact; the node's `materials` lists which ones it needs, and it waits for a human if any are missing. Not the same thing as rework materials |
 | Script node (脚本节点) | No | Hardesk-only | A node that runs one registered command, with two outlets: pass and fail |
 | Human node (人工节点) | No | Hardesk-only | A node that stops and waits for a person to sign off, with two outlets: approve and send-back |
-| Gate (闸) | No | Hardesk-only | A gatekeeping step: decompose, self-check, re-verification, and merge, four kinds |
+| Gate (闸) | No | Hardesk-only | A gatekeeping step: self-check, re-verification, and merge, three kinds (the decompose gate was retired with tier A) |
 | Bounce-back limit (回退上限) | No | Hardesk-only | The cap on how many times in a row the same outlet can bounce back to the same node (default 3) |
 | Waiting for a human (停下等人) | No | Hardesk-only | The task-level waiting-for-a-human state, nine reasons; kept as is |
-| Nine relationship types (九类关系) | No | Hardesk-only | Relations between agents (moved out of `relations` in `hardesk.json`), stored in the project's `relations.json` at the project root; when the file is absent, the default relations are synthesized as before |
+| Nine relationship types (九类关系) | No | Hardesk-only | Relations between agents (moved out of `relations` in `hardesk.json`), stored in the project's `relations.json` at the project root; endpoints are library agent ids plus the special nodes `human` and `merge`, and an absent file means no relations (no default synthesis) |
 | Three AR pillars (AR 三支柱) | No | Hardesk-only | One copy per project (stored in the project's own database table for now; step 3 merges them into versioned agents in the library); method only (responsibilities and prompts), no model |
 | Task (任务) | No | Hardesk-only | One run of a workflow, created by filing; cost is recorded from the session to the task, then to the workflow and the project |
 | Task sheet (任务单) | No | Hardesk-only | The sheet produced by filing; at the moment a task is filed, the agent configuration is frozen into a snapshot |

@@ -4,7 +4,7 @@ sidebar_label: 06 The project layer
 sidebar_position: 6
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled with the project owner item by item in a question-by-question review on 2026-12-19). Before implementation, this set is the design premise; for current terminology, see the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled with the project owner item by item in a question-by-question review on 2026-12-19). Before implementation, this set is the design premise; for current terminology, see the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers the project layer: what a project is, which resources and configuration belong to a project, and how they map to Zhipu's account-level resources. It does not cover the agent definition itself ([02](02-agent.md), [03](03-model-harness-mode-tools.md)), workflow wiring and gates ([04](04-workflow.md)), or sessions and cost accounting ([05](05-runtime.md)).
 
@@ -20,7 +20,7 @@ Three reasons why there is no instance level:
 2. **One fewer scope.** Resources and configuration have exactly one owner level, the project. References and overrides, and validation at save time, only ever check this one place.
 3. **A project sees only its own things.** Projects are isolated by nature; no permission system is needed to keep them apart.
 
-What lands in the project repository (the file-shaped pieces): versioned agents are stored at the project root as `agents/<name>.json` ([02](02-agent.md)); workflows are files under `workflows/` ([04](04-workflow.md)); the nine relationship types are stored as `relations.json` at the project root, alongside `agents/` and `workflows/` ([04](04-workflow.md)); skills live at the project root in `SKILLS/`; registered commands, guard checks, and the auto-merge policy live in the project's `hardesk.json`.
+What lands in the project repository (the file-shaped pieces): versioned agents are stored at the project root as `agents/<name>.json` ([02](02-agent.md); shipped 2026-12-21); workflows are files under `workflows/` ([04](04-workflow.md)); the nine relationship types are stored as `relations.json` at the project root, alongside `agents/` and `workflows/` ([04](04-workflow.md)); skills live at the project root in `SKILLS/`; registered commands, guard checks, and the auto-merge policy live in the project's `hardesk.json`.
 
 ### Where today's instance-level things go
 
@@ -29,7 +29,7 @@ There used to be 11 instance-level tables: the 8 login and member tables stay; t
 | What | Before | Now (after step 1, 2026-12-20) |
 |---|---|---|
 | Logins, members, roles, invitations | Instance-level tables (8 in total for login and members); supporting multiple projects and ports is a runtime concern of the program itself | Stay at the deployment level: people belong to the deployment, not to a project (see section 5) |
-| MCP registration | Instance-level registration table (1 table) | Each project's own database table; the procedures use the project-level "manage" permission, and cards and workflows validate against the project's own registry (see section 3) |
+| MCP registration | Instance-level registration table (1 table) | Each project's own database table; the procedures use the project-level "manage" permission, and agents and workflows validate against the project's own registry (see section 3) |
 | The three AR pillars configuration | Instance-level tables (2 tables); one set for the whole instance, shared by all projects | One copy per project, stored in the project's own database table (an interim home; step 3 merges the pillars into versioned agents in the library, see [04](04-workflow.md)) |
 
 Two more things change along with this: the glossary entry "MCP global settings = managed uniformly by the Hardesk instance" is now project-level registration; and model providers collapse from "one instance-level set in AR plus one in `hardesk.json`" into a single place in the project (see section 3).
@@ -77,9 +77,9 @@ Things in a project fall into two categories. For the three judging questions, s
 |---|---|---|---|
 | Model providers (Hardesk-only) | Resource library | One place only: the project's `hardesk.json` (`harnesses.<harness>.providers`); the default provider is removed | Unchanged; merging the pillars into the library (step 3) does not affect this |
 | Vault references | Resource library | User-level vault; configuration holds only key references | Unchanged; group references, OAuth auto-refresh, and pre-use validation are added with tier C |
-| MCP registration (Hardesk-only) | Resource library | The project's own database table; procedures use the project-level "manage" permission, and cards and workflows validate against the project's own registry | Unchanged |
+| MCP registration (Hardesk-only) | Resource library | The project's own database table; procedures use the project-level "manage" permission, and agents and workflows validate against the project's own registry | Unchanged |
 | Skill library | Resource library | `SKILLS/` at the project root | Unchanged; must carry versions |
-| Memory store | Resource library | Cards keep one memory file each, by slug | Not implemented yet, tier C; existing card memories are not migrated |
+| Memory store | Resource library | Not implemented yet, tier C | Unchanged; the store starts empty, old card memories are not migrated |
 | Environment | Resource library | Unnamed so far; always runs in the local project repository | Given a name and a reference; the first version has only "local" |
 | Registered commands, guard checks, auto-merge policy (Hardesk-only) | Project configuration | `hardesk.json` | Unchanged; still belongs to the project |
 
@@ -122,7 +122,7 @@ Same as Zhipu: the word and the meaning follow Zhipu's official documentation. *
 
 - What it is: a persistent memory container — sessions are short-lived, the memory store is durable. It is created in the project; agents mount and use it.
 - Key property: memories appear as files; agents read and write them with ordinary file tools. Every write creates an immutable version record — auditable and redactable (content and paths can be erased for a single version while the audit trail is kept). Mounts are read-only or writable.
-- Similarities and differences with Zhipu: Zhipu builds it at the account level and mounts it on sessions; Hardesk builds it in the project, and the agent configuration specifies "which ones to mount, read-only or writable, and what to write" ([03](03-model-harness-mode-tools.md)). The existing card memories are not migrated.
+- Similarities and differences with Zhipu: Zhipu builds it at the account level and mounts it on sessions; Hardesk builds it in the project, and the agent configuration specifies "which ones to mount, read-only or writable, and what to write" ([03](03-model-harness-mode-tools.md)). The old card memories are not migrated.
 
 ### Environment
 

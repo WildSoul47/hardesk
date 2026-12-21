@@ -3,7 +3,7 @@ title: "10 FAQ"
 sidebar_position: 10
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > Terminology matches the rest of the set: nouns that exist in Zhipu's official documentation keep Zhipu's words and meaning; Hardesk-only ones are marked in the text.
 >
@@ -15,7 +15,7 @@ This group is about the definition itself: what it is, how it is stored, how it 
 
 **1. Are the old "agent card" and "agent node" now the same thing?**
 
-They are, and they have merged into one agent definition — three places used to talk past each other: the agent card, the agent node, and the three AR pillars (the third one is question 20). The card was always the saved-to-library form: give it a name, a version, and store it at the project root as `agents/<id>.json`. A node did not have to be saved to the library — the configuration could be inlined directly on the node, anonymous, traveling with the workflow file. Inlining and saving to the library are just two ways of storing; the same configuration means the same thing, and saving to the library additionally gives an identity (`id`) and a version. ([02](02-agent.md))
+They are, and they have merged into one agent definition (shipped with tier A, 2026-12-21) — three places used to talk past each other: the agent card, the agent node, and the three AR pillars (the third one is question 20). There is one definition now. A node does not have to be saved to the library — the configuration can be inlined directly on the node, anonymous, traveling with the workflow file; to reuse it, "save as an agent" — give it a name and a version, and it is stored at the project root as `agents/<id>.json`, with snapshots of old versions. The old cards were removed along with the legacy development line. Inlining and saving to the library are just two ways of storing; the same configuration means the same thing, and saving to the library additionally gives an identity (`id`) and a version. ([02](02-agent.md))
 
 **2. Why is it called a "session" and not an "execution"?**
 
@@ -43,7 +43,7 @@ No. At the moment a task is filed, the resolved result is frozen into a snapshot
 
 **8. What is the difference between archiving and deleting?**
 
-What this spec defines is archiving. After archiving, the definition is read-only, new sessions can no longer reference it, sessions already running run to completion, and the operation is idempotent; if a referenced agent is archived, its nodes turn red and filing is blocked. The `status` field on existing cards (active / retired) is folded into archiving, and full snapshots of old versions stay in the database. Deleting removes the definition from the library: nodes referencing it also turn red and filing is blocked, running sessions are unaffected (snapshots are frozen); the difference from archiving is that the definition itself is no longer kept. Whether historical versions are deleted along with it is decided at implementation time. ([02](02-agent.md))
+What this spec defines is archiving, and it shipped (2026-12-21): archiving is a flag in the database. After archiving, the definition is read-only, new sessions can no longer reference it, sessions already running run to completion, and the operation is idempotent; if a referenced agent is archived, its nodes turn red and filing is blocked. The `status` field on the old cards (active / retired) is folded into archiving, and full snapshots of old versions stay in the database. Deleting removes the definition from the library: nodes referencing it also turn red and filing is blocked, running sessions are unaffected (snapshots are frozen); the difference from archiving is that the definition itself is no longer kept. Whether historical versions are deleted along with it is decided at implementation time. ([02](02-agent.md))
 
 ## About tools and connections
 
@@ -75,7 +75,7 @@ This group is about which layer owns a resource, how spending is counted, and wh
 
 **14. Why is memory not written directly on the agent?**
 
-Memory is data written at runtime and shared by multiple parties, not configuration: contents appear as files, every write produces an immutable version record, everything is auditable and can be redacted — writing it into the definition would freeze it. So stores are created in the project, and the agent only configures mounts: which stores, read-only or writable, and what to write. The only difference from Zhipu is that the mount moves earlier: Zhipu mounts through `resources` at session creation; Hardesk writes it into the agent definition, fixed with the snapshot at session creation. Memory stores are not implemented yet (tier C); the memory on existing cards is not migrated. ([03](03-model-harness-mode-tools.md), [06](06-project.md))
+Memory is data written at runtime and shared by multiple parties, not configuration: contents appear as files, every write produces an immutable version record, everything is auditable and can be redacted — writing it into the definition would freeze it. So stores are created in the project, and the agent only configures mounts: which stores, read-only or writable, and what to write. The only difference from Zhipu is that the mount moves earlier: Zhipu mounts through `resources` at session creation; Hardesk writes it into the agent definition, fixed with the snapshot at session creation. Memory stores are not implemented yet (tier C); the memory on the old cards is not migrated. ([03](03-model-harness-mode-tools.md), [06](06-project.md))
 
 **15. Why is there no instance level?**
 

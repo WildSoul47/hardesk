@@ -1,5 +1,5 @@
 # 04 连线层
-> 状态：**设计定案；第 1 步（删默认厂商、资源挪进项目）已于 2026-12-20 施工；其余尚未施工**（2026-12-19 与用户逐项烤问定）。施工前以本套为设计前提；现状术语见根目录 [`GLOSSARY.md`](../../GLOSSARY.md)。
+> 状态：**设计定案；第 1 步（删默认厂商、资源挪进项目）已于 2026-12-20 施工，甲档（Agent 定义与版本库、节点引用的三种写法、画布「＋」加下一节点；老开发线退役）已于 2026-12-21 施工；乙、丙、丁尚未施工**（2026-12-19 与用户逐项烤问定）。施工前以本套为设计前提；现状术语见根目录 [`GLOSSARY.md`](../../GLOSSARY.md)。
 >
 > 本章管连线层：流程这一层——流程、节点、本步任务、连线与出口、产物与交付、脚本与人工、闸与停下等人，以及挂在连线层但不属于任何一条流程的九类关系与 AR 三支柱。Agent 本身怎么定义归 [02](02-agent.md)、[03](03-model-harness-mode-tools.md)；一次运行（会话）怎么跑归 [05](05-runtime.md)；项目层的资源归 [06](06-project.md)。
 
@@ -61,10 +61,11 @@ flowchart LR
 | Agent 节点 | `hardesk.station.agent` | 手搭流程的主角，四样接线见上表 |
 | 脚本节点 | `hardesk.gate.script` | 跑一条项目登记的命令，交付运行日志，固定通过／失败两个出口 |
 | 人工节点 | `hardesk.human` | 真正停住等人签字：审批人点通过走通过出口，点打回沿打回出口回去，意见必填并作为产物带给对方 |
-| 闸（四种） | `hardesk.gate.decompose` / `selfcheck` / `rerun` / `merge` | 拆解、自检、复验、合并，见第七节 |
-| 完成／毙单退回 | `hardesk.station.done` / `escalated` | 流程的两个终点：done 正常走完，escalated 毙单退回 |
-| 老开发线工位（七种） | `hardesk.station.pm` / `planner` / `scout` / `implementer` / `reviewer` / `designer` / `integrator` | PM、侦察、规划、施工、工程评审、设计评审、整合的专用节点；照旧可用，新流程不用 |
+| 闸（三种） | `hardesk.gate.selfcheck` / `rerun` / `merge` | 自检、复验、合并，见第七节 |
+| 完成／升级位 | `hardesk.station.done` / `escalated` | 流程的两个终点：done 正常走完；escalated 停下等人处置，点「继续」沿它的传递出口走 |
 | 便签 | `hardesk.note.sticky` | 注释，永不参与连接与执行 |
+
+老开发线的七个工位节点（`hardesk.station.pm`／`planner`／`scout`／`implementer`／`reviewer`／`designer`／`integrator`）和拆解闸（`hardesk.gate.decompose`）已随甲档退役（2026-12-21）：不再是合法类型，声明了直接拒。
 
 ## 四、本步任务（`instruction`）
 
@@ -77,8 +78,8 @@ flowchart LR
 | kind | 名称 | 规则 |
 |---|---|---|
 | `flow` | 传递 | 通用；未声明出口的节点，出口 0 恒为传递 |
-| `reject` | 驳回 | 只许是老开发线工程评审（`reviewer`）、设计评审（`designer`）的出口 1，或出现在 Agent／脚本／人工节点上；且必须真的往回走——沿非驳回的边，目标要能走回源 |
-| `approve` | 审批 | 只能指向拆解闸或人工节点 |
+| `reject` | 驳回 | 只许出现在 Agent／脚本／人工节点上；且必须真的往回走——沿非驳回的边，目标要能走回源 |
+| `approve` | 审批 | 只能指向人工节点 |
 | `trigger` | 触发 | 只属于进件，免声明 |
 | `escalate` | 上抛 | 引擎尚未接线，声明了直接拒收 |
 | `delegate` | 拆解 | 同上，等后续批次放开 |
@@ -86,8 +87,9 @@ flowchart LR
 三条结构规则：
 
 - **一个出口最多连一根线**：引擎只走一个出口的第一根线（扇出未支持）；要分流就多声明一个出口。
-- **出口不许悬空**：接进流程的节点，声明的每个出口都要连出去。
+- **出口不许悬空**：接进流程的节点，声明的每个出口都要连出去——脚本、人工节点的两个出口和 Agent 节点的每个出口都一样。
 - 只有一个出口时默认走它；多个出口时由 Agent 在交付块里写出口名选路，出口名不能重复。
+- 画布上，空闲的输出口带一个「＋」：点它就添加下一个节点并连上线。
 
 > **注意**：出口不许悬空——接进流程的节点，声明的每个出口都要连出去，校验不过就落不了盘。
 >
@@ -130,14 +132,13 @@ flowchart LR
 
 **脚本节点**跑一条登记命令（项目 `hardesk.json` 的 `commands`），运行后自动交付日志（「`<节点名>` 日志」，可用 `logName` 改名），失败时日志随驳回带给对方。**人工节点**的 `views` 是签收时在任务台里显示的产物。
 
-**闸**（`hardesk.gate.*`）四种：
+**闸**（`hardesk.gate.*`）三种：
 
 | 闸 | type | 一句话 |
 |---|---|---|
-| 拆解闸 | `hardesk.gate.decompose` | 人审闸：任务停在闸上等人审，人放行才往下走 |
-| 自检闸 | `hardesk.gate.selfcheck` | 执行闸：施工完自动验一遍，不过原地重试，连续失败升级人 |
-| 复验闸 | `hardesk.gate.rerun` | 执行闸：送合并前再验一遍，同样不过重试、连续失败升级 |
-| 合并闸 | `hardesk.gate.merge` | 合并闸：把改动合回主干；出口 0＝合并完成（只能指向完成节点），出口 ≥1＝冲突恢复（必须指向整合工位） |
+| 自检闸 | `hardesk.gate.selfcheck` | 执行闸：施工完自动验一遍，不过原地重试，连续两次失败停下等人 |
+| 复验闸 | `hardesk.gate.rerun` | 执行闸：送合并前再验一遍，同样不过重试、连续两次失败停下等人 |
+| 合并闸 | `hardesk.gate.merge` | 合并闸：把改动合回主干；合并成功（自动合并或人工签字）后沿出口 0 走到指到的节点——指向完成节点就收官（任务终态 merged），指向别的节点（比如写知识的 Agent）就以 merged 状态继续跑到 done；出口 ≥1＝冲突恢复，指向哪就交给哪个节点 |
 
 **回退上限（`loopCap`，缺省 3）**：同一个出口连续退回同一个节点的次数上限；达到就停下等人，任何人工决定之后重新计数。
 
@@ -148,7 +149,7 @@ flowchart LR
 Agent 之间的关系——谁向谁汇报、谁和谁协作——是连线的另一个平面：**流程连线是执行面，九类关系是组织面**。关键性质：
 
 - 和具体流程无关：不写在任何一条流程里，也不进任何设置页。
-- 存成项目根的 `relations.json`，和 `agents/`、`workflows/` 并列（从 `hardesk.json` 的 `relations` 挪出来；文件不在时照旧合成默认关系）。
+- 存成项目根的 `relations.json`，和 `agents/`、`workflows/` 并列（从 `hardesk.json` 的 `relations` 挪出来）。端点是库里的 Agent id，外加两个特殊节点：`human` 与 `merge`；文件不在就是没有关系，不再合成默认关系。
 - 九类是固定的类型集：`reports_to` / `delegates` / `hands_off` / `feeds` / `adversarial` / `vetoes` / `escalates_to` / `watches` / `consults`（现实现见 `backend/relations.ts`）。
 
 ## 九、AR 三支柱

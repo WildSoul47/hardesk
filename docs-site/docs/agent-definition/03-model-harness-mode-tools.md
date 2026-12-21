@@ -3,19 +3,21 @@ title: "03 Model, harness, mode, tools, skills, memory, limits"
 sidebar_position: 3
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers the fine print of the seven groups in the agent definition — for each group it gives the definition, the values, the rules, and how it compares with Zhipu Managed Agents. The full field table, versioning and lifecycle are in [02 Agent](02-agent.md); providers, the vault, MCP registration, the skill library and the memory store — those resources themselves are in [06 The project layer](06-project.md), which this chapter only references without repeating; an actual run is a session, and how sessions run is in [05 Runtime](05-runtime.md). The reasoning behind each choice is in section 11 of [the comparison document](../rationale/zhipu-managed-agents.md).
 
 | Group | Status | In one sentence |
 |---|---|---|
-| `model` | finalized (tier A) | Same shape as Zhipu; `params` is Hardesk-only, `speed` dropped |
-| `harness` | finalized (tier A) | Hardesk-only |
-| `mode` | finalized (tier A) | Hardesk-only; the main knob for tool presets |
-| `tools` | finalized; custom tools not implemented yet (tier C) | Three kinds of entries in one array, same structure as Zhipu |
-| `skills` | finalized (tier A) | Union of fields; the body is injected into the prompt |
-| `memory` | finalized (tier A); store resources not implemented yet (tier C) | Mount fields same as Zhipu, moved up into the definition |
+| `model` | shipped (tier A); `params` passthrough not wired yet | Same shape as Zhipu; `params` is Hardesk-only, `speed` dropped |
+| `harness` | shipped (tier A) | Hardesk-only; values `pi` / `dsh` |
+| `mode` | shipped (tier A) | Hardesk-only; the main knob for tool presets, and the preset is what actually executes |
+| `tools` | shipped (tier A); per-tool switches and approval not wired yet; custom tools not implemented yet (tier C) | Three kinds of entries in one array, same structure as Zhipu |
+| `skills` | shipped (tier A); `version` pinning not wired yet | Union of fields; the body is injected into the prompt |
+| `memory` | field shipped (tier A), execution not wired yet; store resources not implemented yet (tier C) | Mount fields same as Zhipu, moved up into the definition |
 | `limits` | not implemented yet (tier B) | Hardesk-only; Zhipu's `budget` is always null |
+
+**What actually executes (after tier A, 2026-12-21)**: only the tool preset derived from the mode — `auto` / `implement` get write tools, `plan` / `ask` get read-only, and no `tools` means no tools. Four things — per-tool switches and approval, `model.params` passthrough, skill `version` pinning, and memory mounts — have their fields, UI, and save-time validation in full but are not wired into execution; the UI labels them "not wired yet" without blocking the save. MCP tools are attached only when the agent carries no built-in toolset — for now a node with a built-in toolset gets no MCP tools, with a note left in the events (a known limitation stated in the UI).
 
 ## 1. Model (`model`)
 
@@ -58,9 +60,8 @@ sidebar_position: 3
 **Rules:**
 
 - The tool preset follows the mode: plans-only and ask-only map to read-only tools; implement and auto map to editable ones. The preset is only a default — individual tools can still be changed in `tools` (next section).
-- Example: a review station gets `plan`, a Q&A station gets `ask`, an implementation station gets `implement`, long-running task agents get `auto`.
+- Example: a review agent gets `plan`, a Q&A agent gets `ask`, an implementation agent gets `implement`, long-running task agents get `auto`.
 - The mode also adds one matching line of behavior instructions to the system prompt; it does not change the harness mechanism.
-- **Station-binding rules carry over as-is**: agents in plans-only or ask-only mode cannot be bound to implementation stations.
 - Agents with no mode set (existing ones): the tool preset stays explicitly written and behavior is unchanged.
 - Compared with Zhipu: Zhipu has no such dimension. Hardesk folds "how far the agent is allowed to go" into one explicit mode instead of relying on prompt self-discipline.
 
@@ -138,7 +139,7 @@ sidebar_position: 3
 
 - **The fields are the same as Zhipu's mounts**: `access` and `instructions` keep Zhipu's words and meaning.
 - Compared with Zhipu: **the position differs** — Zhipu mounts through `resources` at session creation (at most 8 per session, `access` defaults to `read_write` when omitted); Hardesk writes the mount into the agent definition, chosen explicitly in the UI, and it is fixed with the definition snapshot at session creation.
-- Runtime behavior (memory shows up as files, every write produces an immutable version record, redaction is available) is the same as Zhipu's and belongs to chapter 06; the memory files on existing cards are not migrated (the tier-C memory store starts empty).
+- Runtime behavior (memory shows up as files, every write produces an immutable version record, redaction is available) is the same as Zhipu's and belongs to chapter 06; the memory files on the old cards are not migrated (the tier-C memory store starts empty).
 - The cap on how many memory stores one agent can mount is undecided; Zhipu allows at most 8 per session.
 
 ## 7. Limits (`limits`, Hardesk-only, not implemented yet, tier B)

@@ -3,7 +3,7 @@ title: "04 The workflow layer"
 sidebar_position: 4
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled with the project owner item by item in the question-by-question review on 2026-12-19). Until implementation, treat this set as the design premise. For current-state terminology, see the root [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled with the project owner item by item in the question-by-question review on 2026-12-19). Until implementation, treat this set as the design premise. For current-state terminology, see the root [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers the workflow layer: the workflow plane of the product — workflows, nodes, the task for this step, connections and outlets, artifacts and delivery, script and human nodes, gates and waiting for a human, plus the nine relationship types and the three AR pillars, which hang off the workflow layer but belong to no single workflow. How an agent itself is defined is covered in [chapter 02](02-agent.md) and [chapter 03](03-model-harness-mode-tools.md); how a run (a session) executes is [chapter 05](05-runtime.md); project-layer resources are [chapter 06](06-project.md).
 
@@ -65,10 +65,11 @@ All node types (the complete legal-type table from `workflows/SCHEMA.md`):
 | Agent node | `hardesk.station.agent` | The main character of hand-built workflows; the four wiring items are in the table above |
 | Script node | `hardesk.gate.script` | Runs one project-registered command and delivers the run log; two fixed outlets, pass / fail |
 | Human node | `hardesk.human` | Truly stops and waits for a person to sign off: the approver clicks approve and the flow leaves through the approve outlet; clicking send-back returns along the send-back outlet, with a comment required and carried to the other side as an artifact |
-| Gates (four kinds) | `hardesk.gate.decompose` / `selfcheck` / `rerun` / `merge` | Decompose, self-check, re-verification, merge; see section 7 |
-| Done / kill-and-return | `hardesk.station.done` / `escalated` | The workflow's two endpoints: done finishes the normal way; escalated kills the task sheet and returns it |
-| Legacy dev-line stations (seven kinds) | `hardesk.station.pm` / `planner` / `scout` / `implementer` / `reviewer` / `designer` / `integrator` | Dedicated nodes for PM, scouting, planning, implementation, engineering review, design review, and integration; still usable as before, but new workflows do not use them |
+| Gates (three kinds) | `hardesk.gate.selfcheck` / `rerun` / `merge` | Self-check, re-verification, merge; see section 7 |
+| Done / escalation | `hardesk.station.done` / `escalated` | The workflow's two endpoints: done finishes the normal way; escalated stops and waits for a human — clicking continue leaves through its pass-through outlet |
 | Sticky note | `hardesk.note.sticky` | A comment; never takes part in connections or execution |
+
+The legacy development line's seven station nodes (`hardesk.station.pm` / `planner` / `scout` / `implementer` / `reviewer` / `designer` / `integrator`) and the decompose gate (`hardesk.gate.decompose`) were retired with tier A (2026-12-21): they are no longer legal types, and declaring one is rejected outright.
 
 ## 4. The task for this step (`instruction`)
 
@@ -81,8 +82,8 @@ An **outlet** is the port through which a node hands its result to the next step
 | kind | Name | Rule |
 |---|---|---|
 | `flow` | Pass-through | General purpose; on a node that declares no outlets, outlet 0 is always pass-through |
-| `reject` | Reject | Only allowed as outlet 1 of the legacy dev-line engineering review (`reviewer`) or design review (`designer`) node, or on an agent / script / human node; and it must truly go back — following non-reject edges, the target has to be able to walk back to the source |
-| `approve` | Approve | May only point at a decompose gate or a human node |
+| `reject` | Reject | Only allowed on agent / script / human nodes; and it must truly go back — following non-reject edges, the target has to be able to walk back to the source |
+| `approve` | Approve | May only point at a human node |
 | `trigger` | Trigger | Belongs only to intake; declared automatically |
 | `escalate` | Escalate | The engine has not wired it up yet; a declared one is rejected outright |
 | `delegate` | Delegate | Same as above; to be unlocked in a later batch |
@@ -90,8 +91,9 @@ An **outlet** is the port through which a node hands its result to the next step
 Three structural rules:
 
 - **One outlet carries at most one connection**: the engine follows only the first connection out of an outlet (fan-out is not supported); to split a flow, declare another outlet.
-- **No dangling outlets**: a node wired into the workflow must connect every outlet it declares.
+- **No dangling outlets**: a node wired into the workflow must connect every outlet it declares — the two outlets of script and human nodes, and every outlet of an agent node, alike.
 - With a single outlet, that outlet is taken by default; with several, the agent picks the route by writing the outlet name in the delivery block, and outlet names must be unique.
+- On the canvas, a free output outlet carries a "+": click it to add the next node and connect it in one step.
 
 > **Note:** No dangling outlets — a node wired into the workflow must connect every outlet it declares; failing validation means nothing lands on disk.
 >
@@ -134,14 +136,13 @@ Incomplete delivery (a missing artifact, a wrong outlet name, a file path that d
 
 A **script node** runs one registered command (the `commands` in the project `hardesk.json`), automatically delivers the log after the run (named "`<node name>` log"; rename it with `logName`), and on failure the log travels with the rejection to the other side. A **human node**'s `views` are the artifacts shown in the task console at sign-off.
 
-The **gates** (`hardesk.gate.*`) come in four kinds:
+The **gates** (`hardesk.gate.*`) come in three kinds:
 
 | Gate | type | In one sentence |
 |---|---|---|
-| Decompose gate | `hardesk.gate.decompose` | A human-review gate: the task stops at the gate waiting for review, and only moves on once a human lets it through |
-| Self-check gate | `hardesk.gate.selfcheck` | An execution gate: verifies automatically once implementation finishes; on failure it retries in place, and repeated failures escalate to a human |
-| Re-verification gate | `hardesk.gate.rerun` | An execution gate: verifies once more before the merge; same rules — retry on failure, escalate after repeated failures |
-| Merge gate | `hardesk.gate.merge` | The merge gate: merges changes back into the trunk; outlet 0 = merge complete (may only point at a done node), outlet ≥ 1 = conflict recovery (must point at the integrator station) |
+| Self-check gate | `hardesk.gate.selfcheck` | An execution gate: verifies automatically once implementation finishes; on failure it retries in place, and after two failed attempts in a row it stops and waits for a human |
+| Re-verification gate | `hardesk.gate.rerun` | An execution gate: verifies once more before the merge; same rules — retry on failure, and after two failed attempts in a row it stops and waits for a human |
+| Merge gate | `hardesk.gate.merge` | The merge gate: merges changes back into the trunk. After a successful merge (automatic, or signed by a human) the flow follows outlet 0 to whatever node is there — pointing at done ends the task (final status `merged`); pointing at any other node (say, a knowledge-writing agent) keeps running with status `merged` until done. Outlet ≥ 1 is conflict recovery: it leads wherever it points |
 
 **The bounce-back limit (`loopCap`, default 3)**: the cap on how many times in a row the same outlet can send work back to the same node. Reaching the cap means waiting for a human; after any human decision, the count starts over.
 
@@ -152,7 +153,7 @@ The **gates** (`hardesk.gate.*`) come in four kinds:
 Relations between agents — who reports to whom, who works with whom — are a second plane for connections: **workflow connections are the execution plane; the nine relationship types are the organizational plane**. Key properties:
 
 - Independent of any specific workflow: written into no workflow and shown on no settings page.
-- Stored as `relations.json` at the project root, side by side with `agents/` and `workflows/` (moved out of `hardesk.json`'s `relations`; when the file is absent, the default relations are synthesized as before).
+- Stored as `relations.json` at the project root, side by side with `agents/` and `workflows/` (moved out of `hardesk.json`'s `relations`). Endpoints are library agent ids plus two special nodes, `human` and `merge`; when the file is absent there are no relations — no default synthesis.
 - The nine types are a fixed type set: `reports_to` / `delegates` / `hands_off` / `feeds` / `adversarial` / `vetoes` / `escalates_to` / `watches` / `consults` (current implementation in `backend/relations.ts`).
 
 ## 9. The three AR pillars

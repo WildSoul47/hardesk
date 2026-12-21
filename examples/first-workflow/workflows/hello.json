@@ -1,37 +1,79 @@
 {
   "name": "hello",
-  "description": "A tool-free Pi agent delivers a greeting as a document. Nothing is built in: configure a model provider in this project's settings (Models: name, API URL, model list, key), then select one of its models on the Write Greeting node. glm-5.3-flash is a lightweight example, not a required model.",
+  "description": "A tool-free Agent delivers a greeting as a document. Nothing is built in: configure a model provider in this project's settings (Models: name, API URL, model list, key), then set one of its models as the Write Greeting node's agent model (parameters.agent.model.id). glm-5.3-flash is a lightweight example, not a required model.",
   "nodes": [
     {
       "name": "Intake",
       "type": "hardesk.station.intake",
       "typeVersion": 1,
-      "position": [0, 0],
+      "position": [
+        0,
+        0
+      ],
       "parameters": {}
     },
     {
       "name": "Write Greeting",
       "type": "hardesk.station.agent",
       "typeVersion": 1,
-      "position": [240, 0],
+      "position": [
+        240,
+        0
+      ],
       "parameters": {
+        "agent": {
+          "type": "inline",
+          "name": "Greeting Writer",
+          "model": {
+            "id": "glm-5.3-flash"
+          },
+          "harness": "pi",
+          "mode": "ask",
+          "tools": [],
+          "system": "You write short, friendly greetings and deliver them as documents."
+        },
         "instruction": "Write a short, friendly greeting for the audience in the task. If no audience is given, greet the reader. Deliver it as the Greeting document.",
-        "modelRef": "glm-5.3-flash",
-        "harness": "pi",
-        "access": "none",
-        "delivers": [{ "name": "Greeting", "kind": "doc" }]
+        "delivers": [
+          {
+            "name": "Greeting",
+            "kind": "doc"
+          }
+        ]
       }
     },
     {
       "name": "Done",
       "type": "hardesk.station.done",
       "typeVersion": 1,
-      "position": [480, 0],
+      "position": [
+        480,
+        0
+      ],
       "parameters": {}
     }
   ],
   "connections": {
-    "Intake": { "main": [[{ "node": "Write Greeting", "type": "main", "index": 0 }]] },
-    "Write Greeting": { "main": [[{ "node": "Done", "type": "main", "index": 0 }]] }
+    "Intake": {
+      "main": [
+        [
+          {
+            "node": "Write Greeting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Greeting": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   }
 }

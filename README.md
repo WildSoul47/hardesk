@@ -16,7 +16,7 @@
 
 <img src="docs/images/flow-canvas.png" alt="The Flow Canvas with a pipeline from intake to done" width="100%">
 
-Meet [hardesk](https://hardesk.com/), an open-source, self-hosted agent execution engine. Tasks go in on the built-in board, and a gated agent legion plans, builds, reviews, and merges real git work.
+Meet [hardesk](https://hardesk.com/), an open-source, self-hosted agent execution engine. Tasks go in on the built-in board, and the workflow you draw on the canvas runs agents, script and human nodes, and self-check / merge gates to do real git work.
 
 > hardesk is an early Alpha and changes often. Suggestions and bug reports are welcome in [Issues](https://github.com/WildSoul47/hardesk/issues).
 
@@ -68,7 +68,7 @@ pnpm hardesk auth bootstrap --repo <path-to-your-git-repo>  # first administrato
 pnpm hardesk start --web --repo <path-to-your-git-repo> --interval 10000
 ```
 
-Use the URL printed by `start`. In the project settings, add a Pi-compatible provider — name, API URL, model list, and key — and test the connection; a new project starts blank, with no provider and no preset agent cards, so pick its model ID on your workflow's Agent nodes. File a task from **Chat** and follow it on **Board**; a project approver can sign once the checks pass. Invite a teammate from **Members** to exercise approval under a separate account. Use a repo with a commit on its configured base branch and runnable project checks (defaults: `master`, `pnpm typecheck` and `pnpm test`). `Ctrl+C` stops the workbench and its worker; `serve` alone still only serves the workbench.
+Use the URL printed by `start`. In the project settings, add a Pi-compatible provider — name, API URL, model list, and key — and test the connection; a new project starts blank, with no provider and an empty agent library, so pick its model ID on your workflow's Agent nodes. File a task from **Chat** and follow it on **Board**; a project approver can sign once the checks pass. Invite a teammate from **Members** to exercise approval under a separate account. Use a repo with a commit on its configured base branch and runnable project checks (defaults: `master`, `pnpm typecheck` and `pnpm test`). `Ctrl+C` stops the workbench and its worker; `serve` alone still only serves the workbench.
 </details>
 
 ## Features
@@ -78,8 +78,8 @@ Use the URL printed by `start`. In the project settings, add a Pi-compatible pro
 - **Explicit hand-offs.** Nodes pass named artifacts. When a required artifact is missing, the task stops and says which one, instead of guessing.
 - **Design a pipeline with AR (experimental).** State the goal and answer questions; ARBP, CoE and SSC draft one pipeline together on a shared canvas. Adjust it by hand at any time.
 - **Real git, real merges.** Every task gets its own worktree; merges land with `--no-ff`, reviewable and revertable.
-- **Human gates, not human babysitting.** Decompose drafts, sign-offs, kill-switches. The legion pauses for decisions, not for instructions.
-- **Cost telemetry built-in.** A per-station, per-model token and credit ledger shows what every merge cost.
+- **Human gates, not human babysitting.** Self-check and merge gates, sign-offs, kill-switches. The workflow pauses for decisions, not for instructions.
+- **Cost telemetry built-in.** A per-agent, per-model token and credit ledger shows what every merge cost.
 - **Local accounts.** Invite members and grant sign-off per project, without giving approvers access to system settings or provider credentials. Accounts live in your own Postgres; there is no external identity provider.
 
 ## Screenshots
