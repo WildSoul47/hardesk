@@ -5,7 +5,7 @@ sidebar_position: 1
 
 > **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set of documents is the design premise; for the current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) at the repo root.
 >
-> This chapter holds the skeleton of the whole spec: the one-liner, the four layers, the three judging questions, the four principles, and how to read it. Field details, the workflow layer, the runtime, and the project layer's resources each live in their own chapter ([02](02-agent.md)–[06](06-project.md)); this chapter only shows the way in and does not expand on them.
+> This chapter holds the skeleton of the whole spec: the one-liner, who does the work, the four layers, the three judging questions, the four principles, and how to read it. Field details, the workflow layer, the runtime, and the project layer's resources each live in their own chapter ([02](02-agent.md)–[06](06-project.md)); this chapter only shows the way in and does not expand on them.
 
 ## The one-liner
 
@@ -15,6 +15,18 @@ Two supporting ideas:
 
 - **"Who it is" and "what it does this time" are separate**: an agent covers only its role and capabilities (thirteen fields; see [02](02-agent.md)). What it does this time is written in the node's `instruction` ([04](04-workflow.md)).
 - **Secrets stay out of the definition**: the vault is write-only. Agent definitions and workflow files hold only references (grouped credential references are not implemented yet, tier C; see [06](06-project.md)).
+
+## Who does the work
+
+In Hardesk, everything is done by exactly two kinds of actor: **agents** and **humans**. The engine itself does no work: it advances the task along the workflow, stops for a human at human nodes, and keeps an eye on cost and gates. "Who does what, and in what order" is written in the workflow, never hard-coded in the engine.
+
+Three things follow. Use them when designing, implementing, or taking stock of a change:
+
+1. **A job is an agent.** Proposing work, reviewing proposals, triage, planning, implementation, review, design review, scouting, resolving merge conflicts, writing down knowledge, writing the daily report, managing the agent library — each of these is some agent's job. When judging a feature, first ask "whose job is this": if it is an agent's job, the only questions are which agent it becomes and where it connects in a workflow — never whether to cut it.
+2. **A human's sign-off becomes a human node.** Where a person must decide (acceptance, signing a merge), the workflow gets a human node and the task stops there to wait.
+3. **Building a workflow is itself a job, and an agent does it.** That is what the three AR pillars are for (AI orchestrating AI; see [04](04-workflow.md)). When no human is doing it, an agent does.
+
+> **Note:** Hard-coded workflows in the engine get cut; jobs do not. Take the legacy development line: what gets cut is its hard-coded implementation (the fixed station order, slot binding, the inline state machine, the decompose logic). Each of its jobs — proposing work, reviewing proposals, triage and the daily report, planning, implementation, review, design review, scouting, resolving merge conflicts, writing down knowledge — becomes an agent in the library ([02](02-agent.md)), wired together by workflows ([04](04-workflow.md)). What changes is who does the orchestrating, not the jobs themselves.
 
 ## The four layers
 
@@ -112,7 +124,7 @@ All chapters:
 
 | Chapter | What it covers |
 |---|---|
-| [01 Overview](01-overview.md) | The one-liner, the four layers, the three judging questions, the four principles, how to read the spec |
+| [01 Overview](01-overview.md) | The one-liner, who does the work, the four layers, the three judging questions, the four principles, how to read the spec |
 | [02 Agent](02-agent.md) | The definition, the thirteen fields, versioning and the lifecycle, the three reference forms in a node |
 | [03 Model, harness, mode, tools, skills, memory, limits](03-model-harness-mode-tools.md) | The detailed rules for each part of the agent definition |
 | [04 The workflow layer](04-workflow.md) | Workflows, nodes, connections, outlets, artifacts, gates, the nine relationship types, the three AR pillars |

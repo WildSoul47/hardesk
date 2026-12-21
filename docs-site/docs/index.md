@@ -14,7 +14,7 @@ description: "The Hardesk agent definition spec: what an agent is, the layers th
 
 | Chapter | What it covers |
 |---|---|
-| [01 Overview](agent-definition/01-overview.md) | The one-liner, the four layers, the three judging questions, the four principles, how to read the spec |
+| [01 Overview](agent-definition/01-overview.md) | The one-liner, who does the work, the four layers, the three judging questions, the four principles, how to read the spec |
 | [02 Agent](agent-definition/02-agent.md) | The definition, the thirteen fields, versioning and the lifecycle, the three reference forms in a node |
 | [03 Model, harness, mode, tools, skills, memory, limits](agent-definition/03-model-harness-mode-tools.md) | The detailed rules for each part of the agent definition |
 | [04 The workflow layer](agent-definition/04-workflow.md) | Workflows, nodes, connections, outlets, artifacts, gates, the nine relationship types, the three AR pillars |

@@ -161,7 +161,7 @@ The order (each tier gets its own question-by-question review of the details bef
 
    After upgrading, only two things need redoing: reconfigure the three pillars per project and re-register MCP servers per project. Nothing else.
 
-2. **Tier A**: the agent definition itself; the canvas part delivers a clickable prototype first.
+2. **Tier A**: the agent definition itself. The canvas part is developed directly in the product, with no separate prototype (settled by the project owner on 2026-12-21). In the same tier, the legacy development line's hard-coded implementation is cut — the fixed station order, slot binding, the inline state machine, the decompose logic — and each of its jobs becomes an agent in the library, with the orchestration moved into workflows (as [01](01-overview.md), "Who does the work", says). Four things — per-tool approval, memory mounts, versioned skills, passing model parameters through — get their fields, UI, and save-time validation in full; at run time the tool presets derived from the mode keep working as today, and the rest is honestly labeled "not wired up yet" in the UI without blocking the save (settled by the project owner on 2026-12-21).
 3. **Merge in the three AR pillars**: each of the three pillars becomes its own versioned agent in the library, and the AR configuration changes to reference them.
 4. **Tier B**: the runtime protocol.
 5. **Tier C**: resources.
@@ -169,4 +169,4 @@ The order (each tier gets its own question-by-question review of the details bef
 
 A principle settled on 2026-12-20: **existing projects are not migrated; old things are removed outright**. Every later step follows it — no migration code, no long-term compatibility with two shapes. During implementation, bring the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) and the workflow file contract [workflows/SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md) in line with this set.
 
-Three things come later (not scheduled into the six steps above): the default workspace project serves as the template source, and a new project starts from a copy of it; provider templates; HR role templates.
+Four things come later (not scheduled into the six steps above): the default workspace project serves as the template source, and a new project starts from a copy of it; provider templates; HR role templates; a few default agents (the agent library starts blank first; the default agents can take Zhipu as a reference — settled by the project owner on 2026-12-21).
