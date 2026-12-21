@@ -3,14 +3,16 @@
 // 原生 node:http Server，close/address/listen 语义与迁移前完全一致。
 // 端口 HARDESK_PORT ?? 4319（并行会话纪律），bind 127.0.0.1 本机观察窗不对外。
 // M7a 双模式：无工作区注册表=单仓；有注册表=每项目一个子应用挂 /api/p/<项目名>（每项目独立 db/cfg/秘书会话，分布式原则不动）。
-// 批 5 REST 收口（2026-12-18）：页面取数全部走 tRPC（/trpc，trpc/router.ts）。REST 只留 7 条——
-//   认证代理 /api/auth/*（Better Auth）+ 文件合同 6 条（工作流 读/存/校验/清单、hardesk.json 读/存）。
-//   后 6 条是人与 Agent 直接读写文件的对外合同（workflows/SCHEMA.md），与 tRPC 同名 procedure 共用服务层
-//   （workflow-files.ts / config-write.ts），入参 schema 共用仓库根 shared/schemas。
+// 批 5 REST 收口（2026-12-18）：页面取数全部走 tRPC（/trpc，trpc/router.ts）。REST 只留认证代理 + 文件合同——
+//   认证代理 /api/auth/*（Better Auth）+ 文件合同 9 条（工作流 读/存/校验/清单、hardesk.json 读/存、Agent 库 5 条、
+//   文件 3 条：上传/元数据/下载，2026-12-21 丙档起）。
+//   这些是人与 Agent 直接读写文件的对外合同（workflows/SCHEMA.md），与 tRPC 同名 procedure 共用服务层
+//   （workflow-files.ts / config-write.ts / agents-library.ts / files.ts），入参 schema 共用仓库根 shared/schemas。
 // 身份（批 7）：makeIdentity（auth.ts，Better Auth 会话+public 成员表）接管认证——保留路由显式 action 闸
 //   （read/manage，schema 以 ctx.db.schema 为事实源）。未认证不给任何项目数据；非 GET 一律 same-site 校验。
 import '../shared/schemas/locale.js'; // Zod 内置报错用中文（全局设置，入口引一次）
-import { Server } from 'node:http';
+import { Server, type IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -36,6 +38,8 @@ import { createHarness, type HarnessAdapter } from './harness/adapter.js';
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
+import { getFileMeta, openFileForDownload, saveUploadedMultipartFile } from './files.js';
+import { mcpOauthRoutes } from './mcp-oauth-routes.js';
 import { archiveLibraryAgent, getLibraryAgent, listAgentVersions, listLibraryAgents, saveLibraryAgent } from './agents-library.js';
 import { agentIdSchema, agentSaveBody } from '../shared/schemas/agentDefinition.js';
 import { dbError, type DbHandle } from './db/pg.js';
@@ -386,6 +390,28 @@ function projectApp(ctx: ProjectCtx, identity: Identity): Hono<ProjectEnv> {
     return jres(c, 200, await saveLibraryAgent({ ...library(), patch: { ...body.agent, id: c.req.valid('param').id }, expectedVersion: body.expectedVersion, actor: c.get('viewer').id, via: 'api-agents' }));
   });
   h.post('/agents/:id/archive', authed('manage'), agentIdParam, async c => jres(c, 200, await archiveLibraryAgent({ ...library(), id: c.req.valid('param').id, actor: c.get('viewer').id, via: 'api-agents' })));
+
+  // —— 文件（2026-12-21 丙档）：真文件的上传与下载——与 tRPC filesList 共用 backend/files.ts ——
+  //    POST /files=上传（multipart，字段名 file；流式落盘 .hardesk/files/<id>，500 MB 不进内存）→ 暂存输入；
+  //    GET /files/:id=元数据；GET /files/:id/content=下载（只有编目后的产物 downloadable，输入一律 403 人话）。
+  //    上传/下载不经 zValidator 的 json 体——multipart 与流式响应走原生。写权限与文件合同其余写口同级卡 manage。
+  const fileIdParam = zValidator('param', z.object({ id: z.string().min(1) }));
+  h.post('/files', authed('manage'), async c => {
+    const incoming = (c.env as { incoming: IncomingMessage }).incoming; // @hono/node-server 绑定的原生请求流
+    if (!incoming) return jres(c, 500, { error: '上传需要原生请求流（@hono/node-server）' });
+    return jres(c, 200, await saveUploadedMultipartFile(ctx.db, ctx.cfg.repoRoot, incoming));
+  });
+  h.get('/files/:id', authed('read'), fileIdParam, async c => jres(c, 200, await getFileMeta(ctx.db, c.req.valid('param').id)));
+  h.get('/files/:id/content', authed('read'), fileIdParam, async c => {
+    const file = await openFileForDownload(ctx.cfg.repoRoot, await getFileMeta(ctx.db, c.req.valid('param').id));
+    // 文件名进 content-disposition：RFC 5987 的 filename* 承非 ASCII；ASCII 兜底给不认 RFC 5987 的老客户端
+    const asciiSafe = file.filename.replace(/[^\x20-\x7e]/g, '_').replaceAll('"', '_');
+    return c.body(Readable.toWeb(file.stream) as ReadableStream, 200, {
+      'content-type': file.mimeType,
+      'content-length': String(file.sizeBytes),
+      'content-disposition': `attachment; filename="${asciiSafe}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    });
+  });
   return h;
 }
 
@@ -477,6 +503,11 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     if (c.req.method !== 'GET' && !isSameSiteMutation(c.req.raw)) return jres(c, 403, { error: '跨站请求已拒绝（Origin 与站点不符）' });
     return identity.authHandler(c.req.raw);
   });
+
+  // REST 保留——MCP 的 OAuth 回调（2026-12-21 丙档）：授权服务器把浏览器带回 /api/mcp-oauth/callback?state&code。
+  // 保险箱是用户级的、不分项目，所以单仓与聚合模式都只挂这一处；必须挂在文件合同之前——合同子应用对不认识的
+  // /api/ 路径回 404，挂在它后面就到不了这里。回调不读 Hardesk 会话（授权服务器重定向时带不上），只认 state。
+  app.route('/api/mcp-oauth', mcpOauthRoutes());
 
   // REST 保留第 2–7 条——文件合同（工作流 4 条 + hardesk.json 2 条）。命名空间：单仓挂 /api，聚合模式每项目
   // 一个子应用挂 /api/p/<项目名>（每项目独立 db/cfg/军团）。项目清单与其余一切读写都走 tRPC。

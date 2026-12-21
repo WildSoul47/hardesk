@@ -85,7 +85,8 @@ const components: typeof zhComponents = {
       command_missing: 'Unregistered command',
       gate_failed: 'Gate keeps failing',
       merge_failed: 'Merge failed',
-      tool_approval: 'Tool approval'
+      tool_approval: 'Tool approval',
+      custom_tool: 'Tool result pending'
     },
     toolApprove: 'Approve tool',
     toolReject: 'Refuse',
@@ -93,6 +94,13 @@ const components: typeof zhComponents = {
     toolRejectConfirm: 'Confirm refusal',
     toolApproveToast: 'Approved: the node reruns with this tool (this step only)',
     toolRejectToast: 'Refused (the reason was handed to the node)',
+    customToolTitle: 'Send tool result',
+    customToolInput: 'Requested execution of "{tool}", input:',
+    customToolResultLabel: 'Result (required)',
+    customToolResultPlaceholder: 'The result for the agent — any text it can read (output, error, observation…)',
+    customToolResultConfirm: 'Send result',
+    customToolResultToast: 'Tool result sent; the task continues',
+    customToolResultRequired: 'The result cannot be empty — write it before sending',
     signoffApprove: 'Approve',
     signoffReject: 'Reject',
     signoffNoteLabel: 'Reject note (required)',

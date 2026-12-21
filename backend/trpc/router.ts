@@ -10,6 +10,9 @@ import { identityProcedures } from './routers/identity.js';
 import { arProcedures } from './routers/ar.js';
 import { agentsProcedures } from './routers/agents.js';
 import { memoryProcedures } from './routers/memory.js';
+import { filesProcedures } from './routers/files.js';
+import { vaultProcedures } from './routers/vault.js';
+import { mcpAuthProcedures } from './routers/mcp.js';
 
 export type { TrpcDeps, JudgeActor, FailData } from './base.js';
 export { FailCause, fail } from './base.js';
@@ -24,6 +27,9 @@ export function buildAppRouter(deps: TrpcDeps) {
     ...arProcedures(core),
     ...agentsProcedures(core),
     ...memoryProcedures(core),
+    ...filesProcedures(core),
+    ...vaultProcedures(core),
+    ...mcpAuthProcedures(core),
   });
 }
 

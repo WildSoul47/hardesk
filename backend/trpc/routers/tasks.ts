@@ -4,15 +4,15 @@ import { eq } from 'drizzle-orm';
 import { t, bad, contract, fail, type TrpcCore } from '../base.js';
 import { byIdInput } from '../../../shared/schemas/common.js';
 import {
-  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, addMaterialsInput, toolApproveInput,
+  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, addMaterialsInput, toolApproveInput, customToolResultInput,
 } from '../../../shared/schemas/tasks.js';
 import {
-  TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
+  TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER, writeIntakeMaterials,
   insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp, taskCounts,
 } from '../../db.js';
 import {
   createTask, agentProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff,
-  transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas, resolveToolApproval,
+  transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas, resolveToolApproval, resolveCustomToolResult,
 } from '../../engine.js';
 import { collectProjectIssues } from '../../workflow-project.js';
 import { resolveAgentVersion } from '../../agents-library.js';
@@ -66,7 +66,8 @@ export function tasksProcedures(core: TrpcCore) {
         if (wfIssues.length) bad(`流程「${workflow}」现在不能提单：${wfIssues.join('；')}`);
         const materials = parseIntakeMaterials(input.materials);
         if (!materials.ok) bad(materials.error);
-        const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials);
+        // 材料里的真文件要挂到任务上：未知／已挂别处／超每任务上限由服务层拒（ContractError），折成同 status 的人话而不是 500
+        const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials));
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */
@@ -78,6 +79,16 @@ export function tasksProcedures(core: TrpcCore) {
         if (!id) bad('找不到任务');
         const r = await resolveToolApproval(proj.db, id, input.action, input.note ?? '', proj.cfg.repoRoot, judgeOf(viewer, proj));
         return { id: r.task.id, status: r.task.status, outcome: r.outcome };
+      }),
+    /** 回传自定义工具的执行结果：Agent 请求执行一个自定义工具后任务停下等人，人执行完把结果交回，节点带着结果重跑 */
+    customToolResult: t.procedure
+      .input(customToolResultInput)
+      .mutation(async ({ ctx, input }) => {
+        const { proj, viewer } = await open(ctx.viewer, 'approve', input.project);
+        const id = await fullId(proj.db, input.id);
+        if (!id) bad('找不到任务');
+        const r = await resolveCustomToolResult(proj.db, id, input.tool, input.result, judgeOf(viewer, proj));
+        return { id: r.task.id, status: r.task.status, artifactId: r.artifactId };
       }),
     /** 补交材料（批 2 新 procedure，取代已删 REST POST /tasks/:id/materials）：任务因缺进件材料停下时补上；
      *  这次停下列出的缺项都齐了，就从停下的节点继续。权限=file（成员级）。 */
@@ -91,7 +102,8 @@ export function tasksProcedures(core: TrpcCore) {
         if (!parsed.ok) bad(parsed.error);
         if (parsed.materials.length === 0) bad('没有要补交的材料');
         const task = await getTask(proj.db, id);
-        for (const m of parsed.materials) await insertArtifact(proj.db, { taskId: id, name: m.name, kind: 'doc', producer: INTAKE_PRODUCER, content: m.content });
+        // 与提单同一条路：文本材料落 doc 产物，真文件先挂到任务上再落 file 产物（引擎开跑时按 id 挂进工作区）
+        await contract(() => writeIntakeMaterials(proj.db, id, parsed.materials));
         let resumed = false;
         const hold = task?.status === 'awaiting_human' ? await latestHold(proj.db, id) : null;
         const need: string[] = hold?.kind === 'input_missing' && Array.isArray(hold?.missing) ? hold.missing : [];

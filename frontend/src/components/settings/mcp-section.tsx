@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
@@ -11,9 +11,11 @@ import { Switch } from '@/components/ui/switch'
 import { toApiError } from '@/lib/api'
 import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
+import { oauthEntryOf, type McpAuthValue } from './types'
+import { McpAuthDialog, McpAuthPicker, OAuthStateBadges } from './mcp-auth-dialog'
 
 type McpServer = Outputs['mcp']['servers'][number]
-type McpDraft = Pick<McpServer, 'id' | 'name' | 'url' | 'enabled'>
+type McpDraft = Pick<McpServer, 'id' | 'name' | 'url' | 'enabled' | 'auth'>
 type McpUpdate = { create: boolean; server: McpDraft }
 type DiscoveredTool = { name: string; description?: string; inputSchema: object; fingerprint: string; approved: boolean }
 type McpAction = { id: string; action: 'discover' | 'emergency-disable' } | { id: string; action: 'approve'; tool: DiscoveredTool }
@@ -30,6 +32,10 @@ export function McpSection({ servers, loading, failed, onRetry }: {
   const [draft, setDraft] = useState<McpUpdate | null>(null)
   const [discovered, setDiscovered] = useState<{ id: string; tools: DiscoveredTool[] } | null>(null)
   const [confirm, setConfirm] = useState<McpAction | null>(null)
+  const [authServer, setAuthServer] = useState<McpServer | null>(null)
+  // 凭据组清单（掩码）：组名显示与 auth 编辑的选择项（服务端闸=read；分区本身 isAdmin）
+  const groupsRes = useQuery(api.vaultGroupsList.queryOptions({}))
+  const groups = groupsRes.data?.groups ?? []
   const toolAction = useMutation({
     mutationFn: async (request: McpAction) => {
       if (request.action === 'discover') return trpc.mcpDiscover.mutate({ id: request.id })
@@ -57,8 +63,8 @@ export function McpSection({ servers, loading, failed, onRetry }: {
   })
   const update = useMutation({
     mutationFn: ({ create, server }: McpUpdate) => {
-      const { id, name, url, enabled } = server
-      const fields = { name: name.trim(), url: url.trim(), enabled }
+      const { id, name, url, enabled, auth } = server
+      const fields = { name: name.trim(), url: url.trim(), enabled, auth }
       return create
         ? trpc.mcpCreate.mutate({ body: { id: id.trim(), ...fields } })
         : trpc.mcpUpdate.mutate({ id, body: fields })
@@ -66,10 +72,23 @@ export function McpSection({ servers, loading, failed, onRetry }: {
     onSuccess: async () => {
       await qc.invalidateQueries(api.mcp.pathFilter())
       setDraft(null)
-      toast.success(t('page.settings.mcp.saved'))
+      toast.success(t('page.mcpAuth.server.authSavedToast'))
     },
     onError: e => toast.error(t('page.settings.mcp.saveFailed', { msg: toApiError(e).message })),
   })
+
+  /** 登记的凭据徽章：不带凭据 / 凭据组（含 OAuth 状态）/ 组已删除 */
+  function authBadge(server: McpServer) {
+    const auth: McpAuthValue = server.auth
+    const group = auth.type === 'group' ? groups.find(g => g.id === auth.group) : undefined
+    if (auth.type === 'none') return <Badge variant="outline">{t('page.mcpAuth.server.authNone')}</Badge>
+    if (!group) return <Badge variant="destructive">{t('page.mcpAuth.server.authGroupMissing')}</Badge>
+    const oauth = oauthEntryOf(group)
+    return <>
+      <Badge variant="secondary">{t('page.mcpAuth.server.authGroup', { name: group.name })}</Badge>
+      {oauth && <OAuthStateBadges entry={oauth} />}
+    </>
+  }
 
   return (
     <section className="flex max-w-[860px] flex-col">
@@ -80,7 +99,7 @@ export function McpSection({ servers, loading, failed, onRetry }: {
           size="sm"
           variant="outline"
           disabled={loading || failed || update.isPending || draft !== null}
-          onClick={() => setDraft({ create: true, server: { id: '', name: '', url: '', enabled: true } })}
+          onClick={() => setDraft({ create: true, server: { id: '', name: '', url: '', enabled: true, auth: { type: 'none' } } })}
         >
           <Plus />
           {t('page.settings.mcp.add')}
@@ -119,6 +138,16 @@ export function McpSection({ servers, loading, failed, onRetry }: {
                 onCheckedChange={enabled => setDraft({ ...draft, server: { ...draft.server, enabled } })} />
               <Label htmlFor="mcp-enabled">{t('page.settings.mcp.enabled')}</Label>
             </div>
+            <div className="sm:col-span-2">
+              <McpAuthPicker
+                id="mcp-auth"
+                groups={groups}
+                url={draft.server.url.trim()}
+                value={draft.server.auth}
+                onChange={authValue => setDraft({ ...draft, server: { ...draft.server, auth: authValue } })}
+                disabled={update.isPending}
+              />
+            </div>
           </fieldset>
           <div className="flex gap-2">
             <Button type="submit" size="sm" disabled={update.isPending || !draft.server.id.trim() || !draft.server.name.trim() || !draft.server.url.trim()}>
@@ -145,11 +174,16 @@ export function McpSection({ servers, loading, failed, onRetry }: {
           <div key={server.id}>
           <SettingRow title={server.name} desc={<span className="break-all">{server.id} · {server.url}</span>}>
             <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {authBadge(server)}
               <Badge variant="outline">{t(server.enabled ? 'page.settings.mcp.enabled' : 'page.settings.mcp.disabled')}</Badge>
               <Badge variant="secondary">{server.transport}</Badge>
               <Button type="button" size="sm" variant="ghost" disabled={update.isPending || draft !== null}
                 onClick={() => setDraft({ create: false, server })}>
                 {t('page.settings.mcp.edit')}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={toolAction.isPending || update.isPending || draft !== null}
+                onClick={() => setAuthServer(server)}>
+                {t('page.mcpAuth.server.authorize')}
               </Button>
               {server.enabled && <>
                 <Button type="button" size="sm" variant="outline" disabled={toolAction.isPending || update.isPending || draft !== null}
@@ -195,6 +229,11 @@ export function McpSection({ servers, loading, failed, onRetry }: {
           </div>
         ))}
       </Rows>
+      <McpAuthDialog
+        server={authServer ? { id: authServer.id, name: authServer.name } : null}
+        open={authServer !== null}
+        onOpenChange={o => { if (!o) setAuthServer(null) }}
+      />
     </section>
   )
 }

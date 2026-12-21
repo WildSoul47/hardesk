@@ -142,9 +142,9 @@ it('drops verified tools when a registry entry is renamed or re-addressed, but k
     await updateMcpServer(db, id, { name: 'Renamed', url: endpoint.url, enabled: true });
     expect(await verified()).toEqual([]);
     expect([...await enabledMcpIds(db, ['missing-one', id])]).toEqual([id]);
-    // 对外的清单不带核实明细
+    // 对外的清单不带核实明细（auth 缺省＝不带凭据）
     expect((await listMcpServers(db)).find(server => server.id === id))
-      .toEqual({ id, name: 'Renamed', url: endpoint.url, enabled: true, transport: 'streamable-http' });
+      .toEqual({ id, name: 'Renamed', url: endpoint.url, enabled: true, transport: 'streamable-http', auth: { type: 'none' } });
 
     await expect(updateMcpServer(db, 'missing-one', { name: 'x', url: endpoint.url, enabled: true })).rejects.toMatchObject({ status: 404 });
   } finally {

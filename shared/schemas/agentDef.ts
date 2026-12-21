@@ -28,10 +28,18 @@ export const PERMISSION_POLICIES = ['always_allow', 'always_ask'] as const;
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
 
 export interface ToolConfig { name: string; enabled?: boolean; permission_policy?: { type: PermissionPolicy } }
-/** 工具条目：内置工具集（预设由行为档推出，configs 只在要改缺省时写）或引用项目里登记的一台 MCP */
+/** 自定义工具（规格 03 §4）：模型发起结构化调用，宿主（人）执行后把结果交回，会话继续——所以它总会停下等人回传 */
+export interface CustomToolEntry {
+  type: 'custom';
+  name: string; // 1–128 字符，不得以 mcp__ 开头，同一 Agent 内不重名
+  description: string; // 1–4096 字符
+  input_schema: Record<string, unknown>; // 必须是含 properties 的 object
+}
+/** 工具条目：内置工具集（预设由行为档推出，configs 只在要改缺省时写）、引用项目里登记的一台 MCP、或自定义工具 */
 export type ToolEntry =
   | { type: 'builtin'; configs: ToolConfig[] }
-  | { type: 'mcp'; server: string; configs: ToolConfig[] };
+  | { type: 'mcp'; server: string; configs: ToolConfig[] }
+  | CustomToolEntry;
 
 /** 技能挂载：id 指向项目技能库里的一个技能；version 省略＝跟随最新；mode 省略＝钉住 */
 export interface SkillMount { id: string; version?: string; mode?: SkillMode }
@@ -49,7 +57,7 @@ export interface AgentDefinition {
   model: AgentModel;                // { id, effort, params }：id 是开放字符串，须绑到项目里唯一的供应商
   harness: AgentHarness;
   mode: AgentMode;
-  tools: ToolEntry[];               // 三类条目都在这一个数组里（自定义工具属丙档，未施工）
+  tools: ToolEntry[];               // 三类条目都在这一个数组里（内置工具集／MCP／自定义工具）
   system: string;                   // 系统提示词：你是谁、怎么做事
   skills: SkillMount[];
   memory: MemoryMount[];
@@ -140,6 +148,35 @@ export function sameAgentContent(a: AgentDefinition, b: AgentDefinition): boolea
 /** Agent 挂的 MCP 登记 id（按 tools 里的条目顺序） */
 export function agentMcpServers(agent: Pick<AgentDefinition, 'tools'>): string[] {
   return agent.tools.filter((t): t is Extract<ToolEntry, { type: 'mcp' }> => t.type === 'mcp').map(t => t.server);
+}
+
+/** Agent 定义里的自定义工具（按 tools 里的条目顺序） */
+export function customToolsOf(agent: Pick<AgentDefinition, 'tools'>): CustomToolEntry[] {
+  return agent.tools.filter((t): t is CustomToolEntry => t.type === 'custom');
+}
+
+/** 自定义工具条目的内容规则（同智谱原文）：name 1–128 字符且不以 mcp__ 开头、同一 Agent 内不重名；description 1–4096 字符；
+ *  input_schema 须为含 properties 的 object。返回人话问题列表（空＝没问题）。 */
+export function customToolProblems(tools: unknown, at: string): string[] {
+  const problems: string[] = [];
+  const names = new Set<string>();
+  if (!Array.isArray(tools)) return problems;
+  tools.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object' || (raw as { type?: unknown }).type !== 'custom') return;
+    const tool = raw as { name?: unknown; description?: unknown; input_schema?: unknown };
+    const where = `${at}tools[${i}]（自定义工具）`;
+    const name = tool.name;
+    if (typeof name !== 'string' || name.length < 1 || name.length > 128) problems.push(`${where}的 name 须为 1–128 个字符`);
+    else if (name.startsWith('mcp__')) problems.push(`${where}的 name「${name}」不能以 mcp__ 开头（那是 MCP 工具的前缀）`);
+    else if (names.has(name)) problems.push(`${where}的 name「${name}」与同一 Agent 里的另一个自定义工具重名`);
+    else names.add(name);
+    if (typeof tool.description !== 'string' || tool.description.length < 1 || tool.description.length > 4096) problems.push(`${where}的 description 须为 1–4096 个字符`);
+    const schema = tool.input_schema;
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema) || !(schema as { properties?: unknown }).properties || typeof (schema as { properties?: unknown }).properties !== 'object') {
+      problems.push(`${where}的 input_schema 须为 object 且带 properties`);
+    }
+  });
+  return problems;
 }
 
 const AGENT_DEFINITION_KEYS = ['name', 'description', 'metadata', 'model', 'harness', 'mode', 'tools', 'system', 'skills', 'memory', 'limits'] as const;

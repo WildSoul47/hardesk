@@ -32,7 +32,10 @@ describe('格式化器：消息定义在 schema 里，这里只带位置', () =>
     const schema = z.object({ list: z.array(z.object({ name: z.string({ error: '缺名称' }) })) });
     const issue = JSON.parse(`{"list":[{"name":"a"},{"name":1}]}`);
     expect(errors(schema, issue)).toEqual(['list[1].name 缺名称']);
-    expect(errors(intakeMaterialsSchema, [{ name: ' ' }], { root: 'materials' })).toEqual(['materials[0].name 缺名称', 'materials[0].content 缺正文（content）']);
+    // 2026-12-21 丙档起材料二形：正文与文件（fileId）至少有一——两样都没带时指路到这两个字段
+    expect(errors(intakeMaterialsSchema, [{ name: ' ' }], { root: 'materials' })).toEqual(['materials[0].name 缺名称', 'materials[0].content 缺正文（content）或 fileId（文件材料带上传后的文件资源 id）']);
+    expect(errors(intakeMaterialsSchema, [{ name: '甲', content: '   ' }], { root: 'materials' })).toEqual(['materials[0].content 正文是空的']);
+    expect(errors(intakeMaterialsSchema, [{ name: '甲', fileId: 'f-1' }], { root: 'materials' })).toBeNull(); // 过＝null
     expect(errors(intakeMaterialsSchema, [{ name: '甲', content: '1' }, { name: '甲', content: '2' }], { root: 'materials' })).toEqual(['materials[1].name「甲」和另一份材料重名']);
     expect(errors(z.array(z.string(), { error: '整份都不对' }), 5, { root: 'materials' })).toEqual(['整份都不对']);
     expect(errors(schema, issue, { locate: false })).toEqual(['缺名称']);

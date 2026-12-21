@@ -3,6 +3,7 @@
 //   {"outlet": "出口名", "summary": "一句话", "artifacts": [{"name": "…", "content": "…"}, {"name": "…", "files": ["相对路径"]}]}
 //   或 {"ask": "要问人的问题"}——需要人决定时不硬做，流程停下等人。
 //   或 {"ask_tool": "工具名", "reason": "为什么需要"}——申请用一个没放行的工具，人批准后这一步重跑。
+//   或 {"custom_tool": "工具名", "input": {…}}——发起一次自定义工具调用，人执行后把结果回传，这一步带着结果重跑。
 // 本文件只负责「认出来」；交得齐不齐、文件在不在，由引擎对照节点声明核对。
 // 批 8：交付对象与产物的形状在仓库根 shared/schemas/llm.ts（Zod schema）；文本里的 JSON 对象仍在这里找。
 import { deliverDocSchema, deliveredArtifactSchema, type DeliveredArtifact } from '../../shared/schemas/llm.js';
@@ -13,11 +14,13 @@ export type DeliverOutcome =
   | { kind: 'deliver'; outlet: string | null; summary: string; artifacts: DeliveredArtifact[] }
   | { kind: 'ask'; question: string }
   | { kind: 'ask_tool'; tool: string; reason: string } // 申请使用一个没放行的工具（等人批准后这一步重跑）
+  | { kind: 'custom_tool'; tool: string; input: Record<string, unknown> } // 发起一次自定义工具调用（等人执行并回传结果后这一步重跑）
   | { kind: 'missing' } // 最终消息里没有交付块
-  | { kind: 'failed'; reason: string }; // 执行器没跑完（超时、供应商故障等）
+  | { kind: 'failed'; reason: string } // 执行器没跑完（超时、供应商故障等）
+  | { kind: 'blocked'; reason: string }; // 这一步根本没法开跑（引用的技能／记忆库／MCP 有问题）——引擎停下等人去修
 
 export const DELIVER_TAG = 'hardesk-deliver';
-const MEANINGFUL_KEYS = ['artifacts', 'ask', 'ask_tool'] as const;
+const MEANINGFUL_KEYS = ['artifacts', 'ask', 'ask_tool', 'custom_tool'] as const;
 
 /** 文本里最后一个含指定键的顶层 JSON 对象（括号配平＋字符串感知，不贪心）；没有=null */
 export function lastJsonObjectWithKeys(text: string, keys: readonly string[]): Record<string, unknown> | null {
@@ -69,6 +72,8 @@ export function parseDeliver(text: string): DeliverOutcome {
     const doc = deliverDocSchema.parse(candidate);
     if (doc.ask?.trim()) return { kind: 'ask', question: doc.ask.trim().slice(0, 2000) };
     if (doc.ask_tool?.trim()) return { kind: 'ask_tool', tool: doc.ask_tool.trim().slice(0, 60), reason: (doc.reason ?? '').trim().slice(0, 2000) };
+    // 自定义工具调用：工具名要有、input 须是对象（没给 input 当空对象——有的工具不要参数）
+    if (doc.custom_tool?.trim()) return { kind: 'custom_tool', tool: doc.custom_tool.trim().slice(0, 128), input: doc.input ?? {} };
     if (doc.artifacts) {
       // 产物逐条过 schema：不是对象的、没有名称的条目丢弃
       const artifacts = doc.artifacts.flatMap((artifact) => {

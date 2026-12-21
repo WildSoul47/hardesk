@@ -29,6 +29,14 @@ describe('Agent 节点交付块解析', () => {
     expect(parseDeliver('{"ask_tool":["bash"],"artifacts":[]}')).toMatchObject({ kind: 'deliver', artifacts: [] });
   });
 
+  it('custom_tool：发起一次自定义工具调用——工具名要有，input 是对象（没给当空对象）；提问与申请工具仍优先于它', () => {
+    expect(parseDeliver('```hardesk-deliver\n{"custom_tool":"查库存","input":{"sku":"A-1"}}\n```')).toEqual({ kind: 'custom_tool', tool: '查库存', input: { sku: 'A-1' } });
+    expect(parseDeliver('{"custom_tool":"查库存"}')).toEqual({ kind: 'custom_tool', tool: '查库存', input: {} });
+    expect(parseDeliver('{"custom_tool":"查库存","input":"不是对象"}')).toEqual({ kind: 'custom_tool', tool: '查库存', input: {} });
+    expect(parseDeliver('{"custom_tool":"查库存","ask":"先确认？"}')).toEqual({ kind: 'ask', question: '先确认？' });
+    expect(parseDeliver('{"custom_tool":42,"artifacts":[]}')).toMatchObject({ kind: 'deliver', artifacts: [] });
+  });
+
   it('文件类产物保留路径清单；坏产物被丢弃', () => {
     const out = parseDeliver('{"artifacts":[{"name":"改动","files":["a.c","b.c",7]},{"nope":1},null]}');
     expect(out).toMatchObject({ kind: 'deliver', outlet: null, summary: '', artifacts: [{ name: '改动', files: ['a.c', 'b.c'] }] });

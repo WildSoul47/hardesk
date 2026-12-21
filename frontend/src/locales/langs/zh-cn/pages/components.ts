@@ -86,7 +86,8 @@ const components = {
       command_missing: '命令没登记',
       gate_failed: '闸反复失败',
       merge_failed: '合并失败',
-      tool_approval: '工具待批'
+      tool_approval: '工具待批',
+      custom_tool: '等待回传工具结果'
     },
     toolApprove: '批准使用',
     toolReject: '拒绝',
@@ -94,6 +95,14 @@ const components = {
     toolRejectConfirm: '确认拒绝',
     toolApproveToast: '已批准：节点带着这个工具重跑（只这一步有效）',
     toolRejectToast: '已拒绝（说明已交给节点）',
+    // 自定义工具回传（丙档，规格 05 章 agent.custom_tool_use / user.custom_tool_result）
+    customToolTitle: '回传工具结果',
+    customToolInput: '请求执行「{tool}」，入参：',
+    customToolResultLabel: '执行结果（必填）',
+    customToolResultPlaceholder: '写给 Agent 的结果——它能读懂的任何文本（输出、报错、观察……）',
+    customToolResultConfirm: '回传结果',
+    customToolResultToast: '已回传工具结果，任务继续',
+    customToolResultRequired: '执行结果不能为空——写上内容再回传',
     signoffApprove: '通过',
     signoffReject: '打回',
     signoffNoteLabel: '打回意见（必填）',

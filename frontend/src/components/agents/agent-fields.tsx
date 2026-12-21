@@ -25,6 +25,7 @@ import {
   type AgentHarness,
   type AgentMode,
   type AgentModel,
+  type CustomToolEntry,
   type MemoryMount,
   type PermissionPolicy,
   type SkillMount,
@@ -217,6 +218,116 @@ function modelOf(id: string, effort: string | undefined, params: Record<string, 
   return out
 }
 
+// —— 自定义工具（丙档，规格 03 §4）：模型发起结构化调用，人执行后把结果交回，会话继续 ——
+// input_schema 编辑成 JSON 文本：解析合法（object 且带 properties，规则同后端 Zod 与 customToolProblems）
+// 才提交进定义；非法就留在草稿里就地报错，绝不把写坏的 schema 塞进定义。
+function parseCustomSchema(text: string): { ok: true; value: Record<string, unknown> } | { ok: false; msg?: string; rule?: boolean } {
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch (e) {
+    return { ok: false, msg: e instanceof Error ? e.message : String(e) }
+  }
+  const properties = (v as { properties?: unknown } | null)?.properties
+  if (!v || typeof v !== 'object' || Array.isArray(v) || !properties || typeof properties !== 'object' || Array.isArray(properties)) {
+    return { ok: false, rule: true }
+  }
+  return { ok: true, value: v as Record<string, unknown> }
+}
+
+function CustomToolsEditor({ entries, onPatch, onRemove, onAdd, removeLabel }: {
+  entries: CustomToolEntry[]
+  onPatch: (i: number, patch: Partial<CustomToolEntry>) => void
+  onRemove: (i: number) => void
+  onAdd: () => void
+  removeLabel: string
+}) {
+  const { t } = useTranslation()
+  const f = (key: string) => t(`page.agents.fields.${key}`)
+  // schema 文本草稿（按行存）：没动过＝按定义里的 schema 转成好读的缩进格式
+  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const setSchemaDraft = (i: number, text: string) => {
+    setDrafts(d => ({ ...d, [i]: text }))
+    const parsed = parseCustomSchema(text)
+    if (parsed.ok) onPatch(i, { input_schema: parsed.value })
+  }
+  const removeRow = (i: number) => {
+    // 草稿跟着行走：删掉第 i 行后，后面的草稿整体前移一位
+    setDrafts(d => {
+      const next: Record<number, string> = {}
+      for (const [k, text] of Object.entries(d)) {
+        const n = Number(k)
+        if (n < i) next[n] = text
+        else if (n > i) next[n - 1] = text
+      }
+      return next
+    })
+    onRemove(i)
+  }
+  // name/description 的行内提示（与后端同一套规则：长度、mcp__ 前缀、同一 Agent 内不重名）
+  const nameProblemKey = (i: number) => {
+    const name = entries[i]?.name ?? ''
+    if (name.length < 1 || name.length > 128) return 'customToolNameRule'
+    if (name.startsWith('mcp__')) return 'customToolNameMcp'
+    if (entries.some((o, j) => j !== i && o.name === name)) return 'customToolNameDup'
+    return ''
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      {entries.map((e, i) => {
+        const text = drafts[i] ?? JSON.stringify(e.input_schema, null, 2)
+        const parsed = parseCustomSchema(text)
+        const nameKey = nameProblemKey(i)
+        const descBad = e.description.length < 1 || e.description.length > 4096
+        return (
+          <div key={i} className="rounded-lg border p-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                aria-label={f('customToolName')}
+                value={e.name}
+                placeholder={f('customToolNamePlaceholder')}
+                maxLength={128}
+                className="w-56 shrink-0 font-mono text-xs"
+                onChange={ev => onPatch(i, { name: ev.target.value })}
+              />
+              <Input
+                aria-label={f('customToolDescription')}
+                value={e.description}
+                placeholder={f('customToolDescriptionPlaceholder')}
+                maxLength={4096}
+                className="min-w-40 flex-1 text-xs"
+                onChange={ev => onPatch(i, { description: ev.target.value })}
+              />
+              <RemoveRowButton label={removeLabel} onClick={() => removeRow(i)} />
+            </div>
+            <Textarea
+              aria-label={f('customToolSchema')}
+              value={text}
+              rows={5}
+              spellCheck={false}
+              className="mt-1.5 font-mono text-xs"
+              onChange={ev => setSchemaDraft(i, ev.target.value)}
+            />
+            {!parsed.ok && (
+              <p className="mt-1 text-xs text-destructive">
+                {parsed.rule
+                  ? f('customToolSchemaRule')
+                  : t('page.agents.fields.customToolSchemaInvalid', { msg: parsed.msg ?? '' })}
+              </p>
+            )}
+            {nameKey && <p className="mt-1 text-xs text-destructive">{f(nameKey)}</p>}
+            {descBad && <p className="mt-1 text-xs text-destructive">{f('customToolDescRule')}</p>}
+          </div>
+        )
+      })}
+      <Button type="button" variant="outline" className="w-full border-dashed" onClick={onAdd}>
+        <Plus />
+        {f('customToolAdd')}
+      </Button>
+    </div>
+  )
+}
+
 /** 内置工具的逐工具状态：configs 里没写＝缺省（开 + 自动执行） */
 function toolStateOf(entry: BuiltinEntry | undefined, name: string): { enabled: boolean; policy: PermissionPolicy } {
   const c = entry?.configs.find(x => x.name === name)
@@ -228,6 +339,16 @@ function configsOf(entry: BuiltinEntry | undefined, name: string, next: { enable
   const rest = (entry?.configs ?? []).filter(x => x.name !== name)
   if (next.enabled && next.policy === 'always_allow') return rest
   return [...rest, { name, enabled: next.enabled, permission_policy: { type: next.policy } }]
+}
+
+/** 第 i 个自定义工具条目在 tools 数组里的真下标：自定义条目可能混在数组中间（手改文件的定义），不能按位置数 */
+function customIndexOf(tools: ToolEntry[], i: number): number {
+  let seen = -1
+  return tools.findIndex(e => {
+    if (e.type !== 'custom') return false
+    seen += 1
+    return seen === i
+  })
 }
 
 const MODE_META: Record<AgentMode, { label: 'modeAuto' | 'modePlan' | 'modeAsk' | 'modeImplement'; desc: 'modeAutoDesc' | 'modePlanDesc' | 'modeAskDesc' | 'modeImplementDesc' }> = {
@@ -274,14 +395,18 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
   // —— 工具区状态 ——
   const builtin = builtinEntryOf(value)
   const mcpEntries = value.tools.filter((e): e is McpEntry => e.type === 'mcp')
+  const customEntries = value.tools.filter((e): e is CustomToolEntry => e.type === 'custom')
   const setTools = (tools: ToolEntry[]) => onChange({ ...value, tools })
+  // 重建「内置 + MCP」时把自定义条目原样带到队尾——开关内置工具集不许丢掉自定义工具
   const toggleBuiltin = (on: boolean) =>
-    setTools(on ? [{ type: 'builtin', configs: builtin?.configs ?? [] }, ...mcpEntries] : [...mcpEntries])
+    setTools(on
+      ? [{ type: 'builtin', configs: builtin?.configs ?? [] }, ...mcpEntries, ...customEntries]
+      : [...mcpEntries, ...customEntries])
   const setTool = (name: string, patch: Partial<{ enabled: boolean; policy: PermissionPolicy }>) => {
     if (!builtin) return
     const cur = toolStateOf(builtin, name)
     const next = { enabled: patch.enabled ?? cur.enabled, policy: patch.policy ?? cur.policy }
-    setTools([{ type: 'builtin', configs: configsOf(builtin, name, next) }, ...mcpEntries])
+    setTools([{ type: 'builtin', configs: configsOf(builtin, name, next) }, ...mcpEntries, ...customEntries])
   }
   const addMcpEntry = (server: string) => {
     if (!server || mcpEntries.some(e => e.server === server)) return
@@ -291,6 +416,19 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
     setTools(value.tools.filter(e => !(e.type === 'mcp' && e.server === server)))
   const mcpNameOf = (id: string) => mcps.find(m => m.id === id)?.name ?? id
   const mountableMcps = mcps.filter(m => !mcpEntries.some(e => e.server === m.id))
+  // —— 自定义工具行（丙档）——
+  const addCustomTool = () =>
+    setTools([...value.tools, { type: 'custom', name: '', description: '', input_schema: { type: 'object', properties: {} } }])
+  const patchCustomTool = (i: number, patch: Partial<CustomToolEntry>) => {
+    const at = customIndexOf(value.tools, i)
+    if (at < 0) return
+    setTools(value.tools.map((e, j) => (j === at && e.type === 'custom' ? { ...e, ...patch } : e)))
+  }
+  const removeCustomTool = (i: number) => {
+    const at = customIndexOf(value.tools, i)
+    if (at < 0) return
+    setTools(value.tools.filter((_, j) => j !== at))
+  }
 
   // —— 技能 / 记忆行 ——
   const setSkill = (i: number, patch: Partial<SkillMount>) =>
@@ -541,6 +679,19 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
               </SelectContent>
             </Select>
           )}
+        </div>
+
+        {/* 自定义工具（丙档）：模型发起调用、人执行后回传结果——规则与后端 Zod / customToolProblems 同一套 */}
+        <div className="flex flex-col gap-1.5">
+          <Label id="agent-def-custom-tools-label">{f('customToolsTitle')}</Label>
+          <p className="text-xs text-muted-foreground">{f('customToolHint')}</p>
+          <CustomToolsEditor
+            entries={customEntries}
+            onPatch={patchCustomTool}
+            onRemove={removeCustomTool}
+            onAdd={addCustomTool}
+            removeLabel={f('remove')}
+          />
         </div>
       </Section>
 

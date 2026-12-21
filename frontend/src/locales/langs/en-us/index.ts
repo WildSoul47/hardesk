@@ -14,6 +14,8 @@ import ports from './pages/ports';
 import knowledge from './pages/knowledge';
 import components from './pages/components';
 import auth from './pages/auth';
+import files from './pages/files';
+import mcpAuth from './pages/mcpAuth';
 
 const local: App.I18n.Schema = {
   ...scaffold,
@@ -32,7 +34,9 @@ const local: App.I18n.Schema = {
     ports,
     knowledge,
     components,
-    auth
+    auth,
+    files,
+    mcpAuth
   }
 };
 

@@ -118,7 +118,8 @@ export function makeProjectSchema(schema: string) {
       files: text('files'), // JSON 文本（file 类的仓库内相对路径）
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_artifacts_task').on(t.task_id, t.name, t.version)]),
-    // MCP 登记（2026-12-20 项目化）：原 public.hardesk_mcp_server 整表搬进项目 schema，列一列不改。
+    // MCP 登记（2026-12-20 项目化）：原 public.hardesk_mcp_server 整表搬进项目 schema。
+    // auth（2026-12-21 丙档）：这台服务器怎么带凭据——不带／引用保险箱里的一个凭据组／走 OAuth；形状在 shared/schemas/mcp.ts
     mcp_server: s.table('mcp_server', {
       id: text('id').primaryKey(),
       name: text('name').notNull(),
@@ -127,7 +128,22 @@ export function makeProjectSchema(schema: string) {
       verified_tools: jsonb('verified_tools').notNull().default([]),
       emergency_disabled_at: timestamp('emergency_disabled_at', { withTimezone: true }),
       emergency_disabled_by: text('emergency_disabled_by'),
+      auth: jsonb('auth'),
     }),
+    // 文件（2026-12-21 丙档）：输入（提单材料里的真文件）与产物（Agent 写出、平台编目）是同一个对象。
+    // 输入 downloadable=false；编目后的产物 downloadable=true、可下载。path 是项目文件库里的相对路径。
+    files: s.table('files', {
+      id: text('id').primaryKey(),
+      task_id: text('task_id'), // 为空＝已上传、还没挂到任务上（提单时才挂）
+      kind: text('kind').notNull().$type<'input' | 'output'>(),
+      filename: text('filename').notNull(),
+      mime_type: text('mime_type').notNull(),
+      size_bytes: integer('size_bytes').notNull(),
+      path: text('path').notNull(),
+      artifact_id: integer('artifact_id'), // 产物：属于哪一份命名产物
+      downloadable: boolean('downloadable').notNull().default(false),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    }, (t) => [index('idx_files_task').on(t.task_id)]),
     // AR 三支柱配置（2026-12-20 项目化）：原 public.hardesk_ar_config 整表搬进项目 schema，恒一行（id=1）。
     ar_config: s.table('ar_config', {
       id: smallint('id').primaryKey(), // 恒为 1（CHECK 在建表语句里）：一个项目一行
@@ -269,7 +285,7 @@ export const authSchema = {
 export const instanceSchema = { ...authSchema, ...identitySchema };
 
 const PROJECT_TABLES = ['tasks', 'events', 'ar_sessions', 'settings',
-  'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive', 'skill_versions', 'memory_versions'];
+  'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive', 'skill_versions', 'memory_versions', 'files'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
   'hardesk_identity', 'hardesk_membership', 'hardesk_invite'];
 /** 2026-12-20 项目化退役的三张实例级表：开库时幂等 DROP（pg.ts 引 LEGACY_PUBLIC_DDL，一次每进程） */
@@ -307,7 +323,7 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files'])} TO ${tenant};
     GRANT DELETE ON ${tables(['settings', 'mcp_server'])} TO ${tenant};
   `;
 }
@@ -363,6 +379,7 @@ export function projectDdl(schema: string): string {
       verified_tools JSONB NOT NULL DEFAULT '[]'::jsonb,
       emergency_disabled_at TIMESTAMPTZ, emergency_disabled_by TEXT
     );
+    ALTER TABLE ${q('mcp_server')} ADD COLUMN IF NOT EXISTS auth JSONB; -- 存量 schema 补列（这台服务器怎么带凭据）
     -- AR 三支柱配置（2026-12-20 项目化：原 public.hardesk_ar_config 同列搬入；恒一行）
     CREATE TABLE IF NOT EXISTS ${q('ar_config')} (
       id SMALLINT PRIMARY KEY CHECK (id = 1), revision INT NOT NULL DEFAULT 1,
@@ -389,6 +406,14 @@ export function projectDdl(schema: string): string {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_memory_versions ON ${q('memory_versions')}(store, file_key, version);
+    -- 文件（2026-12-21 丙档）：输入与产物同一个对象；task_id 为空＝已上传、还没挂到任务上（提单时才挂）
+    CREATE TABLE IF NOT EXISTS ${q('files')} (
+      id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL CHECK (kind IN ('input', 'output')),
+      filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, path TEXT NOT NULL,
+      artifact_id INTEGER, downloadable BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_files_task ON ${q('files')}(task_id);
     CREATE TABLE IF NOT EXISTS ${q('agent_archive')} (
       agent_id TEXT PRIMARY KEY, archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), archived_by TEXT
     );

@@ -207,6 +207,7 @@ function AgentsPage() {
       ...rest,
       id,
       metadata: rest.metadata as AgentPatchInput['metadata'],
+      tools: rest.tools as AgentPatchInput['tools'], // 自定义工具的 input_schema 同理：定义里是 unknown 值，补丁要 JSON 值
       model: {
         id: rest.model.id,
         ...(rest.model.effort !== undefined ? { effort: rest.model.effort } : {}),

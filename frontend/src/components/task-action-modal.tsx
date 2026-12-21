@@ -25,6 +25,7 @@ import { toApiError } from '@/lib/api'
 import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { SubmitMaterials, type IntakeMaterial } from '@/components/intake-materials'
+import { ArtifactDownloadButton } from '@/components/artifact-download'
 
 export interface TaskActionTarget {
   id: string
@@ -266,15 +267,26 @@ export function useTaskArtifacts(task: { id: string; updatedAt?: string } | null
   return res
 }
 
+/** 这个任务的文件清单（规格 08「文件」：输入材料里的真文件＋编目后的产物文件）——开弹窗取一次，随产物一起失效 */
+export function useTaskFiles(task: { id: string } | null) {
+  const api = useTRPC()
+  return useQuery(api.filesList.queryOptions({ id: task?.id ?? '' }, { enabled: Boolean(task), staleTime: 30_000, retry: 0 }))
+}
+
 /** 产物行：原生 <details>，展开才懒拉内容（doc/log/diff 走 artifact procedure——内容不可变 staleTime
- *  Infinity；file 只列清单不请求）。无内容/读取失败都给一行人话，不出空盒子。 */
-function ArtifactRow({ artifact }: { artifact: ArtifactMeta }) {
+ *  Infinity；file 只列清单不请求）。无内容/读取失败都给一行人话，不出空盒子。
+ *  files＝这个任务的文件清单（规格 08「文件」）：file 类产物展开后，编目成可下载的产物文件给下载按钮；
+ *  进件材料里的真文件（files 里存的是文件资源 id）显示文件名而不是那串 id。 */
+function ArtifactRow({ artifact, files = [] }: { artifact: ArtifactMeta; files?: Outputs['filesList']['files'] }) {
   const { t, i18n } = useTranslation()
   const api = useTRPC()
   const [open, setOpen] = useState(false)
   const wantsContent = artifact.kind !== 'file'
   const detail = useQuery(api.artifact.queryOptions({ id: artifact.id }, { enabled: open && wantsContent, staleTime: Infinity, retry: 0 }))
   const kindKey = `page.components.taskArtifacts.kind.${artifact.kind}`
+  const byId = new Map(files.map(f => [f.id, f]))
+  const named = (f: string) => byId.get(f)?.filename ?? f
+  const downloads = files.filter(f => f.downloadable && f.artifactId === artifact.id)
   return (
     <li>
       <details onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -305,8 +317,13 @@ function ArtifactRow({ artifact }: { artifact: ArtifactMeta }) {
         )}
         {open && !wantsContent && (
           <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
-            {(artifact.files ?? []).map(f => <li key={f} className="break-all font-mono">{f}</li>)}
+            {(artifact.files ?? []).map(f => <li key={f} className="break-all font-mono">{named(f)}</li>)}
             {(artifact.files ?? []).length === 0 && <li>{t('page.components.taskArtifacts.noContent')}</li>}
+            {downloads.length > 0 && (
+              <li className="flex flex-wrap gap-1.5 pt-1 font-sans">
+                {downloads.map(f => <ArtifactDownloadButton key={f.id} fileId={f.id} filename={f.filename} />)}
+              </li>
+            )}
           </ul>
         )}
       </details>
@@ -414,6 +431,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const [submitOpen, setSubmitOpen] = useState(false)
   // 工具审批：拒绝时可选填一句说明（说明与签字打回共用一份草稿——同一个弹窗里同一时间只有一种停留）
   const [toolRejectOpen, setToolRejectOpen] = useState(false)
+  // 自定义工具回传（丙档）：Agent 请求执行自定义工具停等人，人执行完把结果写给 Agent（必填）
+  const [customToolResult, setCustomToolResult] = useState('')
   // 钩子一律声明在 `if (!task) return null` 之前：之后声明的钩子会在任务出现时多渲染一个，React 直接崩（2026-12-21 真 浏览器验收抓到过）
 
   // 引擎状态：复用看板同一份 stats 缓存，只在弹窗打开时取（关着不请求、不轮询）
@@ -424,6 +443,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const mcpCalls = eventsRes.data?.filter(event => event.kind === 'mcp_call').slice(-20).reverse() ?? []
   // 产物列表（无产物整段不渲染）：取数策略同事件流
   const artifactsRes = useTaskArtifacts(open && task ? task : null)
+  // 文件清单：file 类产物展开后的下载按钮、进件真文件的文件名
+  const filesRes = useTaskFiles(open && task ? task : null)
   // 最新在前（后端按 id 升序，id 倒排即可）
   const artifacts = useMemo(() => (artifactsRes.data?.artifacts ?? []).slice().sort((a, b) => b.id - a.id), [artifactsRes.data])
   // 等人单：最近一条 hold 事件（后端升序，取末条）——「在等什么」+ 按停留种类出操作
@@ -439,6 +460,12 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
       : []),
     [hold, holdKind],
   )
+  // 自定义工具回传（丙档）：hold 事件 payload＝{ kind:'custom_tool', station, tool, input }——
+  // 「在等什么」里亮出工具名与请求的入参 JSON（长就滚）
+  const holdTool = hold ? str(hold.payload.tool) : ''
+  const holdInputJson = hold && holdKind === 'custom_tool' && hold.payload.input != null
+    ? JSON.stringify(hold.payload.input, null, 2)
+    : ''
   // 拍超时事件本身不带文字——用时长/上限拼一句
   const issueText = (issue: TaskIssue): string =>
     issue.kind === 'tickTimeout' && issue.elapsedS !== null
@@ -453,6 +480,7 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
       setResumeOpen(false)
       setResumeNote('')
       setSubmitOpen(false)
+      setCustomToolResult('')
     }
   }, [open])
 
@@ -542,6 +570,18 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const onResumeHold = () =>
     run(t('page.components.taskEvents.resumedToast'), () =>
       trpc.resume.mutate({ id: task.id, ...(resumeNote.trim() ? { note: resumeNote.trim() } : {}) }))
+  // 回传自定义工具结果（丙档）：工具名要与这次等待回传的那一个一致（后端校验），结果必填——
+  // 成功后节点带着结果重跑；回包顺手刷看板（任务离开等人态）
+  const onCustomToolResult = () => {
+    if (!customToolResult.trim()) {
+      toast.warning(t('page.components.taskEvents.customToolResultRequired'))
+      return
+    }
+    run(t('page.components.taskEvents.customToolResultToast'), async () => {
+      await trpc.customToolResult.mutate({ id: task.id, tool: holdTool, result: customToolResult.trim() })
+      void queryClient.invalidateQueries(api.board.pathFilter())
+    })
+  }
   // 补交材料：缺的都齐了后端直接让任务从停下的节点继续（回包 resumed）。不走 run——提示语按是否继续分两种
   const onSubmitMaterials = async (materials: IntakeMaterial[]) => {
     if (busy) return
@@ -585,6 +625,18 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
               <span className="self-start text-muted-foreground">{t('page.components.taskEvents.waiting')}</span>
               <div className="min-w-0 text-[13px]" data-testid="waiting-for">
                 <p className="whitespace-pre-wrap break-words">{str(hold.payload.reason)}</p>
+                {holdKind === 'custom_tool' && (
+                  <div className="mt-1 space-y-1">
+                    <p className="break-all font-mono text-xs font-medium">
+                      {t('page.components.taskEvents.customToolInput', { tool: holdTool })}
+                    </p>
+                    {holdInputJson && (
+                      <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-xs leading-relaxed">
+                        {holdInputJson}
+                      </pre>
+                    )}
+                  </div>
+                )}
                 <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <Badge variant="outline">
                     {i18n.exists(`page.components.taskEvents.holdKind.${holdKind}`)
@@ -633,7 +685,7 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
             <>
               <span className="self-start text-muted-foreground">{t('page.components.taskArtifacts.title')}</span>
               <ul className="min-w-0 space-y-1.5 text-[13px]" data-testid="task-artifacts">
-                {artifacts.map(a => <ArtifactRow key={a.id} artifact={a} />)}
+                {artifacts.map(a => <ArtifactRow key={a.id} artifact={a} files={filesRes.data?.files} />)}
               </ul>
             </>
           )}
@@ -792,6 +844,30 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
                 >
                   {t('page.components.taskEvents.toolReject')}
                 </Button>
+              </div>
+            ) : holdKind === 'custom_tool' ? (
+              // 自定义工具回传（丙档）：结果必填——空着不许回传；成功后节点带着结果重跑
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">{t('page.components.taskEvents.customToolTitle')}</p>
+                <Textarea
+                  value={customToolResult}
+                  onChange={(e) => setCustomToolResult(e.target.value)}
+                  rows={3}
+                  className="max-w-[460px]"
+                  aria-label={t('page.components.taskEvents.customToolResultLabel')}
+                  placeholder={t('page.components.taskEvents.customToolResultPlaceholder')}
+                  data-testid="custom-tool-result-input"
+                />
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    disabled={busy || !auth.canApprove || !customToolResult.trim()}
+                    data-testid="custom-tool-result"
+                    onClick={onCustomToolResult}
+                  >
+                    {t('page.components.taskEvents.customToolResultConfirm')}
+                  </Button>
+                </div>
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">

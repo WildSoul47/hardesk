@@ -31,12 +31,15 @@ export type HoldKind =
   | 'merge_failed' // 合并失败（内容冲突/环境故障），停下等人
   | 'input_missing' // 要接收的产物还没人交
   | 'command_missing' // 脚本节点选的命令没有登记
-  | 'tool_approval'; // Agent 申请使用一个没放行的工具（always_ask），等人批准或拒绝
+  | 'tool_approval' // Agent 申请使用一个没放行的工具（always_ask），等人批准或拒绝
+  | 'custom_tool'; // Agent 发起一次自定义工具调用，等人执行并回传结果
 
 /** 通用节点类型：停在它们上面的任务，「继续」时留在原节点（老开发线的节点照旧回施工） */
 export const GENERIC_NODES = new Set<string>([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
 /** 「继续」时人写的说明，作为一份产物交给停着的节点 */
 export const HUMAN_NOTE_ARTIFACT = '人工说明';
+/** 人回传的自定义工具执行结果：每个工具一份产物《工具结果·<工具名>》，交给发起调用的那个节点 */
+export const TOOL_RESULT_PREFIX = '工具结果·';
 /** 脚本节点交付的日志只留末尾这么多 */
 export const SCRIPT_LOG_TAIL = 20 * 1024;
 /** 可改工作区的 Agent 留给下游的「本步改动」上限 */
@@ -66,6 +69,7 @@ export interface AgentNodeArgs {
   previous: NodeInput[]; // 自己上一版交付的产物
   reminder: string | null; // 上一次没交齐时提醒的话
   grantedTool: string | null; // 人刚批准的这一步可用的那一个工具（只这一步有效；没有＝null）
+  toolResults: NodeInput[]; // 人回传的自定义工具执行结果（自这个节点上一次交付以来）
 }
 
 export interface AgentNodeRun {
@@ -142,6 +146,12 @@ export async function pendingToolGrant(db: DbHandle, taskId: string, nodeName: s
     }
   }
   return tool;
+}
+
+/** 自这个节点上一次交付以来，人回传的自定义工具执行结果（《工具结果·<工具名>》，每份产物按名称各取最新一版） */
+export async function pendingToolResults(db: DbHandle, taskId: string, nodeName: string): Promise<NodeInput[]> {
+  const notes = await pendingHumanNotes(db, taskId, nodeName);
+  return notes.filter(n => n.name.startsWith(TOOL_RESULT_PREFIX));
 }
 
 // —— 出口与回退上限 ——
@@ -317,12 +327,18 @@ export async function runAgentStep(args: {
   if (rework) for (const d of spec.delivers) { const a = await latestArtifact(db, taskId, d.name); if (a) previous.push(toInput(a)); }
   const startedFrom = writesWorkspace && before ? await before() : null;
   const grantedTool = await pendingToolGrant(db, taskId, node.name);
+  const toolResults = await pendingToolResults(db, taskId, node.name);
   let reminder: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder, grantedTool });
+    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder, grantedTool, toolResults });
     const o = r.outcome;
     if (o.kind === 'failed') {
       await holdForHuman(db, taskId, 'run_failed', `「${node.name}」没有跑完：${o.reason}`, { station: node.name });
+      return { held: true };
+    }
+    // 这一步根本没法开跑（引用的技能版本、记忆库、MCP 有问题）：属于「流程或引用出了问题」，人去修了再点「继续」
+    if (o.kind === 'blocked') {
+      await holdForHuman(db, taskId, 'flow_broken', `「${node.name}」没法开跑：${o.reason}`, { station: node.name });
       return { held: true };
     }
     if (o.kind === 'ask') {
@@ -331,6 +347,10 @@ export async function runAgentStep(args: {
     }
     if (o.kind === 'ask_tool') {
       await holdForHuman(db, taskId, 'tool_approval', `「${node.name}」申请使用工具「${o.tool}」：${o.reason || '（没说原因）'}`, { station: node.name, tool: o.tool, reason: o.reason });
+      return { held: true };
+    }
+    if (o.kind === 'custom_tool') {
+      await holdForHuman(db, taskId, 'custom_tool', `「${node.name}」请求执行自定义工具「${o.tool}」——执行后把结果回传，它带着结果继续`, { station: node.name, tool: o.tool, input: o.input });
       return { held: true };
     }
     if (o.kind === 'missing') {

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
 import { formatZodError } from '../shared/schemas/format.js';
 import { agentDefinitionSchema, agentPatchSchema, type AgentPatch } from '../shared/schemas/agentDefinition.js';
-import { AGENT_ID_PATTERN, AGENT_ID_RULE, agentContentKey, sameAgentContent, type AgentDefinition, type AgentHarness, type AgentMode } from '../shared/schemas/agentDef.js';
+import { AGENT_ID_PATTERN, AGENT_ID_RULE, agentContentKey, customToolProblems, sameAgentContent, type AgentDefinition, type AgentHarness, type AgentMode } from '../shared/schemas/agentDef.js';
 import type { DbHandle } from './db/pg.js';
 import { insertEvent } from './db.js';
 import { readProjectHarnessConfig } from './harness/registry.js';
@@ -200,6 +200,8 @@ export async function agentDefinitionProblems(repoRoot: string, db: DbHandle, ag
   for (const id of mcpIds) {
     if (!enabled.has(id)) problems.push(`${at}的工具里引用的 MCP「${id}」没有在本项目登记或已停用——到设置的 MCP 分区登记或启用，或去掉它`);
   }
+  // 自定义工具条目的内容规则（名字、说明、入参 schema、同一份里不重名）——手改文件绕过 Zod 入口时也拦
+  problems.push(...customToolProblems(agent.tools, `${at}的 `));
   // 记忆库挂载只认项目里已建的库（目录即库：memory/<store>/）——开跑前挂不上就白跑一趟，保存时就拦
   for (const mount of agent.memory) {
     if (!statSync(path.join(memoryDir(repoRoot), mount.store), { throwIfNoEntry: false })?.isDirectory()) {

@@ -164,10 +164,11 @@ export async function taskDiff(cfg: RepoConfig, taskId: string): Promise<string>
   return worktreeDiff(taskWorktreePath(cfg, taskId), cfg.baseBranch);
 }
 
-/** hardesk 代提交：把坞位改动落成 commit（无改动跳过）——评审输入完整性是结构不靠自觉。 */
+/** hardesk 代提交：把坞位改动落成 commit（无改动跳过）——评审输入完整性是结构不靠自觉。
+ *  inputs/（挂进来的输入文件，规格 08「文件」）不进提交：那是项目文件库里原件的副本，任务期间一直在工作区里。 */
 export async function commitTaskWork(cfg: RepoConfig, taskId: string, title: string): Promise<void> {
   const wt = taskWorktreePath(cfg, taskId);
-  await git(['add', '-A'], { cwd: wt });
+  await git(['add', '-A', '--', '.', ':(exclude)inputs'], { cwd: wt });
   try {
     await git(['diff', '--cached', '--quiet'], { cwd: wt });
     return;
@@ -247,13 +248,14 @@ export async function diffSince(wtPath: string, before: string): Promise<string>
   return (await git(['diff', before, 'HEAD'], { cwd: wtPath })).stdout;
 }
 
-/** 任务分支相对基线有没有没合并的改动（有提交、或有未提交内容都算）；工作区不存在=没有 */
+/** 任务分支相对基线有没有没合并的改动（有提交、或有未提交内容都算）；工作区不存在=没有。
+ *  inputs/（挂进来的输入文件）不算未提交内容——它永远不进任务分支（见 commitTaskWork）。 */
 export async function taskHasUnmergedChanges(cfg: RepoConfig, taskId: string): Promise<boolean> {
   const wt = taskWorktreePath(cfg, taskId);
   if (!existsSync(wt)) return false;
   const mb = (await git(['merge-base', 'HEAD', cfg.baseBranch], { cwd: wt })).stdout.trim();
   const ahead = Number((await git(['rev-list', '--count', `${mb}..HEAD`], { cwd: wt })).stdout.trim());
-  return ahead > 0 || (await git(['status', '--porcelain'], { cwd: wt })).stdout.trim().length > 0;
+  return ahead > 0 || (await git(['status', '--porcelain', '--', '.', ':(exclude)inputs'], { cwd: wt })).stdout.trim().length > 0;
 }
 
 /** 回滚一笔合并：git revert -m 1（主仓直接落 revert 提交）——自动档的安全网 */

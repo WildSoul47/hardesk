@@ -59,24 +59,24 @@ const nodeOf = (agent: AgentInline): WorkflowNode => ({ name: '甲', type: 'hard
   parameters: { instruction: '做', delivers: [{ name: '稿', kind: 'doc' }], agent } });
 const deliver = (text = '正文') => ({ text: `\`\`\`hardesk-deliver\n{"summary":"好了","artifacts":[{"name":"稿","content":"${text}"}]}\n\`\`\``, usage: { input: 10, output: 5 } });
 
-/** 假执行器：记下每次的提示词与执行器参数；act 替 Agent 往工作区（opts.cwd）里做事 */
-function fakeExecutor(act: (cwd: string, prompt: string) => void = () => {}) {
+/** 假执行器：记下每次的提示词与执行器参数；act 替 Agent 往工作区（opts.cwd）里做事；finalText 换掉最后的交付块 */
+function fakeExecutor(act: (cwd: string, prompt: string) => void = () => {}, finalText?: string) {
   const seen: { prompt: string; tools?: string[]; skillDirs?: string[]; cwd: string; params?: unknown }[] = [];
   const runs: RoleRunnerSet = { pi: async (prompt, opts) => {
     seen.push({ prompt, tools: opts.tools, skillDirs: opts.skillDirs, cwd: opts.cwd, params: opts.profile.params });
     act(opts.cwd, prompt);
-    return deliver();
+    return finalText === undefined ? deliver() : { text: finalText, usage: { input: 10, output: 5 } };
   } };
   return { roles: makeRoles(runs, 'pi'), seen };
 }
 
-async function run(repo: string, cfg: RepoConfig, handle: DB, agent: AgentInline, act?: (cwd: string, prompt: string) => void, grantedTool: string | null = null) {
+async function run(repo: string, cfg: RepoConfig, handle: DB, agent: AgentInline, act?: (cwd: string, prompt: string) => void, grantedTool: string | null = null, finalText?: string) {
   const t = await createTask(handle, '一件事', '做完', 'p');
-  const { roles, seen } = fakeExecutor(act);
+  const { roles, seen } = fakeExecutor(act, finalText);
   const adapter = realAdapter({ db: handle, cfg, roles });
   const result = await adapter.runAgentNode!({
     taskId: t.id, title: '一件事', acceptanceCriteria: '做完', workflow: 'p', outlets: ['完成'], node: nodeOf(agent),
-    inputs: [], rework: null, humanNotes: [], previous: [], reminder: null, grantedTool,
+    inputs: [], rework: null, humanNotes: [], previous: [], reminder: null, grantedTool, toolResults: [],
   }, { ...agent, id: 'worker', version: 1, description: '', metadata: {} } as unknown as AgentDefinition);
   return { task: t, result, seen };
 }
@@ -107,6 +107,22 @@ describe('派发：这次放行哪些工具，照 Agent 定义算', () => {
     expect(r.seen[0]!.tools).toEqual(['read', 'grep', 'ls', 'find']);
     expect(r.seen[0]!.prompt).toContain('你可以读当前工作区里的文件，但不能修改任何文件');
   });
+
+  it('自定义工具：定义进提示词（名字、说明、入参 schema、怎么调用），不交给执行器；模型发起调用照实带回；点了定义里没有的按提问停下', async () => {
+    const { repo, cfg, db: handle } = await project();
+    const tooled = inline({ mode: 'ask', tools: [{ type: 'custom', name: '查库存', description: '按 SKU 查现货数量', input_schema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] } }] });
+    const r = await run(repo, cfg, handle, tooled);
+    expect(r.seen[0]!.tools).toEqual([]); // 自定义工具不由执行器执行
+    for (const s of ['【自定义工具（人替你执行，结果会回传）】', '「查库存」：按 SKU 查现货数量', '"properties":{"sku":{"type":"string"}}', '{"custom_tool": "工具名", "input": {…}}', '你没有能自己执行的工具']) {
+      expect(r.seen[0]!.prompt, s).toContain(s);
+    }
+    // 模型发起调用：引擎照实带回给流程层（由它停下等人回传）
+    const calling = await run(repo, cfg, handle, tooled, undefined, null, '```hardesk-deliver\n{"custom_tool":"查库存","input":{"sku":"A-1"}}\n```');
+    expect(calling.result.outcome).toEqual({ kind: 'custom_tool', tool: '查库存', input: { sku: 'A-1' } });
+    // 点了定义里没有的工具：不空等，按提问停下并点名列出可用的
+    const stray = await run(repo, cfg, handle, tooled, undefined, null, '```hardesk-deliver\n{"custom_tool":"查物流","input":{}}\n```');
+    expect(stray.result.outcome).toMatchObject({ kind: 'ask', question: expect.stringContaining('「查物流」不在我的定义里（我有：查库存）') });
+  });
 });
 
 describe('技能带版本：钉住的正文进系统提示词，钉了具体版本的取项目库里的快照', () => {
@@ -136,7 +152,8 @@ describe('技能带版本：钉住的正文进系统提示词，钉了具体版�
     expect(latest.seen[0]!.prompt).toContain('第 2 版');
     const missing = await run(repo, cfg, handle, inline({ skills: [{ id: 'demo-skill', version: '9' }] }));
     expect(missing.seen).toEqual([]); // 执行器一步都没跑
-    expect(missing.result.outcome).toMatchObject({ kind: 'failed', reason: expect.stringContaining('技能挂载解析不了') });
+    // 没法开跑＝引用出了问题（不是「没跑完」）：流程层按「流程坏了」停下等人去修
+    expect(missing.result.outcome).toMatchObject({ kind: 'blocked', reason: expect.stringContaining('技能挂载解析不了') });
     expect((missing.result.outcome as { reason: string }).reason).toContain('没有钉住的版本「9」');
   });
 
@@ -231,6 +248,6 @@ describe('记忆库挂载：开跑前拷进任务工作区，交付后可写的�
     const { repo, cfg, db: handle } = await project();
     const r = await run(repo, cfg, handle, inline({ memory: [{ store: 'nope', access: 'read_only' }] }));
     expect(r.seen).toEqual([]);
-    expect(r.result.outcome).toMatchObject({ kind: 'failed', reason: expect.stringContaining('记忆库挂载不了：记忆库「nope」不存在') });
+    expect(r.result.outcome).toMatchObject({ kind: 'blocked', reason: expect.stringContaining('记忆库挂载不了：记忆库「nope」不存在') });
   });
 });

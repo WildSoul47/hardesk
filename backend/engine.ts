@@ -4,7 +4,7 @@
 // 合并闸与终点解耦：合并成功（T0 自动或人签）沿出口 0 走——终点是 done 就收官（终态 merged）；
 // 出口 0 指向别的节点（如知识沉淀 Agent）就保持 merged 状态把剩余节点跑完，走到 done 才结束。
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { txHandle, dbError, type DbHandle } from './db/pg.js';
@@ -15,7 +15,7 @@ function messageOf(err: unknown): string {
 }
 import {
   EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, getTask, listEvents, listTasks, updateTask,
-  insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, type IntakeMaterial, openBriefExists, autoResolveBriefs, recordOp,
+  insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, INTAKE_PRODUCER, type IntakeMaterial, openBriefExists, autoResolveBriefs, recordOp,
 } from './db.js';
 import {
   RepoConfig, ensureTaskWorktree, mergeTaskBranch, runCheckCommands, taskDiff, commitTaskWork, classifyMergeFailure,
@@ -25,16 +25,17 @@ import { acquireMergeLease, MergeInProgressError } from './merge-lock.js';
 import { createHarness, type HarnessKind } from './harness/adapter.js';
 import type { Roles } from './harness/roles.js';
 import { commitMemoryStores, mountMemoryStores } from './memory-stores.js';
+import { catalogOutputFiles, mountInputFiles, taskInputFiles } from './files.js';
 import { evaluateMergeTier } from './risk.js';
 import { loadSkills, modePrompt, resolveSkillMounts, type ResolvedSkillMount } from './skills.js';
 import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, humanSpecOf, stepChangesName, type WorkflowDoc } from './workflow.js';
 import { resolveNodeAgent } from './workflow-project.js';
-import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, effectiveBuiltinTools, PI_TOOL_NAMES, WRITE_TOOLS, type AgentDefinition } from '../shared/schemas/agentDef.js';
-import { openMcpRun } from './mcp.js';
+import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, customToolsOf, effectiveBuiltinTools, PI_TOOL_NAMES, WRITE_TOOLS, type AgentDefinition } from '../shared/schemas/agentDef.js';
+import { openMcpRun, verifyMcpBeforeRun } from './mcp.js';
 import { readProjectCommands } from './config.js';
 import {
   runAgentStep, runScriptStep, enterHumanStep, followOutlet, holdForHuman, latestHold, outletsOf, outletTarget, nodeOf as nodeIn,
-  GENERIC_NODES, HUMAN_NOTE_ARTIFACT, STEP_DIFF_MAX, type AgentNodeArgs, type AgentNodeRun,
+  GENERIC_NODES, HUMAN_NOTE_ARTIFACT, STEP_DIFF_MAX, TOOL_RESULT_PREFIX, type AgentNodeArgs, type AgentNodeRun,
 } from './pipeline.js';
 import { agentNodePrompt, type HarnessProfileSpec } from './harness/prompts.js';
 
@@ -216,6 +217,8 @@ export interface EngineAdapter {
   runScript?(args: { command: { name: string; command: string; cwd?: string }; worktreePath: string }): Promise<{ passed: boolean; log: string }>;
   /** Agent 交付的文件里哪些路径在工作区不存在（缺省=不核对） */
   missingPaths?(taskId: string, files: string[]): Promise<string[]>;
+  /** 交付的一份 file 类产物落库之后：把它点名的文件编目成可下载的产物文件（规格 08「文件」）。缺省=不编目 */
+  catalogFiles?(taskId: string, artifactId: number, files: string[]): Promise<void>;
   /** 任务分支相对基线有没有未合并的改动（缺省=没有） */
   unmergedChanges?(taskId: string): Promise<boolean>;
   /** 可改工作区的 Agent 开跑前后：记下起点提交 → 提交改动并返回这一步的 diff（没改动=null）。缺省=不提交、不产 diff */
@@ -542,7 +545,13 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
           afterDeliver: async (check, startedFrom) => {
             const ids: number[] = [];
             for (const a of check.artifacts) {
-              ids.push((await insertArtifact(db, { taskId, name: a.name, kind: a.kind, producer: node.name, content: a.content ?? null, files: a.files ?? null })).id);
+              const artifactId = (await insertArtifact(db, { taskId, name: a.name, kind: a.kind, producer: node.name, content: a.content ?? null, files: a.files ?? null })).id;
+              ids.push(artifactId);
+              // file 类产物（规格 08「文件」）：Agent 写出的文件由平台编目、可下载；编目失败不影响这次交付（产物行已经在）
+              if (a.kind === 'file' && a.files?.length && adapter.catalogFiles) {
+                try { await adapter.catalogFiles(taskId, artifactId, a.files); }
+                catch (err) { await insertEvent(db, taskId, 'transition_note', { note: `产物《${a.name}》的文件没能编目（任务台里下载不到）：${messageOf(err)}` }); }
+              }
             }
             if (writes && adapter.stepEnd) {
               const diff = await adapter.stepEnd(taskId, startedFrom, `${task.title.slice(0, 60)}（${node.name}）`);
@@ -848,20 +857,27 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       const wtPath = taskWorktreePath(cfg, args.taskId);
       const { access, allowed, withheld } = toolsOf(agent, args.grantedTool);
       const withheldMcp: { name: string }[] = []; // 没放行等人批准的 MCP 工具（逐工具审批）
+      const customTools = customToolsOf(agent); // 自定义工具：模型发起调用，人执行后回传结果
       const tools = access;
       // 能不能改工作区按这次实际放行的工具算（逐工具开关可能把一个 implement 的 Agent 的写工具关掉）
       const writes = allowed.some(t => t === 'write' || t === 'edit' || t === 'bash');
-      // 可改工作区的节点、挂了记忆库的节点必须在任务自己的工作区里跑（记忆库拷进去才谈得上写回与记版本——在主仓里
-      // 跑等于直接改项目库）；只读／不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
+      // 输入文件（规格 08「文件」）：这个节点收到的 file 类进件材料是真文件（files 里存的是文件资源 id）——开跑前从
+      // 项目文件库拷进任务工作区的 inputs/ 给 Agent 读；任务期间一直在，但不进任务分支（worktree.ts 提交时排除）。
+      // 下游 Agent 交的 file 类产物里存的是工作区路径，本来就看得见，不用挂。
+      const wantedFileIds = new Set(args.inputs.filter(i => i.kind === 'file' && i.producer === INTAKE_PRODUCER).flatMap(i => i.files ?? []));
+      const inputFiles = wantedFileIds.size ? (await taskInputFiles(db, args.taskId)).filter(f => wantedFileIds.has(f.id)) : [];
+      // 可改工作区的节点、挂了记忆库的节点、要读输入文件的节点必须在任务自己的工作区里跑（记忆库拷进去才谈得上写回与
+      // 记版本——在主仓里跑等于直接改项目库）；只读／不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
       let cwd = cfg.repoRoot;
-      if (writes || agent.memory.length > 0) {
+      if (writes || agent.memory.length > 0 || inputFiles.length > 0) {
         const wt = await ensureTaskWorktree(cfg, args.taskId);
         await updateTask(db, args.taskId, { branch: wt.branch });
         cwd = wt.path;
       } else if (task.branch && existsSync(wtPath)) {
         cwd = wtPath;
       }
-      const notRun = (what: string, err: unknown): AgentNodeRun => ({ outcome: { kind: 'failed', reason: `${what}：${messageOf(err)}` }, usage: { input: 0, output: 0 } });
+      // 引用出了问题（技能版本没记录过、记忆库不存在、MCP 用前验证没过）＝这一步没法开跑：按「流程或引用出了问题」停下等人去修
+      const notRun = (what: string, err: unknown): AgentNodeRun => ({ outcome: { kind: 'blocked', reason: `${what}：${messageOf(err)}` }, usage: { input: 0, output: 0 } });
       // 工具：行为档出预设，逐工具开关与审批照 Agent 定义生效（always_ask 的这次不放行，Agent 申请、人批准后放行那一个）。
       // 技能（规格 03 §5）：钉住的（mode 省略＝钉住）正文全文进系统提示词；钉了具体版本的取项目库里的快照（摘牌也拿得到），
       // 跟随最新的取现文件。技能池（mode=auto）的目录交给执行器按需取用（Pi 的 --skill）。disabled 的不挂。
@@ -898,6 +914,12 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       // MCP 工具的逐工具开关与审批：与内置工具同一套规则——这里按条目里的 configs 筛。先开 MCP 再拼提示词：
       // 被筛下等人批准的 MCP 工具要和内置的一样列进「需要批准才能用的工具」。
       const mcpIds = agentMcpServers(agent);
+      // 用前验证（规格 06「凭据库」）：开跑前对引用的每台 MCP 解析凭据（OAuth 到期先刷新）并探一次连通——
+      // 不过就不开跑：引用的东西连不上属于「流程或引用出了问题」，停下等人去检查连接与授权后点「继续」。
+      if (mcpIds.length) {
+        const verified = await verifyMcpBeforeRun(db, mcpIds);
+        if (!verified.ok) return { outcome: { kind: 'blocked', reason: verified.problems.join('；') }, usage: { input: 0, output: 0 } };
+      }
       const mcp = mcpIds.length
         ? await openMcpRun(db, async () => mcpIds, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }),
           (serverId, tool) => {
@@ -911,16 +933,31 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
             return true;
           })
         : undefined;
+      // 挂输入文件：拷进工作区 inputs/（任务期间一直在，每次开跑用原件覆盖——Agent 改了也会被还原；提交与「有没有
+      // 未合并改动」的检查都把它排除在外，见 worktree.ts）；提示词里这些输入的「文件」列工作区里的路径（不是文件资源 id）
+      const mountedInputs = inputFiles.length ? await mountInputFiles(cfg.repoRoot, cwd, inputFiles, db) : [];
+      const mountedOf = new Map(inputFiles.map((f, i) => [f.id, mountedInputs[i]?.mountPath]));
+      const inputs = mountedOf.size
+        ? args.inputs.map(i => (i.kind === 'file' && i.producer === INTAKE_PRODUCER
+          ? { ...i, files: (i.files ?? []).flatMap(f => mountedOf.get(f) ?? []) }
+          : i))
+        : args.inputs;
       const prompt = agentNodePrompt({
         task: { id: args.taskId, title: args.title, acceptanceCriteria: args.acceptanceCriteria },
         nodeName: node.name, systemPrompt, instruction: spec.instruction, tools,
-        outlets: args.outlets, delivers: spec.delivers, inputs: args.inputs, rework: args.rework,
+        outlets: args.outlets, delivers: spec.delivers, inputs, rework: args.rework,
         humanNotes: args.humanNotes, previous: args.previous, reminder: args.reminder,
         withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool,
+        customTools, toolResults: args.toolResults, inputFiles: mountedInputs,
       });
       const t0 = Date.now();
       const r = await roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools: allowed, skillDirs, withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool, mcp });
-      const o = r.outcome;
+      let o = r.outcome;
+      // 模型点了定义里没有的自定义工具：不让它空等——按提问停下，把可选的工具名告诉人，由人决定怎么继续
+      const called = o.kind === 'custom_tool' ? o.tool : null;
+      if (o.kind === 'custom_tool' && !customTools.some(t => t.name === called)) {
+        o = { kind: 'ask', question: `我要调用的自定义工具「${called}」不在我的定义里（我有：${customTools.map(t => t.name).join('、') || '无'}）——请确认该用哪个，或让我直接交付` };
+      }
       for (const notice of r.notices ?? []) await insertEvent(db, args.taskId, 'transition_note', { note: notice });
       // 记忆库写回：这一轮正常收口（交付、提问、申请工具、没交付块）之后，把可写挂载里新增或有变的文件写回项目库并记版本；
       // 执行器没跑完（超时、供应商故障）不写回——进程可能半路被掐，文件写没写完说不清。只读挂载从不写回。
@@ -934,10 +971,21 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       await rec(args.taskId, 'agent', r.usage, {
         modelRef: agent.model.id, harness: agent.harness, agentId: agent.id, durationMs: Date.now() - t0, ok: o.kind === 'deliver',
         summary: o.kind === 'deliver' ? `${node.name}：${o.summary || o.artifacts.map(a => a.name).join('、')}`.slice(0, 1000)
-          : o.kind === 'ask' ? `${node.name} 提问：${o.question.slice(0, 200)}` : `${node.name}：${o.kind === 'failed' ? o.reason.slice(0, 300) : o.kind}`,
+          : o.kind === 'ask' ? `${node.name} 提问：${o.question.slice(0, 200)}`
+          : o.kind === 'custom_tool' ? `${node.name} 请求执行自定义工具：${o.tool}`
+          : `${node.name}：${o.kind === 'failed' || o.kind === 'blocked' ? o.reason.slice(0, 300) : o.kind}`,
         extra: { station: node.name, agent: agent.id },
       });
+      // 输入文件只在这一步里可见：撤掉工作区里的 inputs/（原件在项目文件库），任务分支里不会出现材料的副本
       return { outcome: o, usage: r.usage };
+    },
+    /** 交付的 file 类产物编目（规格 08「文件」）：把点名的文件拷进项目文件库、登记成可下载的产物文件。
+     *  Agent 把挂进来的输入原样当产物交（inputs/ 下的路径）也照样编目——那份副本从此可下载，原件仍只是输入。 */
+    async catalogFiles(taskId, artifactId, files) {
+      const task = (await getTask(db, taskId))!;
+      const wtPath = taskWorktreePath(cfg, taskId);
+      const base = task.branch && existsSync(wtPath) ? wtPath : cfg.repoRoot;
+      await catalogOutputFiles(db, cfg.repoRoot, taskId, artifactId, base, files);
     },
     async runScript({ command, worktreePath }) {
       return runProjectCommand(worktreePath, command);
@@ -1136,6 +1184,40 @@ export async function resolveToolApproval(
     await transitionTask(tdb, taskId, 'implementing', why);
     await autoResolveBriefs(tdb, taskId, why);
     return { task: (await getTask(tdb, taskId))!, outcome: action === 'approve' ? 'approved' : 'rejected' };
+  });
+}
+
+/** 人回传的自定义工具执行结果最长留这么多字符（再长的截断；足够放下命令输出、查询结果这类文本） */
+const TOOL_RESULT_MAX = 200_000;
+
+/** 人回传自定义工具的执行结果（规格 03 §4、05 章）：结果落成一份产物《工具结果·<工具名>》交给停着的节点，
+ *  任务回到执行中，节点带着结果重跑。只对「因等待回传自定义工具结果停下」的任务有效，且工具名要对得上这次等的那一个；
+ *  并发由任务行锁串行化，后到者人话拒。 */
+export async function resolveCustomToolResult(
+  db: DbHandle, taskId: string, tool: string, result: string, actor?: HumanActor,
+): Promise<{ task: TaskRow; artifactId: number }> {
+  return db.d.transaction(async (tx) => {
+    const tdb = txHandle(db, tx);
+    await tx.execute(sql`select id from ${db.t.tasks} where id = ${taskId} for update`);
+    const task = await getTask(tdb, taskId);
+    if (!task) throw new Error(`任务不存在：${taskId}`);
+    if (task.status !== 'awaiting_human') throw new Error(`只有「等人」状态可以回传自定义工具的结果（当前 ${task.status}）`);
+    const hold = await latestHold(tdb, taskId);
+    if (!hold || hold.kind !== 'custom_tool') throw new Error(`当前停下的原因不是等待自定义工具的结果（${hold?.kind ?? '未知'}）`);
+    const rows = await listEvents(tdb, taskId, 'hold');
+    const last = rows[rows.length - 1];
+    const waitingFor = typeof last?.payload.tool === 'string' ? last.payload.tool : '';
+    const station = task.station ?? null;
+    if (!station) throw new Error('任务没有停在任何节点上，没法回传');
+    if (tool !== waitingFor) throw new Error(`这次等待回传的是「${station}」请求的「${waitingFor}」，不是「${tool}」`);
+    if (actor) await recordHumanDecision(tdb, taskId, 'custom_tool_result', actor, { station, tool });
+    const art = await insertArtifact(tdb, { taskId, name: `${TOOL_RESULT_PREFIX}${tool}`, kind: 'log', producer: null, content: result.slice(0, TOOL_RESULT_MAX) });
+    await insertEvent(tdb, taskId, 'node_input', { node: station, artifactId: art.id });
+    await insertEvent(tdb, taskId, 'loop_reset', { reason: '人工决定后回退次数重新计数' });
+    const why = `人工回传了「${station}」请求的自定义工具「${tool}」的执行结果`;
+    await transitionTask(tdb, taskId, 'implementing', why);
+    await autoResolveBriefs(tdb, taskId, why);
+    return { task: (await getTask(tdb, taskId))!, artifactId: art.id };
   });
 }
 

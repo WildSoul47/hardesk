@@ -1,7 +1,8 @@
 // 守卫（批 5 REST 收口）：把终态写成会失败的测试，防回潮——
 //  ① 前端 src：REST 取数封装 j() 归零；@/lib/api 只许引 ApiError / toApiError；直接 fetch 只剩登录登出
 //     （Better Auth 端点）；代码里不再出现 /api/ 路径字面量（登录登出除外）——页面请求只打 /trpc；
-//  ② 后端：/api 路由只在 serve.ts 注册，且只有保留的 7 条（认证代理 1 + 文件合同 6）；
+//  ② 后端：/api 路由只在 serve.ts 注册，且只有保留的 10 条（认证代理 1 + 文件合同 9：工作流 4、hardesk.json 2、
+//     Agent 库 3 域 5 条、文件 3 条——2026-12-21 丙档起）；
 //  ③ compose 冒烟：数据调用走 tRPC，就绪探测不再打已删的 REST 身份端点。
 // 只扫代码不扫注释（注释里引用旧路径是史料，不算违约）。第二段（数据层重写）的「零手写 SQL」守卫也加在本文件。
 import { describe, expect, it } from 'vitest';
@@ -45,18 +46,26 @@ describe('守卫①：前端只走 tRPC（登录登出除外）', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('直接 fetch 只剩登录登出（lib/identity.ts → /api/auth/*）', () => {
-    const fetchers = frontendFiles.filter(file => /\bfetch\s*\(/.test(code(file))).map(rel);
-    expect(fetchers).toEqual(['frontend/src/lib/identity.ts']);
+  it('直接 fetch 只剩登录登出（lib/identity.ts → /api/auth/*）与文件上传/下载（组件 → /api/files）', () => {
+    // 2026-12-21 丙档：真文件的上传（multipart 流）与产物下载（blob）是二进制流，不进 tRPC——组件直打文件合同
+    const allowed = [
+      'frontend/src/components/artifact-download.tsx',
+      'frontend/src/components/intake-materials.tsx',
+      'frontend/src/lib/identity.ts',
+    ];
+    const fetchers = frontendFiles.filter(file => /\bfetch\s*\(|new\s+XMLHttpRequest\b/.test(code(file))).map(rel);
+    expect(fetchers.sort()).toEqual(allowed);
     const paths = [...code(path.join(frontendSrc, 'lib', 'identity.ts')).matchAll(/['"`](\/api\/[^'"`]*)['"`]/g)].map(m => m[1]);
     expect(paths.length).toBeGreaterThan(0);
     expect(paths.every(p => p.startsWith('/api/auth/')), paths.join(', ')).toBe(true);
   });
 
-  it('代码里不再出现 /api/ 路径字面量（登录登出除外）', () => {
+  it('代码里不再出现 /api/ 路径字面量（登录登出与文件合同客户端除外）', () => {
     const offenders: string[] = [];
     for (const file of frontendFiles) {
       if (rel(file) === 'frontend/src/lib/identity.ts') continue;
+      if (rel(file) === 'frontend/src/components/intake-materials.tsx') continue;
+      if (rel(file) === 'frontend/src/components/artifact-download.tsx') continue;
       for (const m of code(file).matchAll(/['"`](\/api\/[^'"`\s]*)/g)) offenders.push(`${rel(file)}: ${m[1]}`);
     }
     expect(offenders).toEqual([]);
@@ -76,16 +85,17 @@ describe('守卫②：后端的 /api 路由只在 serve.ts，且只有保留的 
         found.push(`${rel(file)} ${m[2]}`);
       }
     }
-    // 认证代理 1 条 + 文件合同子应用的两个挂载点（单仓 /api、聚合 /api/p/<项目名>）
-    expect(found.sort()).toEqual(['backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/p/${name}']);
+    // 认证代理 1 条 + 文件合同子应用的两个挂载点（单仓 /api、聚合 /api/p/<项目名>）+ MCP OAuth 回调 1 条
+    // （2026-12-21 丙档：MCP 服务器带 OAuth 凭据——回调端点直挂 /api/mcp-oauth，不经项目子应用）
+    expect(found.sort()).toEqual(['backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/mcp-oauth', 'backend/serve.ts /api/p/${name}']);
   });
 
-  it('文件合同子应用只有 11 条：工作流 4 + hardesk.json 2 + Agent 库 5', () => {
+  it('文件合同子应用只有 14 条：工作流 4 + hardesk.json 2 + Agent 库 5 + 文件 3', () => {
     const serve = code(path.join(root, 'backend', 'serve.ts'));
     const routes = [...serve.matchAll(/\bh\.(get|post|put|delete|patch)\(\s*'([^']+)'/g)].map(m => `${m[1]} ${m[2]}`);
     expect(routes.sort()).toEqual([
-      'get /agents', 'get /agents/:id', 'get /agents/:id/versions', 'get /config', 'get /workflow', 'get /workflows',
-      'post /agents/:id/archive', 'post /workflow/validate', 'put /agents/:id', 'put /config', 'put /workflow',
+      'get /agents', 'get /agents/:id', 'get /agents/:id/versions', 'get /config', 'get /files/:id', 'get /files/:id/content', 'get /workflow', 'get /workflows',
+      'post /agents/:id/archive', 'post /files', 'post /workflow/validate', 'put /agents/:id', 'put /config', 'put /workflow',
     ]);
   });
 });

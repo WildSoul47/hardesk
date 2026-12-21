@@ -63,3 +63,16 @@ export type MemoryStoreInfo = Outputs['memoryStores']['stores'][number]
 
 /** tRPC memoryVersions → versions[]（一条写回版本：脱敏过=redacted 且 content=null） */
 export type MemoryVersionInfo = Outputs['memoryVersions']['versions'][number]
+
+// —— MCP 凭据（2026-12-21 丙档）：凭据组掩码形状与 auth 选择器的共享类型/辅助 ——
+
+/** tRPC vaultGroupsList → groups[]（掩码形状：keyName/header/scheme、OAuth 的 serverUrl/到期/connected） */
+export type VaultGroupMasked = Outputs['vaultGroupsList']['groups'][number]
+
+/** MCP 登记的凭据选择值（登记表 auth 列的形状；null 缺省在服务端已折成 { type: 'none' }） */
+export type McpAuthValue = { type: 'none' } | { type: 'group'; group: string }
+
+/** 组里第一条 OAuth 条目（一组最多挂一条 OAuth 授权——同一条授权可以被多个组引用） */
+export function oauthEntryOf(group: VaultGroupMasked): Extract<VaultGroupMasked['entries'][number], { kind: 'oauth' }> | undefined {
+  return group.entries.find((e): e is Extract<VaultGroupMasked['entries'][number], { kind: 'oauth' }> => e.kind === 'oauth')
+}

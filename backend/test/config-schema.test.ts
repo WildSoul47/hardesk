@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import type { inferRouterOutputs } from '@trpc/server';
 import { hardeskConfigSchema, type HardeskConfig } from '../../shared/schemas/config.js';
 import { providerSaveBodySchema } from '../../shared/schemas/provider.js';
-import { mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpSettingsSchema } from '../../shared/schemas/mcp.js';
+import { MCP_AUTH_RULE, mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpSettingsSchema } from '../../shared/schemas/mcp.js';
 import { formatZodError } from '../../shared/schemas/format.js';
 import type { AppRouter } from '../trpc/router.js';
 
@@ -74,7 +74,10 @@ describe('MCP 连接登记的 body（mcpSettingsSchema / mcpCreateBodySchema / m
   const settings = { name: ' 站点审计 ', url: 'https://mcp.example.test/sse', enabled: true };
 
   it('设置：过——名字两端空白去掉、地址按解析结果归一；不认识的键拒收', () => {
-    expect(mcpSettingsSchema.parse(settings)).toEqual({ name: '站点审计', url: 'https://mcp.example.test/sse', enabled: true });
+    // 2026-12-21 丙档起带凭据方式：不写 auth＝不带凭据；引用凭据组按 id 原样收（组在不在由服务层查）
+    expect(mcpSettingsSchema.parse(settings)).toEqual({ name: '站点审计', url: 'https://mcp.example.test/sse', enabled: true, auth: { type: 'none' } });
+    expect(mcpSettingsSchema.parse({ ...settings, auth: { type: 'group', group: 'cg-1' } }).auth).toEqual({ type: 'group', group: 'cg-1' });
+    expect(errors(mcpSettingsSchema, { ...settings, auth: { type: 'token' } })).toEqual([`auth.type ${MCP_AUTH_RULE}`]);
     expect(mcpSettingsSchema.parse({ ...settings, url: 'https://mcp.example.test' })).toMatchObject({ url: 'https://mcp.example.test/' });
     expect(errors(mcpSettingsSchema, { ...settings, extra: 1 })).toEqual(['存在不支持的 MCP 设置字段']);
     expect(errors(mcpSettingsSchema, 'x')).toEqual(['MCP 设置须为 JSON 对象']);

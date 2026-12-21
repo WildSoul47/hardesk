@@ -33,7 +33,27 @@ const toolEntry = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('builtin'), configs: z.array(toolConfig).default([]) }),
   // MCP 工具集：引用项目里登记的一台服务器（登记制；地址与钥匙不在 Agent 里）
   z.strictObject({ type: z.literal('mcp'), server: nonEmpty('MCP 登记 id'), configs: z.array(toolConfig).default([]) }),
+  // 自定义工具：模型发起调用、人执行后回传结果（规则与不依赖 zod 的 customToolProblems 同一份）
+  z.strictObject({
+    type: z.literal('custom'),
+    name: z.string().min(1, { error: '自定义工具的 name 须为 1–128 个字符' }).max(128, { error: '自定义工具的 name 须为 1–128 个字符' })
+      .refine(name => !name.startsWith('mcp__'), { error: '自定义工具的 name 不能以 mcp__ 开头（那是 MCP 工具的前缀）' }),
+    description: z.string().min(1, { error: '自定义工具的 description 须为 1–4096 个字符' }).max(4096, { error: '自定义工具的 description 须为 1–4096 个字符' }),
+    input_schema: z.record(z.string(), z.json()).refine(
+      schema => Boolean(schema.properties) && typeof schema.properties === 'object' && !Array.isArray(schema.properties),
+      { error: '自定义工具的 input_schema 须为 object 且带 properties' }),
+  }),
 ]);
+
+/** 同一个 Agent 里自定义工具不重名（跨条目的规则，挂在 tools 数组上） */
+function uniqueCustomTools(ctx: { value: z.output<typeof toolEntry>[]; issues: z.core.$ZodRawIssue[] }): void {
+  const names = new Set<string>();
+  for (const [i, entry] of ctx.value.entries()) {
+    if (entry.type !== 'custom') continue;
+    if (names.has(entry.name)) ctx.issues.push({ code: 'custom', input: entry, path: [i, 'name'], message: `自定义工具「${entry.name}」与同一 Agent 里的另一个重名` });
+    names.add(entry.name);
+  }
+}
 
 /** 十三个字段各自的规则（不带缺省：完整定义、内联、补丁三处共用） */
 export const agentFields = {
@@ -48,7 +68,7 @@ export const agentFields = {
   }),
   harness: z.enum(AGENT_HARNESSES, { error: (issue) => `harness 只认 ${AGENT_HARNESSES.join('/')}${received(issue)}` }),
   mode: z.enum(AGENT_MODES, { error: (issue) => `mode 只认 ${AGENT_MODES.join('/')}${received(issue)}` }),
-  tools: z.array(toolEntry).max(20, { error: 'tools 最多 20 条' }),
+  tools: z.array(toolEntry).max(20, { error: 'tools 最多 20 条' }).check(uniqueCustomTools),
   system: z.string({ error: 'system 须为字符串' }).max(32000, { error: 'system 最长 32000 个字符' }),
   skills: z.array(z.strictObject({
     id: nonEmpty('技能 id'),

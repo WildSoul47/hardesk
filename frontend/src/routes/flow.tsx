@@ -1282,6 +1282,7 @@ function AgentNodeSection(p: NodeSectionProps) {
       name: saveAsName.trim(),
       ...fields,
       metadata: fields.metadata as AgentPatchInput['metadata'],
+      tools: fields.tools as AgentPatchInput['tools'], // 自定义工具的 input_schema：定义里是 unknown 值，补丁要 JSON 值
       model: {
         id: fields.model.id,
         ...(fields.model.effort !== undefined ? { effort: fields.model.effort } : {}),

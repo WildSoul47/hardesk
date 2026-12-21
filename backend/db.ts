@@ -7,6 +7,7 @@
 import { and, asc, desc, eq, gte, inArray, like, notInArray, sql, type SQL } from 'drizzle-orm';
 import { z, type ZodType } from 'zod';
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
+import { attachFilesToTask } from './files.js';
 import { eventPayloadSchema } from '../shared/schemas/event.js';
 import type { BriefPriority, BriefStatus, BriefType, ProjectSchema, TaskStatus } from './db/project-schema.js';
 import { TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, ARTIFACT_MAX_CHARS, taskSheetContent, type IntakeMaterial } from './intake.js';
@@ -199,10 +200,24 @@ export async function listArtifacts(db: DbHandle, taskId: string): Promise<Artif
   return rows.map(rowToArtifact);
 }
 
-/** 写进件产物：任务单必写，材料可选。调用方已过 parseIntakeMaterials。 */
+/** 写进件产物：任务单必写，材料可选（提单时）。调用方已过 parseIntakeMaterials。 */
 export async function writeIntakeArtifacts(db: DbHandle, taskId: string, title: string, acceptanceCriteria: string, materials: IntakeMaterial[] = []): Promise<void> {
   await insertArtifact(db, { taskId, name: TASK_SHEET_ARTIFACT, kind: 'doc', producer: INTAKE_PRODUCER, content: taskSheetContent(title, acceptanceCriteria) });
-  for (const m of materials) await insertArtifact(db, { taskId, name: m.name, kind: 'doc', producer: INTAKE_PRODUCER, content: m.content });
+  await writeIntakeMaterials(db, taskId, materials);
+}
+
+/** 落一份份材料（提单与「补交材料」共用）。调用方已过 parseIntakeMaterials。
+ *  材料二形（2026-12-21 丙档）：文本材料照旧落 doc 产物；文件材料（fileId）先把文件挂到任务上
+ *  （attachFilesToTask——未知 id/已挂别处/超每任务上限都会拒），再落一份 kind=file 的产物，
+ *  正文空、files 列存 [fileId]（文件资源 id，非仓库路径）——下游 receives/materials 按名字接线照旧；
+ *  节点开跑时引擎按这里的 id 把原件挂进工作区 inputs/。 */
+export async function writeIntakeMaterials(db: DbHandle, taskId: string, materials: IntakeMaterial[]): Promise<void> {
+  const fileIds = materials.map(m => m.fileId?.trim()).filter((id): id is string => !!id);
+  if (fileIds.length) await attachFilesToTask(db, taskId, fileIds);
+  for (const m of materials) {
+    if (m.fileId) await insertArtifact(db, { taskId, name: m.name, kind: 'file', producer: INTAKE_PRODUCER, content: null, files: [m.fileId] });
+    else await insertArtifact(db, { taskId, name: m.name, kind: 'doc', producer: INTAKE_PRODUCER, content: m.content });
+  }
 }
 
 export async function getArtifact(db: DbHandle, id: number): Promise<ArtifactRow | null> {

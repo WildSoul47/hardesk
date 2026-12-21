@@ -16,6 +16,8 @@ import ports from './pages/ports';
 import knowledge from './pages/knowledge';
 import components from './pages/components';
 import auth from './pages/auth';
+import files from './pages/files';
+import mcpAuth from './pages/mcpAuth';
 
 const local = {
   ...scaffold,
@@ -34,7 +36,9 @@ const local = {
     ports,
     knowledge,
     components,
-    auth
+    auth,
+    files,
+    mcpAuth
   }
 };
 

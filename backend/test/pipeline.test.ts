@@ -6,7 +6,7 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb, getTask, listEvents, listArtifacts, getArtifact, listTasks, insertArtifact, taskSheetContent } from '../db.js';
-import { createTask, engineTick, resolveSignoff, resolveToolApproval, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
+import { createTask, engineTick, resolveCustomToolResult, resolveSignoff, resolveToolApproval, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { pendingToolGrant, type AgentNodeArgs, type AgentNodeRun } from '../pipeline.js';
 import { collectWorkflowIssues, type WorkflowNode } from '../workflow.js';
 import { resolveChecks } from '../config.js';
@@ -677,5 +677,51 @@ describe('工具审批（permission_policy: always_ask）：Agent 申请→停�
     await expect(resolveToolApproval(db, t.id, 'approve', '', r)).rejects.toThrow(/当前停下的原因不是工具待批（ask）/);
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
     expect(await listEvents(db, t.id, 'tool_approval')).toEqual([]);
+  });
+});
+
+describe('自定义工具：Agent 发起调用→停下等人执行并回传→节点带着结果重跑', () => {
+  const line = () => repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
+  const call = (tool: string, input: Record<string, unknown>): AgentNodeRun => ({ outcome: { kind: 'custom_tool', tool, input }, usage: { input: 0, output: 0 } });
+
+  it('请求：停下等人回传（等待期间不重跑）；人回传结果后节点带着《工具结果·X》重跑并交付', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '查个库存', '验收', 'p');
+    const seen: AgentNodeArgs[] = [];
+    const adapter = fake({ runAgentNode: async (a: AgentNodeArgs) => { seen.push(a); return seen.length === 1 ? call('查库存', { sku: 'A-1' }) : ok([docArt('甲稿')]); } });
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    expect(await holdOf(db, t.id)).toMatchObject({ kind: 'custom_tool', station: '甲', tool: '查库存', input: { sku: 'A-1' } });
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(seen).toHaveLength(1); // 等人回传期间不自己重跑
+    const back = await resolveCustomToolResult(db, t.id, '查库存', 'A-1 现货 12 件');
+    expect(back.task.status).toBe('implementing');
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.toolResults.map(x => [x.name, x.kind, x.content])).toEqual([['工具结果·查库存', 'log', 'A-1 现货 12 件']]);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'completed' });
+    expect((await listArtifacts(db, t.id)).map(a => a.name)).toContain('工具结果·查库存');
+  });
+
+  it('回传的工具名要对得上这次等的那一个；不在等人时回传被拒；状态都不动', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '查个库存', '验收', 'p');
+    await expect(resolveCustomToolResult(db, t.id, '查库存', 'x')).rejects.toThrow(/只有「等人」状态/);
+    const adapter = fake({ runAgentNode: async () => call('查库存', {}) });
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    await expect(resolveCustomToolResult(db, t.id, '查物流', 'x')).rejects.toThrow(/这次等待回传的是「甲」请求的「查库存」，不是「查物流」/);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    expect((await listArtifacts(db, t.id)).map(a => a.name)).not.toContain('工具结果·查物流');
+  });
+
+  it('停下的原因是别的（如提问）时回传被拒', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '先问一句', '验收', 'p');
+    const asking = fake({ runAgentNode: async () => ({ outcome: { kind: 'ask', question: '？' }, usage: { input: 0, output: 0 } }) });
+    await engineTick(db, asking, noAuto, { repoRoot: r });
+    await expect(resolveCustomToolResult(db, t.id, '查库存', 'x')).rejects.toThrow(/当前停下的原因不是等待自定义工具的结果（ask）/);
   });
 });

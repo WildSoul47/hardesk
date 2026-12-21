@@ -56,11 +56,14 @@ export const deliveredArtifactSchema = z.object({
 export type DeliveredArtifact = z.infer<typeof deliveredArtifactSchema>;
 
 /** 交付对象：{"outlet","summary","artifacts":[…]} 或 {"ask":"要问人的问题"}，或 {"ask_tool":"工具名","reason":"为什么需要"}
- *  （申请使用一个没放行的工具——人批准后这一步重跑）。容错：类型不对的字段当没给。 */
+ *  （申请使用一个没放行的工具——人批准后这一步重跑），或 {"custom_tool":"工具名","input":{…}}
+ *  （发起一次自定义工具调用——人执行后把结果回传，这一步带着结果重跑）。容错：类型不对的字段当没给。 */
 export const deliverDocSchema = z.object({
   ask: optionalString,
   ask_tool: optionalString,
   reason: optionalString,
+  custom_tool: optionalString,
+  input: z.unknown().transform((value) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined)).optional(),
   outlet: optionalString,
   summary: optionalString,
   artifacts: z.unknown().transform((value) => (Array.isArray(value) ? value : undefined)).optional(),

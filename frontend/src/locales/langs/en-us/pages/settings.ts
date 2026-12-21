@@ -155,7 +155,7 @@ const settings: typeof zhSettings = {
   },
   mcp: {
     title: 'MCP Servers',
-    desc: 'This project’s own MCP registry: register connections and verify read-only tools. Registration and discovery do not grant access. Runtime support currently covers Pi planning agents.',
+    desc: 'This project’s own MCP registry: register connections and verify read-only tools. Registration and discovery do not grant access — an agent’s tool settings decide whether a server is used, and a node that references one is verified (credentials, connectivity) before it runs. Credentials come from a credential group or from OAuth authorization.',
     empty: 'No MCP servers registered in this project.',
     loading: 'Loading this project’s MCP registry…',
     loadFailed: 'Could not load this project’s MCP registry.',

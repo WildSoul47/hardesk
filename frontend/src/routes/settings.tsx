@@ -1,11 +1,11 @@
 // 平台设置页（批 6 实装，对照 Vue 版 settings/index.vue）：左侧分组导航 + 右侧内容区。
-// 九分区：常规 / 模型设置（master-detail）/ 平台参数 / 技能 / 记忆库 / MCP / 命令 / Harness / 使用统计。
+// 分区：常规 / 模型设置（master-detail）/ 平台参数 / 技能 / 记忆库 / MCP / 凭据组 / 命令 / Harness / 使用统计。
 // 内容区一律「hairline 行 + 留白」分隔（SettingRow 模式——A rule, not a box）。
 import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Brain, ChartColumn, Cog, HeartPulse, Plug, Puzzle, Search, Terminal, Wrench, type LucideIcon } from 'lucide-react'
+import { Bot, Brain, ChartColumn, Cog, HeartPulse, KeyRound, Plug, Puzzle, Search, Terminal, Wrench, type LucideIcon } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
@@ -18,6 +18,7 @@ import { PlatformSection } from '@/components/settings/platform-section'
 import { SkillsSection } from '@/components/settings/skills-section'
 import { MemorySection } from '@/components/settings/memory-section'
 import { McpSection } from '@/components/settings/mcp-section'
+import { VaultGroupsSection } from '@/components/settings/vault-groups-section'
 import { CommandsSection, readCommands } from '@/components/settings/commands-section'
 import { HarnessSection } from '@/components/settings/harness-section'
 import { UsageSection } from '@/components/settings/usage-section'
@@ -26,14 +27,14 @@ export const Route = createFileRoute('/settings')({
   component: () => <SettingsPage />,
 })
 
-type SectionKey = 'general' | 'models' | 'platform' | 'skills' | 'memory' | 'mcp' | 'commands' | 'harness' | 'usage'
+type SectionKey = 'general' | 'models' | 'platform' | 'skills' | 'memory' | 'mcp' | 'vault' | 'commands' | 'harness' | 'usage'
 
 interface NavItem {
   key: SectionKey
   icon: LucideIcon
   titleKey: string
   keywords: string
-  badge?: 'skills' | 'memory' | 'mcp' | 'commands' | 'harness'
+  badge?: 'skills' | 'memory' | 'mcp' | 'vault' | 'commands' | 'harness'
 }
 
 function SettingsPage() {
@@ -50,6 +51,7 @@ function SettingsPage() {
   // 记忆库读=项目成员（read）：全员可看；建删/脱敏在分区里沿用 isAdmin 界面闸
   const memoryRes = useQuery(api.memoryStores.queryOptions())
   const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin }))
+  const vaultRes = useQuery(api.vaultGroupsList.queryOptions({}, { enabled: isAdmin }))
   const statsRes = useQuery(api.stats.queryOptions())
   const insightsRes = useQuery(api.opsInsights.queryOptions())
   // Agent 库清单：Harness 分区的「使用者」统计按在役（未归档）Agent 聚合
@@ -71,6 +73,7 @@ function SettingsPage() {
         { key: 'skills', icon: Puzzle, titleKey: 'page.settings.nav.skills', keywords: 'skills 技能库 绑定 bind', badge: 'skills' },
         { key: 'memory', icon: Brain, titleKey: 'page.settings.nav.memory', keywords: 'memory store 记忆 库 mount 挂载 版本 version 脱敏 redact', badge: 'memory' },
         ...(isAdmin ? [{ key: 'mcp', icon: Plug, titleKey: 'page.settings.nav.mcp', keywords: 'mcp 登记 服务器 registry server 项目 project', badge: 'mcp' } as const] : []),
+        ...(isAdmin ? [{ key: 'vault', icon: KeyRound, titleKey: 'page.mcpAuth.navTitle', keywords: 'vault 凭据 组 credential group oauth key 密钥 令牌 授权 token', badge: 'vault' } as const] : []),
         ...(isAdmin ? [{ key: 'commands', icon: Terminal, titleKey: 'page.settings.nav.commands', keywords: 'commands 命令 脚本 script cwd 工作目录', badge: 'commands' } as const] : []),
         { key: 'harness', icon: Wrench, titleKey: 'page.settings.nav.harness', keywords: 'harness pi dsh cli 运行时 执行器 runtime', badge: 'harness' },
       ],
@@ -85,6 +88,7 @@ function SettingsPage() {
     skills: skillsRes.data?.skills.length ?? 0,
     memory: memoryRes.data?.stores.length ?? 0,
     mcp: mcpRes.data?.servers.length ?? 0,
+    vault: vaultRes.data?.groups.length ?? 0,
     commands: readCommands(configRes.data?.config).length,
     harness: harnessList.data?.harnesses.length ?? 0,
   }
@@ -101,7 +105,7 @@ function SettingsPage() {
 
   const loading =
     harnessList.isPending || skillsRes.isPending || memoryRes.isPending ||
-    statsRes.isPending || insightsRes.isPending || agentsRes.isPending || configRes.isPending
+    statsRes.isPending || insightsRes.isPending || agentsRes.isPending || configRes.isPending || vaultRes.isPending
 
   const harnesses = harnessList.data?.harnesses ?? []
   // 在役（未归档）Agent：Harness 分区「使用者」的统计口径——归档的不算在用
@@ -168,6 +172,8 @@ function SettingsPage() {
               onRetry={() => void mcpRes.refetch()}
             />
           )
+        ) : active === 'vault' ? (
+          isAdmin && <VaultGroupsSection />
         ) : loading ? (
           <div className="space-y-3 pt-2">
             <Skeleton className="h-5 w-40" />

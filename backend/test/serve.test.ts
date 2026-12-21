@@ -147,7 +147,8 @@ it('MCP 登记归项目：管理员按项目写入、成员 403；两个项目�
     expect(added.status).toBe(200);
     created = true;
     expect((await rest(c.mcpCreate({ project: 'alpha', body: entry }))).status).toBe(409);
-    const view = { ...entry, transport: 'streamable-http' };
+    // 2026-12-21 丙档起登记带凭据方式：入参不写 auth＝不带凭据（{ type: 'none' }），回包里照带
+    const view = { ...entry, transport: 'streamable-http', auth: { type: 'none' } };
     const listed = await c.mcp({ project: 'alpha' });
     expect(listed.servers.find((s: { id: string }) => s.id === id)).toEqual(view);
     // 两个项目各一份清单：alpha 登记的，beta 看不见；不存在的项目名被人话拒掉

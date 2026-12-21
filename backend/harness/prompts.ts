@@ -64,6 +64,12 @@ export function agentNodePrompt(args: {
   withheldTools?: { name: string }[];
   /** 人刚批准的这一步可用的那一个工具（只这一步有效） */
   grantedTool?: string | null;
+  /** 这个 Agent 的自定义工具（模型发起调用，人执行后回传结果） */
+  customTools?: { name: string; description: string; input_schema: Record<string, unknown> }[];
+  /** 人回传的自定义工具执行结果（自这个节点上一次交付以来） */
+  toolResults?: NodeInput[];
+  /** 挂进工作区的输入文件（提单材料里的真文件）——只读 */
+  inputFiles?: { name: string; mountPath: string; mimeType?: string; sizeBytes?: number }[];
   systemPrompt?: string;
   outlets: string[];
   delivers: { name: string; kind: string }[];
@@ -81,11 +87,24 @@ export function agentNodePrompt(args: {
     return `${head}\n${body}`;
   };
   const section = (title: string, body: string | undefined): string => (body && body.trim() ? `\n【${title}】\n${body.trim()}\n` : '');
-  const accessLine = {
-    none: '你没有任何工具，只能根据下面收到的产物作答。',
-    read: '你可以读当前工作区里的文件，但不能修改任何文件。',
-    write: '你在本任务的独立工作区里工作，可以读写文件、运行命令。做完不用自己提交，引擎会替你把改动提交，并留一份「本步改动」给下游。',
-  }[args.tools];
+  const sizeText = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const customToolsText = args.customTools?.length
+    ? `${args.customTools.map(t => `- 「${t.name}」：${t.description}\n  入参 schema：${JSON.stringify(t.input_schema)}`).join('\n')}\n要调用其中一个时，改输出 {"custom_tool": "工具名", "input": {…}}（input 按 schema 给），流程会停下等人执行并把结果回传；结果回来后这一步带着结果重跑。`
+    : '';
+  const inputFilesText = args.inputFiles?.length
+    ? `${args.inputFiles.map(f => `- 《${f.name}》${f.mimeType ? `（${f.mimeType}）` : ''}${f.sizeBytes !== undefined ? `，${sizeText(f.sizeBytes)}` : ''}：工作区里的 ${f.mountPath}`).join('\n')}\n这些是输入材料，只读——不要修改、移动或删除；需要引用就用只读工具去看。`
+    : '';
+  const accessLine = args.customTools?.length
+    ? {
+      none: '你没有能自己执行的工具（读文件、运行命令都不行），只能根据下面收到的产物作答；需要外部能力时用下面的自定义工具。',
+      read: '你可以读当前工作区里的文件，但不能修改任何文件。',
+      write: '你在本任务的独立工作区里工作，可以读写文件、运行命令。做完不用自己提交，引擎会替你把改动提交，并留一份「本步改动」给下游。',
+    }[args.tools]
+    : {
+      none: '你没有任何工具，只能根据下面收到的产物作答。',
+      read: '你可以读当前工作区里的文件，但不能修改任何文件。',
+      write: '你在本任务的独立工作区里工作，可以读写文件、运行命令。做完不用自己提交，引擎会替你把改动提交，并留一份「本步改动」给下游。',
+    }[args.tools];
   const deliverSpec = [
     `- 文档（doc）：{"name": "名称", "content": "正文"}`,
     `- 文件（file）：{"name": "名称", "files": ["工作区内的相对路径"]}${args.tools === 'write' ? '，路径必须真实存在' : ''}`,
@@ -105,9 +124,12 @@ ${args.grantedTool ? `【本次已批准的工具】
 ${args.withheldTools?.length ? `【需要批准才能用的工具】
 以下工具这次没有放行：${args.withheldTools.map(t => `「${t.name}」`).join('、')}。确需使用时不要硬做、也不要用别的方式绕过：改输出 {"ask_tool": "工具名", "reason": "为什么需要"}，流程会停下等人批准；批准后这一步重跑并放行那一个工具。
 ` : ''}
+${section('自定义工具（人替你执行，结果会回传）', customToolsText)}
+${section('挂进工作区的输入文件', inputFilesText)}
 ${section('收到的产物', args.inputs.map(render).join('\n\n'))}
 ${section('返工材料', args.rework ? `你被「${args.rework.from}」退回来了。先看材料，针对性修改，不要重做无关的部分。\n\n${args.rework.materials.map(render).join('\n\n')}` : undefined)}
 ${section('人工说明', args.humanNotes?.map(render).join('\n\n'))}
+${section('自定义工具的执行结果（人回传的，接着用它往下做）', args.toolResults?.map(render).join('\n\n'))}
 ${section('你上一版交付的产物', args.previous?.map(render).join('\n\n'))}
 ${section('上一次没交齐', args.reminder ?? undefined)}
 【必须交付的产物】
@@ -121,5 +143,5 @@ ${deliverSpec}
 - ${args.outlets.length > 1 ? `outlet 从这几个出口里选一个：${args.outlets.map(o => `「${o}」`).join('、')}。` : `本步只有一个出口，outlet 写「${args.outlets[0]}」。`}
 - 遇到必须由人决定的事，不要硬做：改输出 {"ask": "你要问的问题"}，流程会停下等人。
 - 需要用一个没放行的工具时：改输出 {"ask_tool": "工具名", "reason": "为什么需要"}，同样停下等人批准。
-代码块之外不要再写别的内容。`;
+${args.customTools?.length ? '- 需要人替你执行一个自定义工具时：改输出 {"custom_tool": "工具名", "input": {…}}，同样停下等人；结果回传后这一步重跑。\n' : ''}代码块之外不要再写别的内容。`;
 }
