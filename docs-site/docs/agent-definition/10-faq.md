@@ -3,7 +3,7 @@ title: "10 FAQ"
 sidebar_position: 10
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > Terminology matches the rest of the set: nouns that exist in Zhipu's official documentation keep Zhipu's words and meaning; Hardesk-only ones are marked in the text.
 >
@@ -75,7 +75,7 @@ This group is about which layer owns a resource, how spending is counted, and wh
 
 **14. Why is memory not written directly on the agent?**
 
-Memory is data written at runtime and shared by multiple parties, not configuration: contents appear as files, every write produces an immutable version record, everything is auditable and can be redacted — writing it into the definition would freeze it. So stores are created in the project, and the agent only configures mounts: which stores, read-only or writable, and what to write. The only difference from Zhipu is that the mount moves earlier: Zhipu mounts through `resources` at session creation; Hardesk writes it into the agent definition, fixed with the snapshot at session creation. Memory stores are not implemented yet (tier C); the memory on existing cards migrates into memory stores. ([03](03-model-harness-mode-tools.md), [06](06-project.md))
+Memory is data written at runtime and shared by multiple parties, not configuration: contents appear as files, every write produces an immutable version record, everything is auditable and can be redacted — writing it into the definition would freeze it. So stores are created in the project, and the agent only configures mounts: which stores, read-only or writable, and what to write. The only difference from Zhipu is that the mount moves earlier: Zhipu mounts through `resources` at session creation; Hardesk writes it into the agent definition, fixed with the snapshot at session creation. Memory stores are not implemented yet (tier C); the memory on existing cards is not migrated. ([03](03-model-harness-mode-tools.md), [06](06-project.md))
 
 **15. Why is there no instance level?**
 
@@ -105,7 +105,7 @@ This group is about when things arrive, why some things are not built, and how t
 
 **19. What must be configured before a new project can run?**
 
-Start from blank: model providers and MCP are filled in from blank forms; when not a single provider is configured, there is an explicit prompt to configure one — no silent fallback (it is already decided that the three default vendors will be removed). The three AR pillars are three definitions built into the product, carrying method only, no model; the first time a line is built, they land in that project's `agents/`, with the model chosen and validated inside the project. Starting from a template (a copy of the default workspace project) comes later. For the full walkthrough see [09 Walkthrough](09-walkthrough.md); the configuration items themselves belong to [06](06-project.md).
+Start from blank: model providers and MCP are filled in from blank forms; when not a single provider is configured, there is an explicit prompt to configure one — no silent fallback (every place that hard-coded a default vendor or default models was removed on 2026-12-20). The three AR pillars are three definitions built into the product, carrying method only, no model; the first time a line is built, they land in that project's `agents/`, with the model chosen and validated inside the project. Starting from a template (a copy of the default workspace project) comes later. For the full walkthrough see [09 Walkthrough](09-walkthrough.md); the configuration items themselves belong to [06](06-project.md).
 
 **20. Are the three AR pillars agents?**
 

@@ -40,9 +40,9 @@ docker compose -p hardesk -f docker/deploy.yml up -d engine
 
 The example initialization and interactive administrator setup are for the first deployment only. Keep the same Compose project name: the database, repository, and credentials live in its named volumes. `docker compose -p hardesk -f docker/deploy.yml down` stops the stack without deleting them; don't add `-v` unless you intend to erase them.
 
-Open `http://localhost:4319`, sign in, and configure a Pi-compatible provider with your own API key under **Platform Settings → Models**. In **Flow Canvas**, open `hello`, select your configured model in its Agent node (`glm-5.3-flash` is just the example), and save. In **Chat**, file a task on `hello` with the acceptance criterion “Deliver a short greeting as a Markdown document”. On **Board**, open the completed task to see the `Greeting` artifact. This example does not write to the repository or publish externally.
+Open `http://localhost:4319`, sign in, and configure a model provider in the project settings: name, API URL, model list, and your own API key. Nothing is built in — when no provider is configured, the product says so and points you to the project settings. In **Flow Canvas**, open `hello`, select your configured model in its Agent node (`glm-5.3-flash` is just the example), and save. In **Chat**, file a task on `hello` with the acceptance criterion “Deliver a short greeting as a Markdown document”. On **Board**, open the completed task to see the `Greeting` artifact. This example does not write to the repository or publish externally.
 
-Creating a new workflow is set up once per instance. Choose **AR pillars**, add an OpenAI-compatible provider for them, pick a model for each of the three pillars (ARBP, CoE and SSC), then choose **Verify and enable**. After all three pass, **New workflow** unlocks.
+Before you can create a new workflow, set up the AR pillars for the project: pick a model for each of the three pillars (ARBP, CoE and SSC) from a provider configured in the project settings, then choose **Verify and enable**. After all three pass, **New workflow** unlocks.
 
 - **State a goal.** The three pillars take turns asking you questions and drafting one pipeline on a shared canvas: ARBP lays out the business flow, CoE adds agents and hand-offs, SSC checks what this instance can actually run. You answer, confirm the design and open the workflow for tasks.
 - **Build manually.** Start from an empty “Intake → Done” workflow and add nodes on the canvas.
@@ -68,7 +68,7 @@ pnpm hardesk auth bootstrap --repo <path-to-your-git-repo>  # first administrato
 pnpm hardesk start --web --repo <path-to-your-git-repo> --interval 10000
 ```
 
-Use the URL printed by `start`. In **Platform Settings → Models**, add a Pi-compatible provider, test the connection, select its model ID and save. In **Agent Settings**, assign that Pi model to the planning, implementation and review cards. File a task from **Chat** and follow it on **Board**; a project approver can sign once the checks pass. Invite a teammate from **Members** to exercise approval under a separate account. Use a repo with a commit on its configured base branch and runnable project checks (defaults: `master`, `pnpm typecheck` and `pnpm test`). `Ctrl+C` stops the workbench and its worker; `serve` alone still only serves the workbench.
+Use the URL printed by `start`. In the project settings, add a Pi-compatible provider — name, API URL, model list, and key — and test the connection; a new project starts blank, with no provider and no preset agent cards, so pick its model ID on your workflow's Agent nodes. File a task from **Chat** and follow it on **Board**; a project approver can sign once the checks pass. Invite a teammate from **Members** to exercise approval under a separate account. Use a repo with a commit on its configured base branch and runnable project checks (defaults: `master`, `pnpm typecheck` and `pnpm test`). `Ctrl+C` stops the workbench and its worker; `serve` alone still only serves the workbench.
 </details>
 
 ## Features

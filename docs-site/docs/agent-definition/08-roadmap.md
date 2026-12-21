@@ -4,13 +4,13 @@ sidebar_label: 08 Roadmap
 sidebar_position: 8
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set is the design baseline; for current-state terminology, see the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set is the design baseline; for current-state terminology, see the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers four things: the four tiers, the terms for unimplemented parts, the not-adopted list, and the implementation order. It does not cover the details of what is already finalized — those live in chapters 01–07; this chapter only links to them.
 
 ## 1. The four tiers
 
-The order below is the implementation order, top to bottom. None of it is implemented yet.
+The order below is the implementation order, top to bottom. None of the four tiers is implemented yet; removing the default vendor and moving resources into the project shipped ahead of them on 2026-12-20 (step 1, see section 4).
 
 | Tier | What it includes | Where the details live | Status |
 |---|---|---|---|
@@ -147,22 +147,26 @@ Hardesk difference: nothing today. Which channel to connect first is undecided; 
 
 ## 4. The implementation order
 
-**Nothing starts for now**: another session is doing the "Zod as the single source of truth" refactor in the same workspace. Implementation begins after that finishes and the project owner gives the go-ahead.
-
 The order (each tier gets its own question-by-question review of the details before it starts; tier A has already had it as part of the decisions (Q1–Q28); tiers B, C, and D are still pending):
 
-1. **Remove the default provider, and move AR and MCP into the project** (a separate small plan, a separate commit). Removing the default provider covers three places:
-   - The built-in Zhipu provider in `backend/harness/registry.ts`;
-   - The default `zai-coding-cn` in `backend/harness/pi.ts`;
-   - The two GLM models hard-coded in the role templates in `backend/hr.ts` (`glm-5.3-flash`, `glm-5.4`).
+1. **Remove the default vendor, and move resources into the project** — **done, 2026-12-20**. Every place that hard-coded a default vendor or default models was removed (more than the three places originally named):
+   - The built-in Zhipu and DeepSeek providers in the harness registry;
+   - The legacy pi runner together with its default `zai-coding-cn` (dead code, deleted outright);
+   - The hard-coded models in the twelve HR role templates (the templates now carry method only — duties and prompts);
+   - The automatically seeded default agent cards (a new project starts blank: no cards, no providers);
+   - The engine's `glm-5.4` fallbacks for stations;
+   - The zcode model map.
 
-   A new project starts from a blank form that you fill in yourself, and when not a single provider is configured, it says so explicitly and prompts you to configure one — no silent fallback. Folded into this same step: MCP registration and AR configuration move from instance level into the project, the nine relationship types move into the project file, and providers collapse into the single project `hardesk.json`.
+   When a project has no provider configured, the product says so explicitly and points to the project settings; when a model is not in any provider's model list, the error names the fix. The zcode harness was deleted along with them (unreachable dead code); harness values are `pi` / `dsh` (deepseek-harness) only, and the `harnessOverride` switch is gone. Model providers live in one place, the project's `hardesk.json` (`harnesses.<harness>.providers`); the AR pillars' separate instance-level provider registry was deleted, and pillar models resolve from the project's providers like every other card. The AR three-pillar configuration is per project, stored in the project's own database table (an interim home; step 3 merges the pillars into the versioned agent library, `agents/<id>.json`; the state machine is kept: draft → check → enable, revisions guard against overwriting, a check is bound to the content hash; the permission is the project-level "manage"). MCP registration is per project, in the project's own database table; the procedures are project-level "manage", and cards and workflows validate against the project's own registry. The nine relationship types moved to `relations.json` at the project root (next to `agents/` and `workflows/`; when the file is absent the default relations are synthesized as before). At startup the three instance-level tables are dropped (`hardesk_ar_provider`, `hardesk_ar_config`, `hardesk_mcp_server`).
+
+   After upgrading, only two things need redoing: reconfigure the three pillars per project and re-register MCP servers per project. Nothing else.
+
 2. **Tier A**: the agent definition itself; the canvas part delivers a clickable prototype first.
 3. **Merge in the three AR pillars**: each of the three pillars becomes its own versioned agent in the library, and the AR configuration changes to reference them.
 4. **Tier B**: the runtime protocol.
 5. **Tier C**: resources.
 6. **Tier D**: quality and automation.
 
-Existing data migrates in one pass; no long-term compatibility with both shapes. During implementation, bring the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) and the workflow file contract [workflows/SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md) in line with this set.
+A principle settled on 2026-12-20: **existing projects are not migrated; old things are removed outright**. Every later step follows it — no migration code, no long-term compatibility with two shapes. During implementation, bring the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) and the workflow file contract [workflows/SCHEMA.md](https://github.com/WildSoul47/hardesk/blob/master/workflows/SCHEMA.md) in line with this set.
 
 Three things come later (not scheduled into the six steps above): the default workspace project serves as the template source, and a new project starts from a copy of it; provider templates; HR role templates.

@@ -3,7 +3,7 @@ title: "01 Overview"
 sidebar_position: 1
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set of documents is the design premise; for the current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) at the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled with the project owner in a question-by-question review on 2026-12-19). Before implementation, this set of documents is the design premise; for the current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) at the repo root.
 >
 > This chapter holds the skeleton of the whole spec: the one-liner, the four layers, the three judging questions, the four principles, and how to read it. Field details, the workflow layer, the runtime, and the project layer's resources each live in their own chapter ([02](02-agent.md)–[06](06-project.md)); this chapter only shows the way in and does not expand on them.
 

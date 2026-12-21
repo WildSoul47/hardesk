@@ -3,7 +3,7 @@ title: "09 Walkthrough"
 sidebar_position: 9
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this document set is the design premise; for current-state terminology, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repository root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in a question-by-question review on 2026-12-19). Before implementation, this document set is the design premise; for current-state terminology, see [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repository root.
 >
 > This chapter strings the earlier terms together through one small workflow. It is a **complete design-level example** — each step answers "what to do → what the file looks like → what gets validated on save". Click-by-click UI steps will be added once the product exists. Field meanings are not explained here; each step points back to its chapter.
 
@@ -24,7 +24,7 @@ content-project/
 ├─ SKILLS/
 │  └─ writing-guidelines/
 │     └─ SKILL.md      ← Step 2: a skill — one folder per skill
-├─ relations.json      ← the file for the nine relationship types at the project-organization level, sitting alongside agents/ and workflows/ (file name to be confirmed)
+├─ relations.json      ← the file for the nine relationship types at the project-organization level, sitting alongside agents/ and workflows/ (shipped with step 1; when the file is absent, the default relations are synthesized as before)
 └─ hardesk.json        ← project configuration: providers, registered commands, guard checks, auto-merge policy
 ```
 
@@ -32,8 +32,8 @@ The relevant fragment of `hardesk.json` (registered commands and guard checks ar
 
 ```jsonc
 {
-  // Model providers (Hardesk-only): exactly one place in the project (the AR instance-level copy has been folded in here).
-  // The current key name is harnesses, layered by harness; the final key name after consolidation is to be confirmed.
+  // Model providers (Hardesk-only): exactly one place in the project, under harnesses.<harness>.providers
+  // (the AR instance-level copy is deleted; there is no default vendor either).
   "providers": [
     { "name": "Zhipu Open Platform", "baseURL": "https://open.bigmodel.cn/api/paas/v4",
       "models": ["glm-5.4", "glm-5.3-flash"], "apiKeyEnv": "ZHIPU_API_KEY" }  // key reference = user-level vault; the raw secret is not stored
@@ -48,7 +48,7 @@ Reasoning effort (`effort`, originally labeled "thinking effort" in the UI) leve
 
 ## Step 1: configure model providers
 
-**What to do:** in platform settings, fill in a blank form for the project — name, API endpoint, model list, key reference. There is no default vendor: a new project starts from the blank form and you fill it in yourself. When no provider is configured at all, the UI says so explicitly and points you to configure one; there is no silent fallback ([06](06-project.md)).
+**What to do:** in the project settings, fill in a blank form for the project — name, API endpoint, model list, key reference. There is no default vendor: a new project starts from the blank form and you fill it in yourself. When no provider is configured at all, the UI says so explicitly and points you to configure one; there is no silent fallback ([06](06-project.md)).
 
 **What gets validated on save:** one model name binds to one provider only — from then on, every agent's `model.id` must resolve to exactly one entry in some provider's model list, or the save fails ([03](03-model-harness-mode-tools.md)).
 

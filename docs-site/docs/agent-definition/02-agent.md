@@ -4,7 +4,7 @@ sidebar_label: 02 Agent
 sidebar_position: 2
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
 >
 > This chapter covers the agent definition itself: what it is, which thirteen fields it has, how to save it to the library, versioning and the lifecycle, and how to reference it from nodes. The details inside the fields (model, harness, mode, tools, skills, memory mounts, limits) belong to [chapter 03](03-model-harness-mode-tools.md); the workflow wiring on nodes (task for this step, receiving and delivering artifacts, outlets, connections) belongs to [chapter 04](04-workflow.md) — this chapter only links there and does not expand on it.
 
@@ -39,7 +39,7 @@ Inline and library differ only in how the configuration is stored; the same conf
 | `description` | What it is for | A string | Same as Zhipu |
 | `metadata` | Arbitrary key-value pairs for your own tagging | Key-value pairs | Same as Zhipu; updates merge by key |
 | `model` | The model and its parameters | `{id, effort, params}`; `id` is an open string | Same shape as Zhipu (`{id, effort, speed}`), with two changes: adds `params` (Hardesk-only) and does not list `speed` separately (parameters to pass go through `params`). Zhipu only covers the GLM family; Hardesk has no vendor restriction |
-| `harness` | The harness | `pi` / `zcode` / `dsh` | Hardesk-only (Zhipu runs execution on its platform; no such field) |
+| `harness` | The harness | `pi` / `dsh` (deepseek-harness) | Hardesk-only (Zhipu runs execution on its platform; no such field) |
 | `mode` | The mode, the main knob | `auto` / `plan` / `ask` / `implement` | Hardesk-only; tool presets follow it (see chapter 03) |
 | `tools` | Three kinds of tool entries, all in this one array | Built-in (with presets, usually derived from `mode`), MCP (references the project's registrations), custom | Same three-way structure as Zhipu. Different: no separate `mcp_servers` field — MCP servers are registered at the project layer (see [chapter 06](06-project.md)). Custom entries are not implemented yet (tier C) |
 | `system` | The system prompt: "who you are and how you work" | A string | Same as Zhipu (Hardesk currently calls it `systemPrompt`; a rename, not a change of meaning) |

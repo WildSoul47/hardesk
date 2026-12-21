@@ -84,7 +84,7 @@
     "thinking": "low",                            // 可省：思考强度，须是该模型在模型设置里声明的档位；省略＝执行器缺省
     "systemPrompt": "你是 Linux 内核工程师……",     // 可省：这个 Agent 自己的设定
     "skills": ["Linux 驱动"],                      // 可省：技能库里的 identifier
-    "mcps": ["audit"],                            // 可省：全局登记的 MCP id；只在 access=none 时可用
+    "mcps": ["audit"],                            // 可省：项目登记的 MCP id（项目自己的登记表）；只在 access=none 时可用
     "access": "write",                            // 工作方式：none 不带工具｜read 只读｜write 可改工作区（缺省 write）
     "limits": { "maxCredits": 200000, "maxRetries": 2 }, // 可省：运行上限——一次调用的用量上限（credits，与「使用统计」同口径）与可重试失败的自动重试次数
     "receives": ["启动验收规格"],                  // 要接收的上游产物名（须有别的节点声明）
@@ -163,10 +163,10 @@ PM 按 issue 内容判定路由（文档/文案/改稿类选 copy；代码类选
 
 `PUT /api/workflow`（body=完整文档）→ 校验 → 原子落盘到请求指定的目标文件（文件名=doc.name，Slice 3a 起多管线按名落盘，缺省 dev）。校验失败=400 `{ error: 全部人话连成一串, errors: [逐条人话+路径] }`，文件不动。
 
-**新建流程的门槛**（2026-12-09；`PUT /api/workflow`、tRPC `putWorkflow` 与 tRPC `arCreate` 新建建线会话同源）：目标文件还不存在=新建，先判实例里的 AR 三支柱是否就绪（整个实例一套，每根支柱各用自己的模型，逐根验证通过才启用，见 tRPC `arConfig`）。未就绪=409 `{ error, code: 'ar_not_ready', reason: 'ar_not_ready', problems }`（`code` 是旧名，`reason` 与 tRPC 的 `error.data.reason` 同名），指出哪根支柱缺什么，文件不动。这道门槛只管新建：已有流程的查看、编辑、运行不受影响，已有草稿也照常能保存、确认和开放。
+**新建流程的门槛**（2026-12-09；2026-12-20 起按项目判；`PUT /api/workflow`、tRPC `putWorkflow` 与 tRPC `arCreate` 新建建线会话同源）：目标文件还不存在=新建，先判本项目里的 AR 三支柱是否就绪（每个项目自己一份，存项目自己的数据库表，每根支柱各用自己的模型，逐根验证通过才启用，见 tRPC `arConfig`）。未就绪=409 `{ error, code: 'ar_not_ready', reason: 'ar_not_ready', problems }`（`code` 是旧名，`reason` 与 tRPC 的 `error.data.reason` 同名），指出哪根支柱缺什么，文件不动。这道门槛只管新建：已有流程的查看、编辑、运行不受影响，已有草稿也照常能保存、确认和开放。
 
 `POST /api/workflow/validate`（body=完整文档）→ **只校验不落盘**：通过 200 `{ok:true}`，不通过 400 `{ error, errors }`（与 PUT 同一套校验、同款回包）。画布即时校验与 Agent 起草管线「先验后写」共用——一次拿到全部问题，改一轮就能过。
 
-**保存时的项目级检查**（2026-12-04；`PUT /api/workflow` 与 tRPC `putWorkflow` 落盘前的最后一道，即时校验不跑）：Agent 节点的模型必须已绑定唯一供应商、技能必须存在、MCP 必须已登记并启用；脚本节点的命令必须已在 `hardesk.json` 的 `commands` 里登记。不过=400，同款 `errors`。
+**保存时的项目级检查**（2026-12-04；`PUT /api/workflow` 与 tRPC `putWorkflow` 落盘前的最后一道，即时校验不跑）：Agent 节点的模型必须已绑定唯一供应商、技能必须存在、MCP 必须已在项目自己的登记表里登记并启用；脚本节点的命令必须已在 `hardesk.json` 的 `commands` 里登记。不过=400，同款 `errors`。
 
 **任务的进出处**（2026-12-04；2026-12-19 起只有 tRPC）：`fileTask` 可带 `workflow` 点名走哪条流程（缺省=老开发线，由 PM 分流或走 dev）；`signoff`（`{id, action: approve|reject, note?}`，审批权）给停在人工节点上的任务签收；`artifacts`（`{id}`）列产物（不带正文），`artifact`（`{id}`）取正文。指定了流程的任务，流程文件缺失或不合法时停下等人，不回退老开发线。

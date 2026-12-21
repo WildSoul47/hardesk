@@ -3,7 +3,7 @@ title: "04 The workflow layer"
 sidebar_position: 4
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled with the project owner item by item in the question-by-question review on 2026-12-19). Until implementation, treat this set as the design premise. For current-state terminology, see the root [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled with the project owner item by item in the question-by-question review on 2026-12-19). Until implementation, treat this set as the design premise. For current-state terminology, see the root [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers the workflow layer: the workflow plane of the product — workflows, nodes, the task for this step, connections and outlets, artifacts and delivery, script and human nodes, gates and waiting for a human, plus the nine relationship types and the three AR pillars, which hang off the workflow layer but belong to no single workflow. How an agent itself is defined is covered in [chapter 02](02-agent.md) and [chapter 03](03-model-harness-mode-tools.md); how a run (a session) executes is [chapter 05](05-runtime.md); project-layer resources are [chapter 06](06-project.md).
 
@@ -152,7 +152,7 @@ The **gates** (`hardesk.gate.*`) come in four kinds:
 Relations between agents — who reports to whom, who works with whom — are a second plane for connections: **workflow connections are the execution plane; the nine relationship types are the organizational plane**. Key properties:
 
 - Independent of any specific workflow: written into no workflow and shown on no settings page.
-- Stored as their own file in the project, side by side with `agents/` and `workflows/` (moved out of `hardesk.json`'s `relations`; decided on 2026-12-19).
+- Stored as `relations.json` at the project root, side by side with `agents/` and `workflows/` (moved out of `hardesk.json`'s `relations`; when the file is absent, the default relations are synthesized as before).
 - The nine types are a fixed type set: `reports_to` / `delegates` / `hands_off` / `feeds` / `adversarial` / `vetoes` / `escalates_to` / `watches` / `consults` (current implementation in `backend/relations.ts`).
 
 ## 9. The three AR pillars
@@ -160,7 +160,7 @@ Relations between agents — who reports to whom, who works with whom — are a 
 ARBP, Agent CoE, and SSC — three agent definitions built into the product, used to assemble a workflow draft together with a human. Key properties:
 
 - **Method only, no model**: the three definitions carry only responsibilities and prompts; the model is chosen and validated separately in each project.
-- **One copy per project**: the first time line building happens in a project, the definition lands in that project's `agents/` and becomes a versioned agent in the library ([chapter 02](02-agent.md)); no longer "one configured instance shared by all projects".
+- **One copy per project**: the configuration is stored in the project's own database table (an interim home as of 2026-12-20; from step 3 on, each pillar becomes a versioned agent in the library, landing in that project's `agents/`, see [chapter 02](02-agent.md)); no longer "one configured instance shared by all projects".
 - **The line-building flow is unchanged**: "draft → verify each one → enable", as before.
 
 ---

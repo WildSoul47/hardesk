@@ -3,7 +3,7 @@ title: "Glossary: comparison and index"
 sidebar_position: 7
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
 >
 > This chapter does two things: a term-by-term comparison of Hardesk and Zhipu Managed Agents, and an index of the terms used across the doc set. It does not cover the full definitions of the terms (those live in their own chapters) or the reasoning behind each trade-off (see sections 10 and 11 of [the comparison document](../rationale/zhipu-managed-agents.md)).
 
@@ -24,7 +24,7 @@ There are four verdicts: **same** (the meaning is the same); **same but with dif
 | `model.speed` | Yes | Not set | Not listed separately and no dummy field; model parameters you want to pass belong in `model.params` |
 | `model.params` | No | Hardesk-only | Takes a superset, not trimmed per harness; if something cannot be passed, warn but do not block |
 | `system` (系统提示词) | Yes | Same | Defines the behavior and the persona |
-| `harness` (执行器) | No | Hardesk-only | `pi` / `zcode` / `dsh` |
+| `harness` (执行器) | No | Hardesk-only | `pi` / `dsh` (deepseek-harness) |
 | `mode` (行为档) | No | Hardesk-only | `auto` / `plan` / `ask` / `implement`; the main knob, and tool presets follow it |
 | `tools` (工具) | Yes | Same structure | All three kinds of entries share one array; a new node without it carries no tools |
 | Built-in toolset (内置工具集) | Yes, identifiers carry a date | Yes, Hardesk's own naming | Does not copy the date-stamped identifiers |
@@ -32,7 +32,7 @@ There are four verdicts: **same** (the meaning is the same); **same but with dif
 | Custom tool (自定义工具) | Yes | Same (not implemented yet, tier C) | Initiated by the model, executed by the host |
 | `enabled`, `permission_policy`, `always_allow`, `always_ask` | Yes | Same | Two levels — run automatically or wait for approval — with nothing in between |
 | `skills` (技能) | Yes | Same, plus one more way to bind | The extra one is `mode`; the engine injects prompts, and Hardesk does not copy Zhipu's "a skill requires built-in tools to be on"; no skill marketplace |
-| Memory mounts, memory store (记忆挂载、记忆库) | Yes | Same (not implemented yet, tier C) | Stores are created in project settings and mounts are configured on the agent; the existing card's memory migrates into a memory store |
+| Memory mounts, memory store (记忆挂载、记忆库) | Yes | Same (not implemented yet, tier C) | Stores are created in project settings and mounts are configured on the agent; the existing card's memory is not migrated |
 | `limits` (运行上限) | No, `budget` is always null | Hardesk-only | Budget, retries; not implemented yet, tier B |
 | `version`, archive (version、归档) | Yes | Same | +1 only when the configuration truly changes; `retired` folds into archiving |
 | Reference forms `agent`, `agent_with_overrides` (引用写法) | Yes | Same | Plus Hardesk-only `inline` (anonymous inline); frozen into a snapshot at the moment a task is filed |
@@ -94,15 +94,15 @@ Terms that do not exist in Zhipu's official documentation and are Hardesk's own.
 | Gate (闸) | No | Hardesk-only | A gatekeeping step: decompose, self-check, re-verification, and merge, four kinds |
 | Bounce-back limit (回退上限) | No | Hardesk-only | The cap on how many times in a row the same outlet can bounce back to the same node (default 3) |
 | Waiting for a human (停下等人) | No | Hardesk-only | The task-level waiting-for-a-human state, nine reasons; kept as is |
-| Nine relationship types (九类关系) | No | Hardesk-only | Relations between agents (moved out of `relations` in `hardesk.json`), stored in the project's own file |
-| Three AR pillars (AR 三支柱) | No | Hardesk-only | Each pillar = harness + model + reasoning effort + prompt; merged into the same definition system, each pillar a versioned agent of its own |
+| Nine relationship types (九类关系) | No | Hardesk-only | Relations between agents (moved out of `relations` in `hardesk.json`), stored in the project's `relations.json` at the project root; when the file is absent, the default relations are synthesized as before |
+| Three AR pillars (AR 三支柱) | No | Hardesk-only | One copy per project (stored in the project's own database table for now; step 3 merges them into versioned agents in the library); method only (responsibilities and prompts), no model |
 | Task (任务) | No | Hardesk-only | One run of a workflow, created by filing; cost is recorded from the session to the task, then to the workflow and the project |
 | Task sheet (任务单) | No | Hardesk-only | The sheet produced by filing; at the moment a task is filed, the agent configuration is frozen into a snapshot |
 | Intake (进件) | No | Hardesk-only | The entry of a task (filing), and also the entry node of a workflow |
 | Project (项目) | No | Hardesk-only | Resources and configuration all belong to the project; there is no instance level; costs roll up by project |
 | Default workspace project (默认工作区项目) | No | Hardesk-only | An ordinary project that exists right after installation, holding work that belongs to no business project; the catch-all bucket for costs |
-| Model providers (模型供应商) | No | Hardesk-only | Collected in one place: the project's `hardesk.json`; a new project starts with a blank form you fill in yourself, with no silent fallback |
-| MCP registration (MCP 登记) | No | Hardesk-only | The registration model belongs to the project layer (the current "MCP global settings" becomes project-level); the agent's tools area can register on the spot and select it |
+| Model providers (模型供应商) | No | Hardesk-only | Collected in one place: the project's `hardesk.json` (`harnesses.<harness>.providers`); no default provider — a new project starts with a blank form you fill in yourself, with no silent fallback |
+| MCP registration (MCP 登记) | No | Hardesk-only | The registration model belongs to the project layer, in each project's own database table (the former "MCP global settings" is now project-level); the procedures use the project-level "manage" permission; the agent's tools area can register on the spot and select it |
 | Registered commands (登记命令) | No | Hardesk-only | `commands` in `hardesk.json`; script nodes pick one by name |
 | Guard checks (门禁) | No | Hardesk-only | `checks`, `sensitivePaths`, and the rest of `hardesk.json`; the merge gate uses them |
 | Auto-merge (自动合并) | No | Hardesk-only | `autoMerge`, `maxAutoDiffChars`, `baseBranch` in `hardesk.json` |

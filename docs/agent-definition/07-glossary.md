@@ -1,6 +1,6 @@
 # 名词对照与索引
 
-> 设计定案，尚未施工（2026-12-19 与用户逐项烤问定）。施工前以本套为设计前提；现状术语见根目录 [GLOSSARY.md](../../GLOSSARY.md)。
+> 设计定案；第 1 步（删默认厂商、资源挪进项目）已于 2026-12-20 施工，其余尚未施工（2026-12-19 与用户逐项烤问定）。施工前以本套为设计前提；现状术语见根目录 [GLOSSARY.md](../../GLOSSARY.md)。
 >
 > 本章管两件事：Hardesk 与智谱 Managed Agents 的逐项名词对照，和全套文档名词的索引；不管名词的完整定义（在对应各章）和每个取舍的理由（见[对照文档](../zhipu-managed-agents.md)第十、十一节）。
 
@@ -21,7 +21,7 @@
 | model.speed | 有 | 不设 | 不单列、不设假字段；要传的模型参数归 model.params |
 | model.params | 无 | Hardesk 独有 | 取超集，不按执行器裁剪；传不了只提示不拦 |
 | system（系统提示词） | 有 | 相同 | 定义行为与人设 |
-| harness（执行器） | 无 | Hardesk 独有 | pi／zcode／dsh |
+| harness（执行器） | 无 | Hardesk 独有 | pi／dsh（deepseek-harness） |
 | mode（行为档） | 无 | Hardesk 独有 | auto｜plan｜ask｜implement，当主旋钮，工具预设跟着它走 |
 | tools（工具） | 有 | 结构相同 | 三类条目同放一个数组；新节点不写＝不带工具 |
 | 内置工具集 | 有，标识带日期 | 有，Hardesk 自有命名 | 不抄带日期的标识 |
@@ -29,7 +29,7 @@
 | 自定义工具 | 有 | 相同（未施工，丙档） | 模型发起、宿主执行 |
 | enabled、permission_policy、always_allow、always_ask | 有 | 相同 | 两档自动执行／等人批准，没有中间形态 |
 | skills（技能） | 有 | 相同，多一个绑定方式 | 多的是 mode；引擎注入提示词，不抄「有技能必须开内置工具」；不做技能市场 |
-| 记忆挂载、记忆库（Memory Store） | 有 | 相同（未施工，丙档） | 库在项目设置里建，Agent 上配挂载；现有卡记忆迁成记忆库 |
+| 记忆挂载、记忆库（Memory Store） | 有 | 相同（未施工，丙档） | 库在项目设置里建，Agent 上配挂载；现有卡记忆不迁移 |
 | limits（运行上限） | 无，budget 恒为 null | Hardesk 独有 | 预算、重试；未施工，乙档 |
 | version、归档 | 有 | 相同 | 配置真变了才 +1；retired 并入归档 |
 | 引用写法 agent、agent_with_overrides | 有 | 相同 | 另加 Hardesk 独有的 inline（匿名内联）；提单那一刻冻结成快照 |
@@ -91,15 +91,15 @@
 | 闸 | 无 | Hardesk 独有 | 把关步骤：拆解、自检、复验、合并四种 |
 | 回退上限 | 无 | Hardesk 独有 | 同一出口连续退回同一节点的次数上限（缺省 3） |
 | 停下等人 | 无 | Hardesk 独有 | 任务级的等人状态，九种原因，照旧保留 |
-| 九类关系 | 无 | Hardesk 独有 | Agent 之间的关系（hardesk.json 的 relations 挪出），存项目里自己的文件 |
-| AR 三支柱 | 无 | Hardesk 独有 | 每根＝执行器＋模型＋推理强度＋提示词；并进同一套定义，各成一份带版本的 Agent |
+| 九类关系 | 无 | Hardesk 独有 | Agent 之间的关系（hardesk.json 的 relations 挪出），存项目根 `relations.json`；文件不在时照旧合成默认关系 |
+| AR 三支柱 | 无 | Hardesk 独有 | 每个项目自己一份（存项目自己的数据库表，过渡；第 3 步并成库里带版本的 Agent）；只带方法（职责和提示词），不带模型 |
 | 任务 | 无 | Hardesk 独有 | 一条流程的一次运行，提单产生；成本从会话记到任务、再到流程、项目 |
 | 任务单 | 无 | Hardesk 独有 | 提单产生的单据；提单那一刻 Agent 配置冻结成快照 |
 | 进件 | 无 | Hardesk 独有 | 任务的入口（提单），也是流程的入口节点 |
 | 项目 | 无 | Hardesk 独有 | 资源和配置都归项目，没有实例级；成本按项目加总 |
 | 默认工作区项目 | 无 | Hardesk 独有 | 装好即在的普通项目，放不属于任何业务项目的活，成本兜底桶 |
-| 模型供应商 | 无 | Hardesk 独有 | 收成一处：项目 hardesk.json；新项目空白表单自己填，不给静默兜底 |
-| MCP 登记 | 无 | Hardesk 独有 | 登记制归项目层（现「MCP 全局设置」要改成项目级）；Agent 工具区可当场登记并选中 |
+| 模型供应商 | 无 | Hardesk 独有 | 收成一处：项目 hardesk.json（`harnesses.<harness>.providers`）；没有默认厂商，新项目空白表单自己填，不给静默兜底 |
+| MCP 登记 | 无 | Hardesk 独有 | 登记制归项目层，每个项目自己的数据库表（原「MCP 全局设置」已改成项目级）；登记流程用项目级「管理」；Agent 工具区可当场登记并选中 |
 | 登记命令 | 无 | Hardesk 独有 | hardesk.json 的 commands，脚本节点按名称选用 |
 | 门禁 | 无 | Hardesk 独有 | hardesk.json 的 checks、sensitivePaths 等，合并闸在用 |
 | 自动合并 | 无 | Hardesk 独有 | hardesk.json 的 autoMerge、maxAutoDiffChars、baseBranch |

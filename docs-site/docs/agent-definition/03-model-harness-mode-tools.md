@@ -3,7 +3,7 @@ title: "03 Model, harness, mode, tools, skills, memory, limits"
 sidebar_position: 3
 ---
 
-> **Status:** **Design finalized, not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20; the rest is not implemented yet** (settled 2026-12-19 in a question-by-question review with the project owner). Before implementation, this set is the design baseline; for current-state terminology see the root-level [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
 >
 > This chapter covers the fine print of the seven groups in the agent definition — for each group it gives the definition, the values, the rules, and how it compares with Zhipu Managed Agents. The full field table, versioning and lifecycle are in [02 Agent](02-agent.md); providers, the vault, MCP registration, the skill library and the memory store — those resources themselves are in [06 The project layer](06-project.md), which this chapter only references without repeating; an actual run is a session, and how sessions run is in [05 Runtime](05-runtime.md). The reasoning behind each choice is in section 11 of [the comparison document](../rationale/zhipu-managed-agents.md).
 
@@ -36,7 +36,7 @@ sidebar_position: 3
 
 ## 2. Harness (`harness`, Hardesk-only)
 
-**What it is:** the program that drives the model loop and executes tools. The model itself only does "read context → continue generating"; the loop of "parse tool call → execute → hand the result back → generate again" is run by the harness. The value is a harness identifier string; today there are `pi` and others.
+**What it is:** the program that drives the model loop and executes tools. The model itself only does "read context → continue generating"; the loop of "parse tool call → execute → hand the result back → generate again" is run by the harness. The value is a harness identifier string: `pi` / `dsh` (deepseek-harness).
 
 **Key properties:**
 
@@ -61,7 +61,7 @@ sidebar_position: 3
 - Example: a review station gets `plan`, a Q&A station gets `ask`, an implementation station gets `implement`, long-running task agents get `auto`.
 - The mode also adds one matching line of behavior instructions to the system prompt; it does not change the harness mechanism.
 - **Station-binding rules carry over as-is**: agents in plans-only or ask-only mode cannot be bound to implementation stations.
-- Agents with no mode set (existing ones migrated over): the tool preset stays explicitly written and behavior is unchanged.
+- Agents with no mode set (existing ones): the tool preset stays explicitly written and behavior is unchanged.
 - Compared with Zhipu: Zhipu has no such dimension. Hardesk folds "how far the agent is allowed to go" into one explicit mode instead of relying on prompt self-discipline.
 
 ## 4. Tools (`tools`)
@@ -105,7 +105,7 @@ sidebar_position: 3
 ### Defaults and migration
 
 - A new agent without `tools` has no tools (same as Zhipu: omission equals an empty array, and built-in tools are never enabled automatically).
-- On migration, existing agents get the preset written explicitly into `tools` and behavior stays the same; the two shapes are not kept compatible side by side long term.
+- Existing nodes are not migrated (the principle settled on 2026-12-20: old shapes are dropped outright, no migration code).
 
 > **Note:** a new agent without `tools` has no tools — omission equals an empty array, and built-in tools are not enabled automatically; the mode's tool preset applies to the built-in toolset entries you write out.
 
@@ -138,7 +138,7 @@ sidebar_position: 3
 
 - **The fields are the same as Zhipu's mounts**: `access` and `instructions` keep Zhipu's words and meaning.
 - Compared with Zhipu: **the position differs** — Zhipu mounts through `resources` at session creation (at most 8 per session, `access` defaults to `read_write` when omitted); Hardesk writes the mount into the agent definition, chosen explicitly in the UI, and it is fixed with the definition snapshot at session creation.
-- Runtime behavior (memory shows up as files, every write produces an immutable version record, redaction is available) is the same as Zhipu's and belongs to chapter 06; the memory files on existing cards migrate into memory stores ([chapter 08](08-roadmap.md)).
+- Runtime behavior (memory shows up as files, every write produces an immutable version record, redaction is available) is the same as Zhipu's and belongs to chapter 06; the memory files on existing cards are not migrated (the tier-C memory store starts empty).
 - The cap on how many memory stores one agent can mount is undecided; Zhipu allows at most 8 per session.
 
 ## 7. Limits (`limits`, Hardesk-only, not implemented yet, tier B)
