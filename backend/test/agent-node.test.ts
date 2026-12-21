@@ -160,3 +160,18 @@ describe('运行档案', () => {
     expect(agentSpecOf(node('甲', { agent: inline })).instruction).toBe('');
   });
 });
+
+describe('人工节点的打回意见不当接收清单选', () => {
+  it('下游把人工节点的意见写进 receives：合同拦下并说明它是自动带回的返工材料', () => {
+    const doc = line(['甲']);
+    doc.nodes[1]!.parameters = { agent: inline, instruction: '写', delivers: [{ name: '稿', kind: 'doc' }], outputs: ['flow:通过', 'reject:打回'] };
+    doc.nodes.push({ name: '签收', type: 'hardesk.human', typeVersion: 1, position: [300, 0], parameters: { outputs: ['flow:通过', 'reject:打回'], views: ['稿'] } });
+    doc.nodes.push({ name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [600, 0], parameters: {} });
+    doc.nodes = doc.nodes.filter(n => !(n.name === '完成' && n.position[0] === 600 && doc.nodes.filter(x => x.name === '完成').length > 1));
+    doc.nodes[1]!.parameters.receives = ['验收意见'];
+    doc.connections['甲'] = { main: [[{ node: '签收', type: 'main', index: 0 }], [{ node: '签收', type: 'main', index: 0 }]] };
+    doc.connections['签收'] = { main: [[{ node: '完成', type: 'main', index: 0 }], [{ node: '甲', type: 'main', index: 0 }]] };
+    const issues = collectWorkflowIssues(doc);
+    expect(issues).toContainEqual(expect.stringContaining('是人工节点打回时自动带上的返工材料，不用在接收清单里选'));
+  });
+});

@@ -12,8 +12,9 @@ import {
 } from '../../db.js';
 import {
   createTask, agentProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff,
-  transitionTask, recordHumanDecision, listWorkflowFiles,
+  transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas,
 } from '../../engine.js';
+import { collectProjectIssues } from '../../workflow-project.js';
 import { resolveAgentVersion } from '../../agents-library.js';
 import { projectSummary } from '../../report.js';
 import { MergeInProgressError } from '../../merge-lock.js';
@@ -59,6 +60,10 @@ export function tasksProcedures(core: TrpcCore) {
         const workflow = (input.workflow ?? '').trim();
         if (!workflow) bad('body 缺 workflow（提单要选一条流程）');
         if (!listWorkflowFiles(proj.cfg.repoRoot).some(w => w.file === workflow)) bad(`流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
+        // 提单前按项目检查一遍（引用的 Agent 已归档、模型没绑供应商……）：过不了就拦下，别等跑到那一步才停下
+        const { doc: wfDoc } = loadWorkflowForCanvas(proj.cfg.repoRoot, workflow);
+        const wfIssues = await collectProjectIssues(proj.cfg.repoRoot, proj.db, wfDoc);
+        if (wfIssues.length) bad(`流程「${workflow}」现在不能提单：${wfIssues.join('；')}`);
         const materials = parseIntakeMaterials(input.materials);
         if (!materials.ok) bad(materials.error);
         const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials);

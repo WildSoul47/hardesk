@@ -300,6 +300,10 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
       const from = owner.get(name);
       if (!from) add(n, `${where}「${name}」没有节点交付——先让上游在「交付的产物」里声明它`);
       else if (from === n) add(n, `${where}「${name}」是本节点自己交付的，不能在这里选`);
+      else if (from.type === HUMAN_NODE && name === humanSpecOf(from).noteName) {
+        // 人工节点的意见只在打回时产生，作为返工材料自动带回被退回的节点——写进接收清单会让第一次跑到这里就缺输入停下
+        add(n, `${where}「${name}」是人工节点打回时自动带上的返工材料，不用在接收清单里选（被退回时它会自动带给被退回的节点）`);
+      }
       else if (noTools && from.type === AGENT_NODE && agentSpecOf(from).delivers.some(d => d.name === name && d.kind === 'file')) {
         add(n, `${where}「${name}」是文件类产物，不带工具的 Agent 读不了——给这个节点的 Agent 带上内置工具集，或不选它`);
       }

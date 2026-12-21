@@ -10,7 +10,7 @@ import { retryableRunError } from './harness/retry.js';
 import { HARNESS_SPECS, readProjectHarnessConfig } from './harness/registry.js';
 import { listLibraryAgents } from './agents-library.js';
 import { loadSkills } from './skills.js';
-import { readProjectCommands } from './config.js';
+import { readHardeskConfig, readProjectCommands } from './config.js';
 import { resolveKey } from './credentials.js';
 import { AGENT_NODE, HUMAN_NODE, SCRIPT_NODE, agentSpecOf, collectWorkflowIssues, type WorkflowDoc } from './workflow.js';
 import { arStatementSchema, arKeySchema, arNodeSchema, arWireSchema, arChangeSchema, arDocumentSchema, arCreateBodySchema, arActBodySchema } from '../shared/schemas/ar.js';
@@ -34,7 +34,7 @@ export interface ArSession {
 type State = ArSession & { humanKeys: string[]; blockers: string[]; startedAt?: number; opening?: boolean };
 type RoundInput = Pick<ArSession, 'goal' | 'doc' | 'decisions' | 'round'> & {
   mode: 'design' | 'diagnose'; humanKeys: string[]; priorIssues: string[];
-  facts: { taskSheet: string; models: { harness: string; id: string }[]; skills: string[]; commands: string[]; mcps: { id: string; name: string }[]; agents: { id: string; name: string; description: string; mode: string; model: string }[] };
+  facts: { taskSheet: string; models: { harness: string; id: string }[]; skills: string[]; commands: string[]; mcps: { id: string; name: string }[]; agents: { id: string; name: string; description: string; mode: string; model: string }[]; project: { baseBranch: string; autoMerge: boolean; checks: string[]; keyedProviders: { harness: string; provider: string; models: string[] }[] } };
   /** 同一轮里排在前面的支柱：他们的结论和已提的问题。三根依次在同一份草稿上工作（ARBP → CoE → SSC），
    *  后面的支柱在此基础上补足或调整，不另起一条平行管线，也不重复提问。 */
   earlier?: { role: Role; message: string }[];
@@ -152,7 +152,9 @@ function prompt(role: Role, input: RoundInput, responsibility: string = AR_RESPO
     `模式 ${input.mode}：diagnose 只给诊断意见，不提出图变更；design 提议差量，别输出整图。同一轮里三根支柱依次工作（ARBP → CoE → SSC）：你看到的 doc 已经包含本轮前面支柱的改动。在此基础上补足、修正或调整，不要另起一条平行管线；连线只连 doc 里已有的节点；调整结构后不要留下连不到的孤立节点，不再需要的节点写进 removed。earlier 是前面支柱本轮的结论，openQuestions 是他们已经提出的问题：不要重复问；你也认为需要先回答的，把它的完整 id 写进 echoes。认为前面支柱的某处改动涉及必须由提出人决定的取舍时，不要直接改回，提出问题。人改过的组件在 humanKeys 中，只可建议，不可覆盖。\n` +
     `仅输出一个 JSON 对象，无代码围栏。字段 message（简短结论，必填），nodes（可选数组），wires（可选数组），questions（可选数组），echoes（可选字符串数组：你附议的、前面支柱已提问题的完整 id），removed（可选字符串数组：不再需要的节点名，会连同它两侧的连线一起删除；进件不能删），blockers（可选字符串数组：当前待核实/缺失的运行前提，在每轮重新列出仍成立的项）。\n` +
     `nodes 项形如 {"name":"取名","type":"hardesk.station.agent","typeVersion":1,"position":[180,120],"parameters":{}}；wires 项形如 {"from":"源节点","index":0,"to":"目标节点"}。两个数组合计最多 ${MAX_CHANGES} 项。to:null 表示移除这个出口的连接。节点同名修改，不同名新增。只放入当前不依赖未答问题的改动。不要把占位条件说成成功。\n` +
-    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用。Agent 节点的 parameters 包含 agent（这个位置上站谁，三种写法之一）：①内联——{"type":"inline","name":"取名","model":{"id":<facts.models 里的模型 id>,"effort":<可选的推理强度>},"harness":<pi 或 dsh，取 facts.models 里该模型所属的执行器>,"mode":"auto"|"plan"|"ask"|"implement","tools":[{"type":"builtin"}] 或 []（可再含 {"type":"mcp","server":<facts.mcps 里的 id>}），"system":"你是谁、怎么做事","skills":[{"id":<facts.skills 里的技能>}]}；②引用库里的一份——{"type":"agent","id":<facts.agents 里的 id>}（可加 "version" 钉住某一版，不加＝跟随最新）；③引用并覆盖——{"type":"agent_with_overrides","id":…} 再写要换的字段（整体替换）。其余参数：instruction（本步任务：这次做什么）、delivers:[{name,kind:"doc"|"file"|"log"}]、receives:[产物名]、materials:[进件材料名]、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。行为档 mode 决定工具预设：auto／implement 读写、plan／ask 只读；tools 里写了 {"type":"builtin"} 才带内置工具，带了且行为档是 auto／implement 的节点会自动多交一份「本步改动（节点名）」diff 产物；MCP 目前只在不带内置工具时挂得上。另有三种执行闸可用：hardesk.gate.selfcheck（施工后自动验一遍）、hardesk.gate.rerun（合并前复验）、hardesk.gate.merge（把改动合回主干：出口 0 只能指向完成节点，出口 ≥1 是冲突恢复）。脚本节点 hardesk.gate.script 可用：parameters.command 从 facts.commands 里选（登记过的命令），交付「<节点名> 日志」运行日志产物。进件（intake）固定交付一份产物「${TASK_SHEET_ARTIFACT}」（提单时的标题＋验收标准），任何任务一提单就自带，第一站可以直接在 receives 里接收它；提单人还可在提单时附带若干命名的文本材料，需要它们的节点把名字写进自己的 materials，名字由你按需要定（提单人照着附），缺了任务会停在这一点等人补交。需要站点事实、种子主题这类输入时走这条路，不要把「没人交付的产物」留成悬空。只能用事实清单里真实存在的 id（模型／技能／命令／MCP／库里的 Agent，分别见 facts 的 models／skills／commands／mcps／agents），清单里没有的能力照实写出 blocker，不编造 id、不添加假凭据。不要只画入口和结束；有实际工作才算完整。\n` +
+    `入口 hardesk.station.intake（唯一），终点 hardesk.station.done，执行 Agent hardesk.station.agent 可用。Agent 节点的 parameters 包含 agent（这个位置上站谁，三种写法之一）：①内联——{"type":"inline","name":"取名","model":{"id":<facts.models 里的模型 id>,"effort":<可选的推理强度>},"harness":<pi 或 dsh，取 facts.models 里该模型所属的执行器>,"mode":"auto"|"plan"|"ask"|"implement","tools":[{"type":"builtin"}] 或 []（可再含 {"type":"mcp","server":<facts.mcps 里的 id>}），"system":"你是谁、怎么做事","skills":[{"id":<facts.skills 里的技能>}]}；②引用库里的一份——{"type":"agent","id":<facts.agents 里的 id>}（可加 "version" 钉住某一版，不加＝跟随最新）；③引用并覆盖——{"type":"agent_with_overrides","id":…} 再写要换的字段（整体替换）。其余参数：instruction（本步任务：这次做什么）、delivers:[{name,kind:"doc"|"file"|"log"}]、receives:[产物名]、materials:[进件材料名]、outputs:["flow:通过","reject:退回"]（仅多出口需要，按下标连线）。行为档 mode 决定工具预设：auto／implement 读写、plan／ask 只读；tools 里写了 {"type":"builtin"} 才带内置工具，带了且行为档是 auto／implement 的节点会自动多交一份「本步改动（节点名）」diff 产物；MCP 目前只在不带内置工具时挂得上。另有三种执行闸可用：hardesk.gate.selfcheck（施工后自动验一遍）、hardesk.gate.rerun（合并前复验）、hardesk.gate.merge（把改动合回主干：出口 0 是合并成功后的去向，可指向完成节点，也可指向合并后的收尾节点，最终要走到完成；出口 ≥1 是冲突恢复，指向一个 Agent 节点）。人工节点 hardesk.human 可用（该人拍板的地方放它）：parameters 含 outputs:["flow:通过","reject:打回"]（接进流程后两出口必声明必连）与 views:[签收时在任务台展示的产物名]、可省 noteName（打回意见的产物名，缺省「验收意见」）；任务到这里真正停住，由项目审批人点通过或打回，打回必填意见并作为返工材料自动带给被退回的节点——不要把人工节点的意见写进别的节点的 receives（它只在打回时才产生，写进去会让第一次跑到那里就缺输入停下）。脚本节点 hardesk.gate.script 可用：parameters.command 从 facts.commands 里选（登记过的命令），交付「<节点名> 日志」运行日志产物。进件（intake）固定交付一份产物「${TASK_SHEET_ARTIFACT}」（提单时的标题＋验收标准），任何任务一提单就自带，第一站可以直接在 receives 里接收它；提单人还可在提单时附带若干命名的文本材料，需要它们的节点把名字写进自己的 materials，名字由你按需要定（提单人照着附），缺了任务会停在这一点等人补交。需要站点事实、种子主题这类输入时走这条路，不要把「没人交付的产物」留成悬空。只能用事实清单里真实存在的 id（模型／技能／命令／MCP／库里的 Agent，分别见 facts 的 models／skills／commands／mcps／agents），清单里没有的能力照实写出 blocker，不编造 id、不添加假凭据。不要只画入口和结束；有实际工作才算完整。\n` +
+    `facts.project 给出项目设置与仓库事实（基准分支 baseBranch、自动合并开关 autoMerge、门禁命令 checks、已配钥匙的供应商及其模型 keyedProviders）；项目本身就是本机 git 仓库，合并与改动提交由引擎在本机仓库上执行，不需要你核实 git 权限或凭据；这些事实已经给出时，不要再把对应项列为待核实前提。
+` +
     `questions 项形如 {"id":"topic_policy","text":"问题","recommendation":"推荐与依据","impact":"影响","dependsOn":[]}。id 必须稳定，字母数字下划线；依赖用输入中已答的完整 id。没有实际需人决定则留空。\n` + JSON.stringify(input);
 }
 
@@ -166,8 +168,23 @@ export async function facts(repoRoot: string, db: DbHandle): Promise<RoundInput[
   catch { /* 登记清单读不到就只给空清单；开放时项目检查仍会拦未登记的 MCP */ }
   const library = (await listLibraryAgents(repoRoot, db)).agents.filter(a => !a.archived).slice(0, 80)
     .map(({ id, name, description, mode, model }) => ({ id, name, description, mode, model: model.id }));
+  // 项目事实：三支柱老是把「自动合并开没开、基准分支、钥匙配没配」列为待核实前提，这些读得到，直接给
+  let project: RoundInput['facts']['project'] = { baseBranch: 'master', autoMerge: false, checks: [], keyedProviders: [] };
+  try {
+    const conf = readHardeskConfig(repoRoot);
+    const keyedProviders = (Object.keys(HARNESS_SPECS) as string[]).flatMap(harness =>
+      Object.entries(readProjectHarnessConfig(repoRoot, harness).providers)
+        .filter(([, p]) => Boolean(resolveKey(p.apiKeyEnv)))
+        .map(([provider, p]) => ({ harness, provider, models: p.models })));
+    project = {
+      baseBranch: conf.baseBranch ?? 'master',
+      autoMerge: conf.autoMerge ?? false,
+      checks: conf.checks ?? [],
+      keyedProviders,
+    };
+  } catch { /* 配置读不到就只给缺省事实；开放时项目检查仍会拦 */ }
   return { taskSheet: TASK_SHEET_ARTIFACT, models: uniqueBy(models, m => `${m.harness}/${m.id}`).slice(0, 80), skills: loadSkills(repoRoot).slice(0, 80).map(s => s.identifier),
-    commands: readProjectCommands(repoRoot).slice(0, 80).map(c => c.name), mcps, agents: library };
+    commands: readProjectCommands(repoRoot).slice(0, 80).map(c => c.name), mcps, agents: library, project };
 }
 
 function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {
@@ -597,7 +614,11 @@ export async function updateArSession(ctx: ArContext, id: string, input: unknown
     case 'open': {
       if (s.status !== 'ready' || s.confirmedVersion !== s.version || s.questions.length || s.designIssues.length) throw new ArError(409, '请先确认当前版设计');
       const { issues, designIssues } = await check(ctx, s.doc);
-      if (issues.length || designIssues.length || s.blockers.length) throw new ArError(409, '当前仍有运行条件未满足，不能开放');
+      if (issues.length || designIssues.length || s.blockers.length) {
+        // 把人话原因带出来：只说「未满足」的话，界面与用户都看不出拦在哪
+        const why = [...designIssues, ...issues, ...s.blockers].slice(0, 6).join('；');
+        throw new ArError(409, `当前仍有运行条件未满足，不能开放：${why}`);
+      }
       // 先提交人工开放意图和精确版本，再让可执行文件出现。崩溃重试只认自己的完整文件。
       const opening: State = s.opening ? s : { ...s, opening: true };
       if (!s.opening) opening.revision = (await save(ctx, s, opening)).revision;

@@ -1,1 +1,0 @@
-Hardesk acceptance note

@@ -19,7 +19,12 @@ const tmps: string[] = [];
 afterEach(() => { for (const t of tmps.splice(0)) { try { rmSync(t, { recursive: true, force: true }); } catch { /* 锁容忍 */ } } });
 afterAll(async () => { await shutdownPool(); });
 
-function repo(files: Record<string, unknown>, project: Record<string, unknown> = { commands: [{ name: '构建', command: 'make' }] }): string {
+/** 缺省项目配置：一条登记命令＋一家绑了 m1 的测试供应商（提单前的项目检查要求内联 Agent 的模型有供应商） */
+const DEFAULT_PROJECT = {
+  commands: [{ name: '构建', command: 'make' }],
+  harnesses: { pi: { providers: { 测试: { apiKeyEnv: 'TEST_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['m1'] } } } },
+};
+function repo(files: Record<string, unknown>, project: Record<string, unknown> = DEFAULT_PROJECT): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'hardesk-pipeline-'));
   tmps.push(dir);
   mkdirSync(path.join(dir, '.git'));

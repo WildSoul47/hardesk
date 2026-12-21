@@ -192,3 +192,21 @@ describe('Agent 库：REST 文件合同', () => {
     expect((await http('GET', '/api/agents/nobody')).status).toBe(404);
   });
 });
+
+describe('归档拦截：引用了已归档 Agent 的流程不能提单', () => {
+  it('提单被拦下并点名已归档的 Agent', async () => {
+    mkdirSync(path.join(repoRoot, 'workflows'), { recursive: true });
+    const doc = {
+      name: 'arch-line', nodes: [
+        { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
+        { name: '写手', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: { agent: { type: 'agent', id: 'ds' }, instruction: '写一句', delivers: [{ name: '稿', kind: 'doc' }] } },
+        { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
+      ],
+      connections: { 进件: { main: [[{ node: '写手', type: 'main', index: 0 }]] }, 写手: { main: [[{ node: '完成', type: 'main', index: 0 }]] } },
+    };
+    writeFileSync(path.join(repoRoot, 'workflows', 'arch-line.json'), JSON.stringify(doc, null, 2));
+    const r = await rest(c.fileTask({ title: '试提单', acceptanceCriteria: '一条', workflow: 'arch-line' }));
+    expect(r.status).toBe(400);
+    expect((await r.json()).error).toContain('引用的 Agent「ds」已归档');
+  });
+});

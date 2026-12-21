@@ -2444,10 +2444,26 @@ function FlowPage() {
   //    规则只有一份（shared/schemas/workflow.ts）。保存时服务端仍全量校验，另查三支柱就绪与在途单停着的工位。
   //    结论是按文档对象缓存的派生值，不进 state（不级联渲染）。
   const workflowVerdict = useMemo<{ forDoc: WorkflowDoc; status: 'ok' | 'bad'; issues: Issue[] } | null>(() => {
-    if (arMode || !doc || !(dirty || openedBroken)) return null
+    if (arMode || !doc) return null
+    // 打开着的干净文档只查一件本地查得到的事：引用了已归档的 Agent（合同层读不到库，按 Agent 库清单补上；
+    // 与保存时项目检查同一句人话）——干净的合法文档照旧不出结论
+    const archivedIssues: Issue[] = []
+    const lib = agentsLib.data?.agents
+    if (lib) {
+      doc.nodes.forEach((n, i) => {
+        if (n.type !== AGENT_NODE) return
+        const ref = readAgentRef(n.parameters?.agent).ref
+        if (!ref || ref.type === 'inline') return
+        if (lib.find((a) => a.id === ref.id)?.archived) {
+          archivedIssues.push(locateIssueByMessage(`nodes[${i}]（${n.name}） 引用的 Agent「${ref.id}」已归档，不能再被引用——换一份，或另存一份新的`, doc))
+        }
+      })
+    }
+    if (!(dirty || openedBroken) && archivedIssues.length === 0) return null
     const result = validateWorkflowDoc(toBody(doc))
-    return { forDoc: doc, status: result.ok ? 'ok' : 'bad', issues: result.ok ? [] : result.issues.map((issue) => locateIssue(issue, doc)) }
-  }, [arMode, doc, dirty, openedBroken])
+    const issues: Issue[] = [...(result.ok ? [] : result.issues.map((issue) => locateIssue(issue, doc))), ...archivedIssues]
+    return { forDoc: doc, status: issues.length ? 'bad' : 'ok', issues }
+  }, [arMode, doc, dirty, openedBroken, agentsLib.data])
   const flyRef = useRef<((nodeIds: string[]) => void) | null>(null)
   const centerRef = useRef<FlowBridgeApi['center'] | null>(null)
   const onFlowReady = useCallback((api: FlowBridgeApi) => {
@@ -2462,7 +2478,7 @@ function FlowPage() {
     return messages.length ? { forDoc: doc, status: 'bad' as const, issues: messages.map((message) => locateIssueByMessage(message, doc)) } : null
   }, [arMode, doc, arSession, dirty, arOutOfDate])
   const verdict = arMode ? arVerdict : workflowVerdict
-  const needsCheck = arMode ? !!arVerdict : dirty || openedBroken
+  const needsCheck = arMode ? !!arVerdict : dirty || openedBroken || !!workflowVerdict
   const fresh = !!doc && needsCheck && verdict?.forDoc === doc // 结论是否对得上手上这份文档
   const issues = fresh && verdict?.status === 'bad' ? verdict.issues : []
   const check: 'idle' | 'checking' | 'ok' | 'bad' = !doc || !needsCheck ? 'idle' : issues.length ? 'bad' : fresh ? 'ok' : 'checking'
@@ -3040,10 +3056,10 @@ function FlowPage() {
       const srcNode = doc.nodes.find((n) => n.name === srcName)
       const entry = ADDABLE_STATIONS.find((s) => s.type === type)
       if (!srcNode || !entry) return
-      // 落位：源工位正右方 240；落点 60px 内已有节点就往下错 110，直到空位（confirmAddStation 的避让思路）
+      // 落位：源工位正右方 240；落点一张节点卡大小（宽约 180、高约 130）内有节点就往下错 110，直到空位
       const x = Math.round(srcNode.position[0] + 240)
       let y = srcNode.position[1]
-      for (let k = 0; k < 24 && doc.nodes.some((n) => Math.abs(n.position[0] - x) < 60 && Math.abs(n.position[1] - y) < 60); k++) {
+      for (let k = 0; k < 24 && doc.nodes.some((n) => Math.abs(n.position[0] - x) < 180 && Math.abs(n.position[1] - y) < 130); k++) {
         y += 110
       }
       // 名字沿调色板同一套：类型中文名＋顺延计数（中文名全局唯一，connections 以名为键）
