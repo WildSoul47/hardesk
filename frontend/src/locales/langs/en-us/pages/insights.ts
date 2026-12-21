@@ -16,7 +16,7 @@ const insights: typeof zhInsights = {
   colMs: 'avg time',
   colOk: 'pass rate',
   colScore: 'avg score',
-  note: 'Credits: zcode track ÷1.5 (GLM in-house plan boosted channel, 1 credit spends 1.5 usage), pi direct ÷1.0. Avg score = review score 1-5 (reviewers only; builders never self-score). Make tiering decisions from this table, not gut feeling.'
+  note: 'Credits: 1 token = 1 credit on every harness (no boosted tier). Avg score = review score 1-5 (reviewers only; builders never self-score). Make tiering decisions from this table, not gut feeling.'
 };
 
 export default insights;

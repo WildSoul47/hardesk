@@ -19,7 +19,7 @@ interface ArPanelProps {
   dirty: boolean
   outOfDate: boolean
   nameError: (name: string) => string
-  /** 实例里的三支柱是否就绪：未就绪不开新会话、不起轮次；已有草稿照常可看、可改、可保存 */
+  /** 本项目的三支柱是否就绪：未就绪不开新会话、不起轮次；已有草稿照常可看、可改、可保存 */
   ready: boolean
   notReady: string[]
   onOpenConfig: () => void
@@ -55,7 +55,7 @@ function ArCreateForm({ disabled, nameError, onCreate }: Pick<ArPanelProps, 'nam
   const [goal, setGoal] = useState('')
   const [name, setName] = useState('')
   const [error, setError] = useState('')
-  // 三支柱用实例里已启用的配置：这里只说目标和流程名，不再由会话选模型
+  // 三支柱用本项目已启用的配置：这里只说目标和流程名，不再由会话选模型
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (disabled || !goal.trim()) return

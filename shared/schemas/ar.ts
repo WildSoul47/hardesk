@@ -1,12 +1,12 @@
-// AR 三支柱与会话入参（routers/ar.ts 用）：会话请求体与草稿文档、三支柱配置、实例级供应商的探测体。
+// AR 三支柱与会话入参（routers/ar.ts 用）：会话请求体与草稿文档、三支柱配置。
 // 规则本体在这里——前端经 tRPC 入参推导类型，服务层用同一份 schema 校验。
-// 入口是真校验还是只取类型，逐项注明：服务层已有既定整句文案的（建线、三支柱、供应商落库、MCP 核实），入口只取类型，
+// 入口是真校验还是只取类型，逐项注明：服务层已有既定整句文案的（建线、三支柱），入口只取类型，
 // 由服务层用它校验，文案不变；其余的在入口直接校验。
+// 实例级供应商登记（arProvider*）已随 2026-12-20 项目化删除：支柱模型从本项目的供应商清单里选。
 // 约束同 shared/schemas/common.ts：只依赖 zod 与 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { z } from 'zod';
 import { P } from './common.js';
 import { isThinkingLevel } from './thinking.js';
-import type { ProviderSaveBody } from './provider.js';
 
 export const AR_ROLES = ['arbp', 'coe', 'services'] as const;
 export type ArRole = (typeof AR_ROLES)[number];
@@ -63,7 +63,7 @@ export type ArDocument = z.input<typeof arDocumentSchema>;
 // —— 三支柱配置 ——
 
 /** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案）、可选的思考档位。
- *  实例级供应商不声明档位，所以这里只认档位的名字（Pi 的七档）；没选＝执行器缺省 */
+ *  模型从本项目的供应商清单里选（项目供应商声明了档位，照 runner 的规则走）；没选档位＝执行器缺省 */
 export const arPillarSchema = z.strictObject({
   harness: z.literal('pi'), modelRef: z.string().trim().min(1).max(200),
   responsibility: z.string().trim().min(1).max(2000).optional(),
@@ -72,13 +72,6 @@ export const arPillarSchema = z.strictObject({
 export const arPillarSetSchema = z.strictObject({ arbp: arPillarSchema, coe: arPillarSchema, services: arPillarSchema });
 export type ArPillarConfig = z.output<typeof arPillarSchema>;
 export type ArPillarSet = z.output<typeof arPillarSetSchema>;
-
-// —— 实例级供应商的探测体：三项都可省。省了地址＝测已保存的那一家（按名字找）；给了地址就先过与保存同一道地址校验 ——
-export const arProviderProbeBodySchema = z.object({
-  name: z.string().optional(),
-  baseURL: z.string().optional(),
-  apiKey: z.string().optional(),
-});
 
 // —— tRPC 入参 ——
 
@@ -91,7 +84,3 @@ export const arConfigDraftInput = z.object({ ...P, config: z.custom<ArPillarSet>
 /** 支柱名：入口只取类型，checkArPillar 校验并给出带三个名字的那句话 */
 export const arConfigCheckInput = z.object({ ...P, role: z.custom<ArRole>(() => true) });
 export const arConfigEnableInput = z.object({ ...P, revision: z.number() });
-/** 供应商落库：入口只取类型；与项目级供应商是同一份 providerSaveBodySchema，服务层校验（那组消息自带字段名） */
-export const arProviderUpsertInput = z.object({ ...P, body: z.custom<ProviderSaveBody>(() => true) });
-export const arProviderDeleteInput = z.object({ ...P, name: z.string().min(1) });
-export const arProviderProbeInput = z.object({ ...P, body: arProviderProbeBodySchema });

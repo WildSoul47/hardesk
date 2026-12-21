@@ -79,7 +79,7 @@ async function validateNewMcpSelections(db: DB, before: unknown, after: unknown)
   }
   if (additions.size === 0) return;
   // Look up only new selections; existing disabled or unregistered IDs do not block unrelated edits.
-  const enabled = await enabledMcpIds([...additions.keys()]);
+  const enabled = await enabledMcpIds(db, [...additions.keys()]);
   for (const [id, slug] of additions) {
     if (!enabled.has(id)) throw new Error(`agents.${slug}.mcps：MCP「${id}」未登记或未启用`);
   }
@@ -175,5 +175,5 @@ export function refreshConfigTarget(target: ConfigTarget, resolved: Awaited<Retu
   target.cfg = resolved.cfg;
   target.policy = resolved.policy;
   target.legion = resolved.legion;
-  target.roles = createHarness(resolved.harness, { repoRoot: resolved.cfg.repoRoot });
+  target.roles = createHarness(undefined, { repoRoot: resolved.cfg.repoRoot });
 }

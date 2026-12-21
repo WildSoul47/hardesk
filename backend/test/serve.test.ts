@@ -10,8 +10,7 @@ import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { countRows, patchTask, taskField } from './db-fixture.js';
 import { makeIdentity } from '../auth.js';
 import { createHardeskServer } from '../serve.js';
-import { getIdentityDb, shutdownPool } from '../db/pg.js';
-import { identitySchema } from '../db/project-schema.js';
+import { shutdownPool } from '../db/pg.js';
 import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -96,7 +95,7 @@ describe('tRPC 只读数据面', () => {
   });
 });
 
-it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Agent 选择须已启用', async () => {
+it('MCP 登记归项目：管理员按项目写入、成员 403；两个项目各一份清单、互不可见；仅新加的 Agent 选择须已启用', async () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-mcp-registry-'));
   const secondRepo = mkdtempSync(path.join(tmpdir(), 'hardesk-mcp-registry-'));
   const id = `test-${randomUUID()}`;
@@ -104,10 +103,12 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
   let app: Server | undefined;
   try {
     mkdirSync(path.join(repo, '.git'));
-    const config = { agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash', mcps: ['old-unregistered'] }] };
+    // 起服对每个注册仓跑 resolveCfg：卡声明的模型必须在项目自己的供应商列表里（内置缺省厂商已删）
+    const harnesses = { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.3-flash'] } } } };
+    const config = { agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash', mcps: ['old-unregistered'] }], harnesses };
     writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify(config));
     mkdirSync(path.join(secondRepo, '.git'));
-    writeFileSync(path.join(secondRepo, 'hardesk.json'), JSON.stringify({ agents: [{ ...config.agents[0], mcps: [] }] }));
+    writeFileSync(path.join(secondRepo, 'hardesk.json'), JSON.stringify({ agents: [{ ...config.agents[0], mcps: [] }], harnesses }));
     const identity = makeIdentity({ secret: 'test-only-not-a-real-secret-for-mcp' });
     app = await createHardeskServer({
       ...await memOpts(),
@@ -122,62 +123,75 @@ it('MCP 全局登记：管理员同站写入，无项目名单；仅新加的 Ag
     });
     const server = app;
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const viewerOf = (role: string | null) => (role ? { id: role, name: role, email: `${role}@example.test`, isAdmin: role === 'admin' } : null);
     const c = callerOf(server, viewerOf('admin'));
     const member = callerOf(server, viewerOf('member'));
     const endpoint = 'https://not-contacted.invalid/mcp';
     const entry = { id, name: 'MCP test', url: endpoint, enabled: true };
-    const putConfig = (mcps: string[]) => rest(c.putConfig({ project: 'alpha', config: { agents: [{ ...config.agents[0], mcps }] } }));
+    const putConfig = (mcps: string[]) => rest(c.putConfig({ project: 'alpha', config: { agents: [{ ...config.agents[0], mcps }], harnesses } }));
 
-    // 闸：未登录 401、成员 403（实例级 manage）——清单与五个写操作同一道闸；跨站拒绝见 http-surface.test.ts
-    expect((await rest(callerOf(server, null).mcp())).status).toBe(401);
-    expect((await rest(member.mcp())).status).toBe(403);
-    expect((await rest(member.mcpCreate({ body: entry }))).status).toBe(403);
-    expect((await rest(member.mcpUpdate({ id, body: { name: entry.name, url: entry.url, enabled: false } }))).status).toBe(403);
+    // 闸：未登录 401、成员 403（项目级 manage）——清单与五个写操作同一道闸；跨站拒绝见 http-surface.test.ts
+    expect((await rest(callerOf(server, null).mcp({ project: 'alpha' }))).status).toBe(401);
+    expect((await rest(member.mcp({ project: 'alpha' }))).status).toBe(403);
+    expect((await rest(member.mcpCreate({ project: 'alpha', body: entry }))).status).toBe(403);
+    expect((await rest(member.mcpUpdate({ project: 'alpha', id, body: { name: entry.name, url: entry.url, enabled: false } }))).status).toBe(403);
     for (const [proc, input] of [['mcpDiscover', { id }], ['mcpApprove', { id, body: {} }], ['mcpEmergencyDisable', { id }]] as const) {
-      expect((await rest((member as any)[proc](input))).status).toBe(403);
+      expect((await rest((member as any)[proc]({ project: 'alpha', ...input }))).status).toBe(403);
     }
-    // 项目命名空间里没有 MCP 路由（实例级，不随项目走）：兜底 404
-    expect((await fetch(`${base}/api/p/alpha/mcp`)).status).toBe(404);
+    // 登记归项目：不带项目名直接被人话拒掉
+    expect((await rest(c.mcp())).status).toBe(400);
     for (const url of ['ftp://example.test/mcp', 'https://user:secret@example.test/mcp', `${endpoint}?`, `${endpoint}#`]) {
-      const bad = await rest(c.mcpCreate({ body: { ...entry, url } }));
+      const bad = await rest(c.mcpCreate({ project: 'alpha', body: { ...entry, url } }));
       expect(bad.status).toBe(400);
       expect(JSON.stringify(await bad.json())).not.toContain('user:secret');
     }
-    const added = await rest(c.mcpCreate({ body: entry }));
+    const added = await rest(c.mcpCreate({ project: 'alpha', body: entry }));
     expect(added.status).toBe(200);
     created = true;
-    expect((await rest(c.mcpCreate({ body: entry }))).status).toBe(409);
+    expect((await rest(c.mcpCreate({ project: 'alpha', body: entry }))).status).toBe(409);
     const view = { ...entry, transport: 'streamable-http' };
-    const listed = await c.mcp();
+    const listed = await c.mcp({ project: 'alpha' });
     expect(listed.servers.find((s: { id: string }) => s.id === id)).toEqual(view);
-    expect(await c.mcp({ project: 'ignored' })).toEqual(listed); // 实例级：project 输入收下但不解析
+    // 两个项目各一份清单：alpha 登记的，beta 看不见；不存在的项目名被人话拒掉
+    expect((await c.mcp({ project: 'beta' })).servers.some((s: { id: string }) => s.id === id)).toBe(false);
+    expect((await rest(c.mcp({ project: 'ignored' }))).status).toBe(400);
 
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
     const beta = (await c.config({ project: 'beta' })).config;
     const betaCard = beta.agents![0]!;
-    expect(betaCard.mcps).toEqual([]); // 共用全局清单，不共享 Agent 选择
+    expect(betaCard.mcps).toEqual([]); // Agent 选择各归各的项目
     betaCard.mcps = ['blender'];
     expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
     betaCard.mcps = [id];
+    // beta 还没登记这台：引用被拦；在 beta 自己的清单里登记了才放行
+    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
+    expect((await rest(c.mcpCreate({ project: 'beta', body: entry }))).status).toBe(200);
     expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(200);
     expect((await putConfig(['old-unregistered', id, 'new-unregistered'])).status).toBe(400);
     const update = { name: 'MCP disabled', url: 'http://not-contacted.invalid/updated', enabled: false };
-    expect((await rest(c.mcpUpdate({ id, body: update }))).status).toBe(200);
-    expect((await c.mcp()).servers.find((s: { id: string }) => s.id === id)).toEqual({ ...view, ...update });
+    expect((await rest(c.mcpUpdate({ project: 'alpha', id, body: update }))).status).toBe(200);
+    expect((await c.mcp({ project: 'alpha' })).servers.find((s: { id: string }) => s.id === id)).toEqual({ ...view, ...update });
+    // beta 的那一份不受 alpha 改动的影响
+    expect((await c.mcp({ project: 'beta' })).servers.find((s: { id: string }) => s.id === id)).toEqual(view);
     expect((await putConfig(['old-unregistered', id])).status).toBe(200);
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
     expect((await putConfig(['old-unregistered', id])).status).toBe(400);
     expect((await c.config({ project: 'alpha' })).config.agents![0]!.mcps).toEqual(['old-unregistered']);
 
     // Without file declarations, the existing DB-backed cards are still in use and can be seeded into the file.
-    expect((await rest(c.putConfig({ project: 'alpha', config: { agents: [] } }))).status).toBe(200);
+    expect((await rest(c.putConfig({ project: 'alpha', config: { agents: [], harnesses } }))).status).toBe(200);
     expect((await putConfig(['old-unregistered', 'new-unregistered'])).status).toBe(400);
     expect((await putConfig(['old-unregistered'])).status).toBe(200);
   } finally {
     if (app) await new Promise<void>(resolve => app!.close(() => resolve()));
-    if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
+    // MCP 登记表已项目化（2026-12-20）：行落在各项目 schema 的 mcp_server，两个仓各清各的
+    if (created) {
+      for (const dir of [repo, secondRepo]) {
+        const pdb = await openDb(path.join(dir, '.hardesk', 'state.db'));
+        await pdb.d.delete(pdb.t.mcp_server).where(eq(pdb.t.mcp_server.id, id));
+        await pdb.close();
+      }
+    }
     rmSync(repo, { recursive: true, force: true });
     rmSync(secondRepo, { recursive: true, force: true });
   }
@@ -334,11 +348,14 @@ describe('ask 选卡泛化与直进件（M12）', () => {
 });
 
 describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
+  // PUT /api/config 走 writeHardeskConfig→resolveCfg 全链校验：卡声明的模型必须在项目自己的供应商里（内置缺省已删）。
+  // 模型表同时备着 glm-5.3-flash 与 glm-5.3——「PUT 好改（换模型）」那一发才能过闸。
   const GOOD_CONF = {
     harness: 'pi',
     pm: 'planner',
     agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
     relations: [],
+    harnesses: { pi: { providers: { test: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.3-flash', 'glm-5.3'] } } } },
   };
 
   function tmpRepo(): string {
@@ -623,25 +640,27 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
 
 
 describe('成本对比与技能显形（Slice 3.5）', () => {
-  it('opsInsights：credit 两档加权（÷1.5 zcode/÷1.0 pi）+ score 均值', async () => {
+  it('opsInsights：1 token = 1 credit（zcode 加成倍率随轨删除，所有执行器同口径）+ score 均值', async () => {
     const opts = await memOpts();
     await recordOp(opts.db, 't1', 'implement', { input: 1500, output: 0 }, { harness: 'zcode', score: 4 });
     await recordOp(opts.db, 't1', 'plan', { input: 1000, output: 500 }, { harness: 'pi', modelRef: 'glm-5.3-flash', score: 2 });
     const { c } = await boot(opts);
     const r = await c.opsInsights();
     const impl = r.rows.find((x: any) => x.stage === 'implement')!;
-    expect(impl.credits).toBe(1000); // 1500 ÷ 1.5
+    expect(impl.credits).toBe(1500); // 1:1，不再 ÷1.5
     expect(impl.avgScore).toBe(4);
+    expect(impl.model).toBe('zcode'); // 没记模型的存量行拿执行器名占位
+    expect(impl.harness).toBe('zcode');
     const plan = r.rows.find((x: any) => x.stage === 'plan')!;
-    expect(plan.credits).toBe(1500); // (1000+500) ÷ 1.0
+    expect(plan.credits).toBe(1500); // (1000+500) × 1.0
     expect(plan.model).toBe('glm-5.3-flash');
-    expect(r.creditsTotal).toBe(2500);
+    expect(r.creditsTotal).toBe(3000);
   });
 
   it('board 行带最近工位技能（cost 事件 skills 载荷）', async () => {
     const opts = await memOpts();
     const t = await createTask(opts.db, '带技能单', '验收');
-    await recordOp(opts.db, t.id, 'implement', { input: 10, output: 10 }, { harness: 'zcode', skills: ['tdd-red-green', 'copywriting'] });
+    await recordOp(opts.db, t.id, 'implement', { input: 10, output: 10 }, { harness: 'pi', skills: ['tdd-red-green', 'copywriting'] });
     const { c } = await boot(opts);
     const b = await c.board();
     expect(b.find((x: any) => x.id === t.id)!.skills).toEqual(['tdd-red-green', 'copywriting']);
@@ -649,11 +668,11 @@ describe('成本对比与技能显形（Slice 3.5）', () => {
 
   it('stats 出 projectName（无桥=兜底目录名）与 credits24h', async () => {
     const opts = await memOpts();
-    await recordOp(opts.db, 't1', 'pm', { input: 150, output: 0 }, { harness: 'zcode' });
+    await recordOp(opts.db, 't1', 'pm', { input: 150, output: 0 }, { harness: 'pi' });
     const { c } = await boot(opts);
     const s = await c.stats();
     expect(s.projectName).toBe('nonexistent'); // path.basename('/nonexistent')
-    expect(s.credits24h).toBe(100); // 150 ÷ 1.5
+    expect(s.credits24h).toBe(150); // 1 token = 1 credit
   });
 });
 
@@ -720,16 +739,16 @@ describe('registry 纯函数：normalizeOpenAIBaseURL / readProjectHarnessConfig
     expect(normalizeOpenAIBaseURL('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787/v1');
   });
 
-  it('readProjectHarnessConfig：读 hardesk.json 的 harnesses[harness] 节并浅合并默认；无文件走默认；未知 harness 空 providers', async () => {
-    const { readProjectHarnessConfig, DEFAULT_HARNESS_CONFIGS } = await import('../harness/registry.js');
+  it('readProjectHarnessConfig：只认项目 hardesk.json 的 harnesses[harness] 节（没有内置缺省了）——写了什么算什么；无文件=空', async () => {
+    const { readProjectHarnessConfig } = await import('../harness/registry.js');
     const dir = mkdtempSync(path.join(tmpdir(), 'hardesk-reg-cfg-'));
     writeFileSync(path.join(dir, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { zhipu: { baseURL: 'http://127.0.0.1:9/v1' } } } } }));
     const cfg = readProjectHarnessConfig(dir, 'pi');
-    expect(cfg.providers.zhipu?.baseURL).toBe('http://127.0.0.1:9/v1'); // 项目覆盖（mismatch 修复前整张 harnesses 映射被误喂 resolveHarnessConfig，覆盖恒失效）
-    expect(cfg.providers.zhipu?.apiKeyEnv).toBe(DEFAULT_HARNESS_CONFIGS.pi.providers.zhipu.apiKeyEnv); // 浅合并：没写的字段留默认
-    expect(cfg.providers.zhipu?.models).toEqual(DEFAULT_HARNESS_CONFIGS.pi.providers.zhipu.models);
+    expect(cfg.providers.zhipu?.baseURL).toBe('http://127.0.0.1:9/v1'); // 项目节点原样（mismatch 修复前整张 harnesses 映射被误喂 resolveHarnessConfig，覆盖恒失效）
+    expect(cfg.providers.zhipu?.apiKeyEnv).toBeUndefined(); // 没内置缺省可合并：文件里没写的就是没有
+    expect(cfg.providers.zhipu?.models).toBeUndefined();
     const empty = mkdtempSync(path.join(tmpdir(), 'hardesk-reg-empty-'));
-    expect(readProjectHarnessConfig(empty, 'pi')).toEqual(DEFAULT_HARNESS_CONFIGS.pi); // 无文件=默认
+    expect(readProjectHarnessConfig(empty, 'pi')).toEqual({ providers: {} }); // 无文件=空（新项目空白起步）
     expect(readProjectHarnessConfig(empty, 'no-such-harness')).toEqual({ providers: {} }); // 未知 harness=空
   });
 });

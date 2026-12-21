@@ -5,10 +5,16 @@ import { describe, it, expect, afterEach, afterAll } from 'vitest';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openDb, syncAgentCards, listBriefs, getTask, listEvents } from '../db.js';
+import { openDb, syncAgentCards, listBriefs, getTask, listEvents, type AgentCardDecl } from '../db.js';
 import { patchTask } from './db-fixture.js';
+import { testCards } from './project-fixture.js';
 import { createTask, engineTick, resolveDecompose, resolveNovel, latestDecomposeDraft, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { shutdownPool } from '../db/pg.js';
+
+/** 基础三卡（planner/implementer/reviewer）：没有内置默认卡，图上 PM/施工工位的 autoAssign 全靠表里声明的卡 */
+async function seedBasics(db: Awaited<ReturnType<typeof openDb>>, extra: AgentCardDecl[] = []): Promise<void> {
+  await syncAgentCards(db, [...testCards(), ...extra]);
+}
 
 const tmps: string[] = [];
 function repoWithWorkflow(files: Record<string, unknown>): string {
@@ -75,6 +81,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
   it('①迷你图全链：intake→…→T0 自动合并，station 沿图推进到终点', async () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '示例单', '验收');
     const r = await engineTick(db, fakeAdapter(), autoPolicy, { repoRoot: repo });
     const row = (await getTask(db, t.id))!;
@@ -86,6 +93,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
   it('②评审 reject：走 main[1] 回施工节点；重做过审后停在合并闸（T1）', async () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '打回单', '验收');
     let call = 0;
     const adapter = fakeAdapter({ runReviewer: async () => (call++ === 0 ? { passed: false, comments: '第一轮打回：X 不对' } : { passed: true, comments: '改好了' }) });
@@ -102,6 +110,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
   it.each(['graph', 'legacy'])('评审超时只重试一次，不打回或合并（%s）', async (mode) => {
     const cfg = mode === 'graph' ? { repoRoot: repoWithWorkflow({ dev: miniDoc() }) } : undefined;
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '评审超时', '验收');
     let implements_ = 0, reviews = 0, merges = 0;
     const adapter = fakeAdapter({
@@ -133,7 +142,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     Object.assign(doc.connections, { 设计评审: { main: [[{ ...target, node: '复验' }]] } });
     const cfg = mode === 'graph' ? { repoRoot: repoWithWorkflow({ dev: doc }) } : undefined;
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'ux-review', name: '专用设计卡', role: 'designer', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'ux-review', name: '专用设计卡', role: 'designer', modelRef: 'glm-5.3-flash' }]);
     const t = await createTask(db, '设计评审无输出', '验收');
     const adapter = fakeAdapter({
       taskDiff: async () => 'diff --git a/web/x b/web/x',
@@ -156,7 +165,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     doc.connections.进件.main[0][0].node = '侦察';
     Object.assign(doc.connections, { 侦察: { main: [[{ node: 'PM', type: 'main', index: 0 }]] } });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'scout-special', name: '指定侦察卡', role: 'scout', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'scout-special', name: '指定侦察卡', role: 'scout', modelRef: 'glm-5.3-flash' }]);
     const t = await createTask(db, '侦察换卡', '验收');
     const called: string[] = [];
     await engineTick(db, fakeAdapter({ runScout: async ({ profile }: { profile: { slug: string } }) => {
@@ -191,7 +200,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
   it('③拆解 hold：split 草案等人审（状态与图位停对），放行转容器语义不变', async () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const t = await createTask(db, '大任务', '粗验收');
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'split', reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] }),
@@ -209,7 +218,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     copyDoc.description = '内容线：文案类单据';
     const repo = repoWithWorkflow({ dev: miniDoc(), copy: copyDoc });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const seen: unknown[] = [];
     const adapter = fakeAdapter({
       runDecompose: async (args: any) => {
@@ -236,6 +245,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
     mkdirSync(path.join(repo, 'workflows'), { recursive: true });
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify({ name: 'dev', nodes: [], connections: { 幽灵: { main: [[{ node: '不存在' }]] } } }));
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '回退单', '验收');
     const r = await engineTick(db, fakeAdapter(), noAutoPolicy, { repoRoot: repo });
     expect(r.log.some(l => l.includes('解析失败'))).toBe(true);
@@ -247,6 +257,7 @@ describe('Slice 3a：DAG 驱动执行', () => {
   it('⑥无 station 存量单：DAG 拍自初始化从入口后继起步走完全程', async () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '存量单', '验收');
     await patchTask(db, t.id, { status: 'planning' });
     await engineTick(db, fakeAdapter(), noAutoPolicy, { repoRoot: repo });
@@ -272,7 +283,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑦novel 标记路径：PM 判 novel → awaiting_decompose+事件 fit:novel+brief 带标记，不进规划不选管线', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     let plannerCalls = 0;
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'novel', reason: novelReason, subtasks: [] }),
@@ -294,7 +305,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑧novel 处置一：人审强行路由 copy → 跳过 PM 重审直走该线到完', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     let decomposeCalls = 0;
     const adapter = fakeAdapter({
       runDecompose: async () => { decomposeCalls += 1; return { action: 'pass', fit: 'novel', reason: novelReason, subtasks: [] }; },
@@ -316,7 +327,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑨novel 处置二：起草新阵列 → 编排官单落地（子单指向原需求），原单保持等人审衔接', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'novel', reason: novelReason, subtasks: [] }),
     });
@@ -336,7 +347,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑩novel 处置三：废弃 → abandoned 终态，战报闭环', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'novel', reason: novelReason, subtasks: [] }),
     });
@@ -352,7 +363,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑪novel 裁决幂等守卫：非 awaiting_decompose 态调 resolveNovel 抛人话；拆解裁决器不碰 novel 单', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'novel', reason: novelReason, subtasks: [] }),
     });
@@ -369,7 +380,7 @@ describe('阵列分诊：novel 单需组装进人审，routine 单路由零变�
   it('⑫routine 零变化：显式 fit:routed+选线 → 与既有选线路径行为一致（换线停拍→走完，无 hold 无 novel 事件）', async () => {
     const repo = twoPipeRepo();
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'routed', reason: '内容单走 copy', subtasks: [], workflow: 'copy' }),
     });
@@ -399,6 +410,7 @@ describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 
   it.each(['graph', 'legacy'])('施工没出结果：停下等人并带上原因；下一拍不重跑（%s）', async (mode) => {
     const cfg = cfgFor(mode);
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '预算设小了', '验收');
     let implements_ = 0;
     const adapter = fakeAdapter({
@@ -419,6 +431,7 @@ describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 
   it.each(['graph', 'legacy'])('规划没跑完：不再按「无规划直进」降级；继续后回规划重跑（%s）', async (mode) => {
     const cfg = cfgFor(mode);
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '规划撞预算', '验收');
     let plans = 0;
     let implements_ = 0;
@@ -446,7 +459,7 @@ describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 
     }
     const repo = repoWithWorkflow({ dev: doc });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }, { slug: 'scout', name: '侦察', role: 'scout', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash' }, { slug: 'scout', name: '侦察', role: 'scout', modelRef: 'glm-5.3-flash' }]);
     const t = await createTask(db, '撞预算', '验收');
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'routed', reason: '', subtasks: [], halt: BUDGET }),
@@ -461,7 +474,7 @@ describe('老工位线：执行器没跑完（预算耗尽、重试耗尽）→ 
   it('合并后的知识沉淀用 PM 卡跑：卡上的运行上限也要带上（以前这一处手拼档案，漏了 limits）', async () => {
     const repo = repoWithWorkflow({ dev: miniDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash', props: { limits: { maxCredits: 50000, maxRetries: 1 } } }]);
+    await seedBasics(db, [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3-flash', props: { limits: { maxCredits: 50000, maxRetries: 1 } } }]);
     const seen: unknown[] = [];
     const adapter = fakeAdapter({
       runDecompose: async () => ({ action: 'pass', fit: 'routed', reason: '', subtasks: [] }),

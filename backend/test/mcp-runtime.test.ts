@@ -8,8 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { eq } from 'drizzle-orm';
 import { afterAll, expect, it, vi } from 'vitest';
 import { runHarness } from '../harness/runner.js';
-import { getIdentityDb, shutdownPool } from '../db/pg.js';
-import { identitySchema } from '../db/project-schema.js';
+import { shutdownPool, type DbHandle } from '../db/pg.js';
 import { openDb } from '../db.js';
 import { approveMcpTool, createMcpServer, discoverMcpServer, emergencyDisableMcp, enabledMcpIds, listMcpServers, openMcpRun, updateMcpServer } from '../mcp.js';
 
@@ -31,7 +30,7 @@ async function listenToolServer(name: string): Promise<{ url: string; close: () 
 }
 
 it('lets a selected Agent read only an approved tool and cuts off existing handles after disable', async () => {
-  await openDb(':memory:');
+  const db = await openDb(':memory:');
   let calls = 0;
   let requests = 0;
   const endpoint = createServer(async (req, res) => {
@@ -52,18 +51,18 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
   const id = `test-${randomUUID()}`;
   let created = false;
   try {
-    await createMcpServer({ id, name: 'Test MCP', url, enabled: true });
+    await createMcpServer(db, { id, name: 'Test MCP', url, enabled: true });
     created = true;
     expect(requests).toBe(0);
-    const discovered = await discoverMcpServer(id);
+    const discovered = await discoverMcpServer(db, id);
     expect(discovered).toHaveLength(2);
-    expect((await openMcpRun(async () => [id], () => {})).tools).toEqual([]);
+    expect((await openMcpRun(db, async () => [id], () => {})).tools).toEqual([]);
     expect(calls).toBe(0);
     const tool = discovered.find(t => t.name === 'read_report')!;
-    await approveMcpTool(id, { name: tool.name, fingerprint: tool.fingerprint, verifiedReadOnly: true }, 'test-admin');
+    await approveMcpTool(db, id, { name: tool.name, fingerprint: tool.fingerprint, verifiedReadOnly: true }, 'test-admin');
     let picks = [id];
     const events: unknown[] = [];
-    const run = await openMcpRun(async () => picks, event => { events.push(event); });
+    const run = await openMcpRun(db, async () => picks, event => { events.push(event); });
     expect(run.tools.map(t => t.label)).toEqual(['read_report']);
     const name = run.tools[0].name;
     const before = requests;
@@ -81,7 +80,7 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
       for await (const chunk of req) body += chunk;
       turns.push(JSON.parse(body));
       if (turns.length === 2) {
-        await emergencyDisableMcp(id, 'test-admin');
+        await emergencyDisableMcp(db, id, 'test-admin');
         requestsAtDisable = requests;
       }
       const useTool = turns.length <= 2;
@@ -117,40 +116,39 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
     }
     expect(JSON.stringify(events)).not.toMatch(/SAMPLE REPORT|unreviewed_tool|\["bad"\]/);
   } finally {
-    if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
+    if (created) await db.d.delete(db.t.mcp_server).where(eq(db.t.mcp_server.id, id));
     await new Promise<void>(resolve => endpoint.close(() => resolve()));
   }
 }, 20_000);
 
 it('drops verified tools when a registry entry is renamed or re-addressed, but keeps them for a plain toggle', async () => {
-  await openDb(':memory:');
+  const db: DbHandle = await openDb(':memory:');
   const endpoint = await listenToolServer('read_report');
   const id = `test-${randomUUID()}`;
-  const registry = identitySchema.hardesk_mcp_server;
-  const db = () => getIdentityDb();
-  const verified = async () => (await db().select({ tools: registry.verified_tools }).from(registry).where(eq(registry.id, id)))[0]!.tools;
+  const registry = db.t.mcp_server;
+  const verified = async () => (await db.d.select({ tools: registry.verified_tools }).from(registry).where(eq(registry.id, id)))[0]!.tools;
   try {
-    await createMcpServer({ id, name: 'Rename target', url: endpoint.url, enabled: true });
-    const [tool] = await discoverMcpServer(id);
-    await approveMcpTool(id, { name: tool.name, fingerprint: tool.fingerprint, verifiedReadOnly: true }, 'test-admin');
+    await createMcpServer(db, { id, name: 'Rename target', url: endpoint.url, enabled: true });
+    const [tool] = await discoverMcpServer(db, id);
+    await approveMcpTool(db, id, { name: tool.name, fingerprint: tool.fingerprint, verifiedReadOnly: true }, 'test-admin');
     expect(await verified()).toHaveLength(1);
 
     // 只改启用态：名称和地址都没变，已核实的工具原样保留；停用的连接不算「已启用」
-    await updateMcpServer(id, { name: 'Rename target', url: endpoint.url, enabled: false });
+    await updateMcpServer(db, id, { name: 'Rename target', url: endpoint.url, enabled: false });
     expect(await verified()).toHaveLength(1);
-    expect([...await enabledMcpIds([id, 'missing-one'])]).toEqual([]);
+    expect([...await enabledMcpIds(db, [id, 'missing-one'])]).toEqual([]);
 
     // 改了名称：旧的核实不再可信，整份作废
-    await updateMcpServer(id, { name: 'Renamed', url: endpoint.url, enabled: true });
+    await updateMcpServer(db, id, { name: 'Renamed', url: endpoint.url, enabled: true });
     expect(await verified()).toEqual([]);
-    expect([...await enabledMcpIds(['missing-one', id])]).toEqual([id]);
+    expect([...await enabledMcpIds(db, ['missing-one', id])]).toEqual([id]);
     // 对外的清单不带核实明细
-    expect((await listMcpServers()).find(server => server.id === id))
+    expect((await listMcpServers(db)).find(server => server.id === id))
       .toEqual({ id, name: 'Renamed', url: endpoint.url, enabled: true, transport: 'streamable-http' });
 
-    await expect(updateMcpServer('missing-one', { name: 'x', url: endpoint.url, enabled: true })).rejects.toMatchObject({ status: 404 });
+    await expect(updateMcpServer(db, 'missing-one', { name: 'x', url: endpoint.url, enabled: true })).rejects.toMatchObject({ status: 404 });
   } finally {
-    await db().delete(registry).where(eq(registry.id, id));
+    await db.d.delete(registry).where(eq(registry.id, id));
     await endpoint.close();
   }
 }, 20_000);

@@ -6,7 +6,7 @@ import { openDb, syncAgentCards, getSetting, listAgents, DB, AgentCardDecl } fro
 import { RepoConfig, type ProjectCommand } from './worktree.js';
 import { TickPolicy, DEFAULT_WORKFLOW_SLOTS, resolveSlot, WorkflowSlots } from './engine.js';
 import { DEFAULT_SENSITIVE_PATHS, type MergePolicy } from './risk.js';
-import { parseRelations, type LegionMeta } from './relations.js';
+import { parseRelations, readRelationsFile, type LegionMeta } from './relations.js';
 import { activeSkillBindings, validateBindings } from './skills.js';
 import { HARNESS_SPECS, readProjectHarnessConfig } from './harness/registry.js';
 import { checkAgentThinking, parseProviderThinking } from './thinking.js';
@@ -71,26 +71,24 @@ export function readProjectCommands(repoRoot: string): ProjectCommand[] {
   }
 }
 
-export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: RepoConfig; db: DB; dbPath: string; policy: TickPolicy; legion?: LegionMeta; harness: 'pi' | 'zcode' }> {
+export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: RepoConfig; db: DB; dbPath: string; policy: TickPolicy; legion?: LegionMeta }> {
   const repoRoot = path.resolve(repoFlag ?? process.cwd());
   if (!existsSync(path.join(repoRoot, '.git'))) {
     throw new Error(`${repoRoot} 不是 git 仓库（--repo 指定目标仓）`);
   }
-  // 项目级配置：仓库根 hardesk.json { baseBranch, checks, autoMerge, sensitivePaths, maxAutoDiffChars, agents[], workflow{}, pm, relations[], harness }
+  // 项目级配置：仓库根 hardesk.json { baseBranch, checks, autoMerge, sensitivePaths, maxAutoDiffChars, agents[], workflow{}, pm, harness }
   let base = 'master';
   let checks: string[] = defaultChecks(repoRoot); // 没有 hardesk.json（或没写 checks）时的门禁缺省，见 defaultChecks
   let policy: MergePolicy = { autoMerge: false, sensitivePaths: DEFAULT_SENSITIVE_PATHS, maxAutoDiffChars: 20_000 };
   let agentDecls: AgentCardDecl[] = [];
   let workflow: WorkflowSlots | undefined;
   let pmSlug: string | undefined;
-  let relationsRaw: unknown;
   let proposerSlug: string | undefined;
   let gatekeeperSlug: string | undefined;
   let proposerMaxBacklogRaw: number | undefined;
   let proposerDailyCapRaw: number | undefined;
   let proposerFuseRoundsRaw: number | undefined;
   let proposerFuseFailsRaw: number | undefined;
-  let harness: 'pi' | 'zcode' = 'pi'; // M11：执行器（zcode=bigmodel 套餐 1.5 倍用量轨）；缺省 pi 老仓行为不变
   let checkDirRaw: string | undefined; // 首跑验单修刀：包清单子目录（如 "hardesk"）——install/checks 执行目录
   let commands: ProjectCommand[] = []; // 手搭管线（2026-12-04）：脚本节点可选的登记命令；原 checks 仍是老开发线的门禁
   const confPath = path.join(repoRoot, 'hardesk.json');
@@ -104,14 +102,12 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
     }));
     if (conf.workflow) workflow = { ...DEFAULT_WORKFLOW_SLOTS, ...conf.workflow };
     if (conf.pm) pmSlug = conf.pm;
-    if (conf.relations !== undefined) relationsRaw = conf.relations;
     if (conf.proposer) proposerSlug = conf.proposer;
     if (conf.gatekeeper) gatekeeperSlug = conf.gatekeeper;
     if (conf.proposerMaxBacklog !== undefined) proposerMaxBacklogRaw = conf.proposerMaxBacklog;
     if (conf.proposerDailyCap !== undefined) proposerDailyCapRaw = conf.proposerDailyCap;
     if (conf.proposerFuseRounds !== undefined) proposerFuseRoundsRaw = conf.proposerFuseRounds;
     if (conf.proposerFuseFails !== undefined) proposerFuseFailsRaw = conf.proposerFuseFails;
-    if (conf.harness !== undefined) harness = conf.harness; // 只认 pi / zcode 由 schema 保证
     if (conf.checkDir !== undefined) {
       if (typeof conf.checkDir !== 'string' || !conf.checkDir.trim() || path.isAbsolute(conf.checkDir)) {
         throw new Error(`hardesk.json checkDir 须为相对目录名（如 "hardesk"，收到 ${JSON.stringify(conf.checkDir)}）`);
@@ -130,13 +126,10 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
   }
   const dbPath = path.join(repoRoot, '.hardesk', 'state.db');
   const db = await openDb(dbPath);
-  // M11b：运行时覆盖优先（观察窗/CLI 切换写 settings.harnessOverride），文件值=基线
-  const override = await getSetting(db, 'harnessOverride');
-  if (override === 'pi' || override === 'zcode') harness = override;
-  await syncAgentCards(db, agentDecls); // Agent 卡声明式同步（幂等；表空无声明时种默认三卡）
+  await syncAgentCards(db, agentDecls); // Agent 卡声明式同步（幂等；新项目空白起步，不再种默认卡）
   // Slice 2.8：技能绑定与模式档入口校验（配置错就喊人话，PUT /api/config 全链复用此闸）。
   // 军团卡编辑产道（2026-11-13 案）：卡级 harness 按注册表枚举校验——拼写错在写后校验即拦（PUT 回滚），
-  // 不等运行时 spawn 才炸；modelRef 查非空字符串（各轨语义不深挖：deepseek 轨内置默认，pi 轨透传）。
+  // 不等运行时 spawn 才炸；modelRef 必须绑定到本项目某一家供应商的模型列表里（没有默认厂商：写错在入口就喊人话，PUT 回滚）。
   {
     const harnessKeys = Object.keys(HARNESS_SPECS);
     const piProviders = readProjectHarnessConfig(repoRoot, 'pi').providers;
@@ -144,6 +137,15 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
       // mode 只认四档、modelRef 非空：形状层（hardeskConfigSchema）已经保证；这里查的是形状之外的语义
       if (c.harness !== undefined && !harnessKeys.includes(c.harness)) {
         throw new Error(`agents.${c.slug}.harness 只认注册表键：${harnessKeys.join('/')}（收到 ${JSON.stringify(c.harness)}）`);
+      }
+      // 模型绑定：卡用的执行器下，恰好有一家供应商的模型列表里有这个模型
+      const cardProviders = readProjectHarnessConfig(repoRoot, c.harness ?? 'pi').providers;
+      const hits = Object.entries(cardProviders).filter(([, pc]) => pc.models.includes(c.modelRef));
+      if (hits.length === 0) {
+        throw new Error(`agents.${c.slug}.modelRef「${c.modelRef}」不在本项目任何供应商的模型列表里——到项目设置的「模型」分区把它加进对应供应商，或给这张卡换一个列表里的模型`);
+      }
+      if (hits.length > 1) {
+        throw new Error(`agents.${c.slug}.modelRef「${c.modelRef}」同时配置在多个供应商：${hits.map(([name]) => name).join('、')}——每个模型只能属于一家供应商`);
       }
       // 思考档位（2026-12-13）：须是执行器认的档位；模型声明了档位时还必须在其中
       const badThinking = checkAgentThinking(c.props?.thinking, piProviders, c.modelRef, `agents.${c.slug}.props.thinking`);
@@ -167,6 +169,8 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
     // 换装预校验：工位 slug 必须可解析（agents 表或代码默认卡），配置错在入口就喊人话
     for (const slot of [workflow.planner, workflow.implementer, workflow.reviewer, ...(workflow.scout ? [workflow.scout] : []), ...(workflow.designer ? [workflow.designer] : [])]) await resolveSlot(db, slot);
   }
+  // 组织关系（2026-12-20 项目化）：独立文件 relations.json，缺文件或空数组=默认合成；未知 type/端点在入口就喊人话
+  const relationsRaw = readRelationsFile(repoRoot);
   if (pmSlug) await resolveSlot(db, pmSlug); // PM 卡预校验
   if (proposerSlug) await resolveSlot(db, proposerSlug); // M10：提出者卡预校验
   if (gatekeeperSlug) await resolveSlot(db, gatekeeperSlug); // M10：YAGNI 评审卡预校验（两者必须同时声明才激活自主循环）
@@ -177,5 +181,5 @@ export async function resolveCfg(repoFlag: string | undefined): Promise<{ cfg: R
   const legion: LegionMeta = parseRelations(relationsRaw, await listAgents(db), workflow); // 关系预校验：未知 type/端点在入口就喊人话
   // 回滚率熔断（kill-switch）：settings 里 autoMergeDisabled=1 时压下 T0
   const tickPolicy: TickPolicy = (await getSetting(db, 'autoMergeDisabled')) === '1' ? { ...policy, autoMerge: false, workflow, pm: pmSlug } : { ...policy, workflow, pm: pmSlug };
-  return { cfg: { repoRoot, baseBranch: base, checks, commands, ...(checkDirRaw ? { checkDir: checkDirRaw } : {}) }, db, dbPath, policy: { ...tickPolicy, proposer: proposerSlug && gatekeeperSlug ? proposerSlug : undefined, gatekeeper: gatekeeperSlug, proposerMaxBacklog, proposerDailyCap, proposerFuseRounds, proposerFuseFails }, legion, harness };
+  return { cfg: { repoRoot, baseBranch: base, checks, commands, ...(checkDirRaw ? { checkDir: checkDirRaw } : {}) }, db, dbPath, policy: { ...tickPolicy, proposer: proposerSlug && gatekeeperSlug ? proposerSlug : undefined, gatekeeper: gatekeeperSlug, proposerMaxBacklog, proposerDailyCap, proposerFuseRounds, proposerFuseFails }, legion };
 }

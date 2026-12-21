@@ -21,7 +21,7 @@ import { LOOP_GRACE_MS } from '../shared/constants.js';
 export const HEARTBEAT_KEY = 'loop_heartbeat';
 export const LOOP_STOPPED_KEY = 'loop_stopped';
 /** start 进程 PID（首跑事故修刀 2026-11-10）：start 启动即落库，stopLoop 据此整树杀——
- *  TaskStop/杀 bash 壳杀不穿 tsx 子进程树（引擎 node+其 zcode 孙进程）的坑由此根治 */
+ *  TaskStop/杀 bash 壳杀不穿 tsx 子进程树（引擎 node+其执行器孙进程）的坑由此根治 */
 export const LOOP_PID_KEY = 'loop_pid';
 /** 心跳独立刷新间隔：须远小于 watchdog 默认 grace（6 分钟） */
 export const HEARTBEAT_REFRESH_MS = 30_000;
@@ -86,7 +86,7 @@ export async function claimLoop(db: DbHandle): Promise<(() => Promise<void>) & {
 
 export interface StopLoopResult { stopped: boolean; detail: string }
 
-/** 整树停循环：Windows taskkill /T /F（杀穿 zcode 孙进程），其他平台进程组 kill。
+/** 整树停循环：Windows taskkill /T /F（杀穿执行器孙进程），其他平台进程组 kill。
  *  killImpl 可注入（测试）；杀后验尸（process.kill(pid,0)）——报成功必须真死。
  *  实证坑：execFileSync('taskkill') 无 .exe 在 Windows ENOENT 被吞=假成功，故全路径。 */
 export async function stopLoop(db: DbHandle, killImpl?: (pid: number) => void, expectedPid?: number): Promise<StopLoopResult> {

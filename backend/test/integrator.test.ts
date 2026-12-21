@@ -7,8 +7,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb, syncAgentCards, getTask, listEvents } from '../db.js';
 import { taskField } from './db-fixture.js';
+import { testCards } from './project-fixture.js';
 import { createTask, engineTick, type EngineAdapter, type TickPolicy } from '../engine.js';
 import { shutdownPool } from '../db/pg.js';
+
+/** 基础三卡：没有内置默认卡，图上施工工位的 autoAssign 全靠表里声明的卡 */
+async function seedBasics(db: Awaited<ReturnType<typeof openDb>>, extra: Parameters<typeof syncAgentCards>[1] = []): Promise<void> {
+  await syncAgentCards(db, [...testCards(), ...extra]);
+}
 
 const tmps: string[] = [];
 function repoWithWorkflow(files: Record<string, unknown>): string {
@@ -149,7 +155,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
   it('②escalate：意图打架→判定书=escalate 升级人审，不重试合并不静默并集', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
     const t = await createTask(db, '同函数对拍', '①X 生效②Y 生效（互斥）');
     let mergeCalls = 0;
     const adapter = fakeAdapter({
@@ -175,7 +181,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
   it('③union 后验证不绿：不推进，升 P1 带验证尾巴', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
     const t = await createTask(db, '解坏了', '①并集②测试全绿');
     let checkCalls = 0;
     const adapter = fakeAdapter({
@@ -198,7 +204,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
   it('④adapter 缺 runIntegrate（闸不可虚设）：冲突→升 P1 人话', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
     const t = await createTask(db, '无执行器', '验收');
     const adapter = fakeAdapter({ mergeTask: async () => ({ ok: false, stage: 'merge', detail: 'CONFLICT in x.ts' }) });
     await engineTick(db, adapter, autoPolicy, { repoRoot: repo }); // 冲突→整合
@@ -212,7 +218,8 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
 
   it('⑤整合卡解析失败（未声明卡）：冲突→升 P1 人话（闸不可虚设）', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc() });
-    const db = await openDb(':memory:'); // 不种 integrator 卡
+    const db = await openDb(':memory:');
+    await seedBasics(db); // 链上三工位的卡照常声明；唯独不种 integrator 卡
     const t = await createTask(db, '无卡', '验收');
     const adapter = fakeAdapter({
       mergeTask: async () => ({ ok: false, stage: 'merge', detail: 'CONFLICT in x.ts' }),
@@ -228,6 +235,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
   it('⑥无冲突恢复边的图（旧管线语义）：冲突照旧升 P2，行为零变化', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc('dev', false) });
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '旧图', '验收');
     const adapter = fakeAdapter({
       mergeTask: async () => ({ ok: false, stage: 'merge', detail: 'CONFLICT in x.ts' }),
@@ -243,7 +251,7 @@ describe('合并闸冲突恢复边→整合工位（DAG 执行）', () => {
   it('⑦整合尝试熔断帽：两轮 union 后再冲突→第三轮不跑直接升 P1（防 ping-pong 死循环）', async () => {
     const repo = repoWithWorkflow({ dev: integratorDoc() });
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
+    await seedBasics(db, [{ slug: 'integrator', name: '整合者', role: 'integrator', modelRef: 'glm-5.3' }]);
     const t = await createTask(db, '反复冲突', '验收');
     let integrateCalls = 0;
     const adapter = fakeAdapter({

@@ -64,7 +64,7 @@ export async function workflowSaveGuard(db: DB, repoRoot: string, wfName: string
 export async function saveWorkflowFile(args: {
   repoRoot: string;
   db: DB;
-  /** AR 三支柱的实例级配置：新建工作流的就绪闸（已有文件的覆盖不经过它） */
+  /** 本项目的 AR 三支柱配置：新建工作流的就绪闸（已有文件的覆盖不经过它） */
   arConfig: ArConfigStore;
   body: Record<string, unknown>;
 }): Promise<{ saved: true; name: string; nodes: number }> {
@@ -81,7 +81,7 @@ export async function saveWorkflowFile(args: {
   assertWorkflowDoc(body);
   const doc: WorkflowDoc = parseWorkflowDoc(body);
   // 项目级检查（2026-12-04）：Agent/脚本节点引用的模型、技能、MCP、命令要在这个项目里真的有——落盘前最后一道
-  const projectIssues = await collectProjectIssues(repoRoot, doc);
+  const projectIssues = await collectProjectIssues(repoRoot, db, doc);
   if (projectIssues.length) throw new ContractError(400, projectIssues.join('；'), { errors: projectIssues });
   const breaks = await workflowSaveGuard(db, repoRoot, wfName, doc);
   if (breaks.length) throw new ContractError(400, breaks.join('；'), { errors: breaks });

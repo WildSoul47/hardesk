@@ -14,7 +14,7 @@ const insights = {
   colMs: '均时长',
   colOk: '通过率',
   colScore: '平均分',
-  note: '额度口径：zcode 轨 ÷1.5（GLM 自家 plan 加成通道，1 credit 花 1.5 用量）、pi 直连 ÷1.0。平均分=评审打分 1-5（只评审打，施工不自评）。分档决策看这张表拍板，不拍脑袋。'
+  note: '额度口径：Pi 直连 1 token = 1 credit，所有执行器 1:1。平均分=评审打分 1-5（只评审打，施工不自评）。分档决策看这张表拍板，不拍脑袋。'
 };
 
 export default insights;

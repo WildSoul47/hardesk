@@ -2106,7 +2106,7 @@ function FlowPage() {
   const [openedArWorkflow, setOpenedArWorkflow] = useState<string | null>(null)
   const [arBusy, setArBusy] = useState<'create' | ArAction['action'] | null>(null)
   const [arError, setArError] = useState<string | null>(null)
-  // 三支柱（实例一套）：没就绪时「新建流程」先弹配置，启用后接回用户刚才选的方式
+  // 三支柱（每个项目一套）：没就绪时「新建流程」先弹配置，启用后接回用户刚才选的方式
   const [arConfigOpen, setArConfigOpen] = useState(false)
   const [pendingCreate, setPendingCreate] = useState<'ar' | 'manual' | null>(null)
   const arRequest = useRef<symbol | null>(null)
@@ -2434,7 +2434,7 @@ function FlowPage() {
     return ''
   }
   /** 「新建流程」的两种方式（n8n 只有一个按钮直接进空白画布；这里默认走 AR，手搭留作次入口）：
-   *  三支柱没就绪时两种都先弹配置，启用后接回用户刚才选的方式。 */
+   *  本项目三支柱没就绪时两种都先弹配置，启用后接回用户刚才选的方式。 */
   const beginCreate = (mode: 'ar' | 'manual') => {
     if (mode === 'manual') {
       setNewName('')
@@ -3578,7 +3578,7 @@ function FlowPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {/* 三支柱配置：首次「新建流程」若未就绪就弹这个；工具栏也常驻入口。
+      {/* 三支柱配置（本项目一套）：首次「新建流程」若未就绪就弹这个；工具栏也常驻入口。
           弹窗关掉时若已就绪（验证启用，或把缺的供应商加回来都算），接回用户刚才要做的事 */}
       {canManageAr && (
         <ArConfigDialog

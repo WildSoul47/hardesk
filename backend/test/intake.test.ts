@@ -121,7 +121,8 @@ describe('节点怎么接进件产物', () => {
 
   it('AR 的事实里有「进件交付任务单」', async () => {
     const dir = repo({});
-    expect((await facts(dir)).taskSheet).toBe(TASK_SHEET_ARTIFACT);
+    // MCP 登记归项目：事实清单查的是本项目自己的库
+    expect((await facts(dir, await openDb(':memory:'))).taskSheet).toBe(TASK_SHEET_ARTIFACT);
   });
 });
 

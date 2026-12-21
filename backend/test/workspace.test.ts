@@ -9,6 +9,7 @@ import { addWorkspace, listWorkspaces, removeWorkspace, workspacesPath } from '.
 import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
+import { writeTestProject } from './project-fixture.js';
 
 const tmps: string[] = [];
 const servers: Server[] = [];
@@ -82,13 +83,14 @@ describe('serve 多项目聚合模式', () => {
   it('ask 选卡跨项目隔离：alpha 声明的卡在 beta 不存在 → 400（各仓卡表独立）', async () => {
     const repoA = await gitRepo();
     const repoB = await gitRepo();
-    writeFileSync(path.join(repoA, 'hardesk.json'), JSON.stringify({
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }, { slug: 'pm', name: '大脑', role: 'pm', modelRef: 'glm-5.3' }],
+    // 注册模式起服对每仓跑 resolveCfg：声明的卡模型必须在各自项目的供应商列表里（无内置缺省厂商）
+    writeTestProject(repoA, {
+      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }, { slug: 'pm', name: '大脑', role: 'pm', modelRef: 'glm-5.4' }],
       pm: 'pm',
-    }));
-    writeFileSync(path.join(repoB, 'hardesk.json'), JSON.stringify({
+    });
+    writeTestProject(repoB, {
       agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
-    }));
+    });
     const fake = { ask: async () => ({ answer: '答', spawn: {} }) };
     const { s } = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }], fake);
     const c = callerOf(s);

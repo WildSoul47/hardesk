@@ -15,9 +15,9 @@ export interface HarnessProfileSpec {
   domain: string;
   modelRef: string;
   systemPrompt?: string; // Agent 卡 props.systemPrompt（军团化 M1）：卡主人设，前置注入
-  harness?: string; // M11：卡级执行器覆盖（'pi'|'zcode'；缺省=全局 hardesk.json harness）
+  harness?: string; // 卡级执行器（'pi' | 'deepseek-harness'）；不写＝pi
   thinking?: string; // 思考档位（2026-12-13）：这个 Agent 自己选的，如 'low'；没选＝执行器的缺省
-  params?: Record<string, unknown>; // Slice 6a：模型参数（pi 轨透传 GLM API；zcode 轨不支持——zcode 有自己的模型管理）
+  params?: Record<string, unknown>; // Slice 6a：模型参数，随 profile 带着传；目前没有执行器读它（规格第二步甲档接通）
   limits?: RunLimits; // 运行上限：预算（maxCredits）在 runner 里边跑边盯，重试（maxRetries）在 makePicker 里做
 }
 
@@ -103,7 +103,7 @@ ${knowledgeBrief ? `\n项目知识摘要（拆单不得违背既有拍板）：\
 }
 
 /** 设计评审闸（M13）：designer 卡独立上下文审前端 diff——工程师审「对不对」，设计师审「好不好用」。
- *  M13b：screenshotPath 存在时随请求附图（zcode --attach → GLM-5.3-Flash），审法升级为「图+diff 双证」。 */
+ *  M13b：screenshotPath 存在时随请求附图（pi 轨只收文本附件，图片不会送进模型），审法按「diff 为准」。 */
 export function designReviewPrompt(task: HarnessTaskSpec, profile: HarnessProfileSpec, diff: string, screenshotPath?: string): string {
   const shotLine = screenshotPath
     ? `\n【随附材料】改动后的页面截图已作为附件随本消息送达（${screenshotPath}）——三个维度都以「截图所见 + diff 所改」双证评审：布局看图、逻辑看 diff；截图与 diff 不一致时以截图为准并在意见中指出。若未收到附件，按无图模式仅凭 diff 审。\n`

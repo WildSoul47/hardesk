@@ -37,12 +37,12 @@ describe('PG 地基（批 0 冒烟）', () => {
       ORDER BY table_name`) as unknown as { table_name: string }[];
     expect(authTables.map(r => r.table_name)).toEqual(['account', 'session', 'user', 'verification']);
 
-    // 项目表建齐，包括手搭产物和 AR 建线会话。
+    // 项目表建齐，包括手搭产物和 AR 建线会话；2026-12-20 项目化又各落一份 MCP 登记（mcp_server）与 AR 三支柱配置（ar_config）。
     const projTables = (await db.sql`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = ${db.schema} ORDER BY table_name`) as unknown as { table_name: string }[];
     expect(projTables.map(r => r.table_name)).toEqual(
-      ['agents', 'ar_sessions', 'artifacts', 'briefs', 'escalations', 'events', 'operations', 'profiles', 'proposals', 'settings', 'tasks']);
+      ['agents', 'ar_config', 'ar_sessions', 'artifacts', 'briefs', 'escalations', 'events', 'mcp_server', 'operations', 'profiles', 'proposals', 'settings', 'tasks']);
 
     // 幂等：重开不炸
     const again = await openPg(project);
@@ -76,8 +76,9 @@ describe('PG 地基（批 0 冒烟）', () => {
       await expect(db.sql`SELECT 1 FROM hardesk_private.project_credentials`).rejects.toMatchObject(denied);
       await expect(db.sql`UPDATE events SET payload = '{}'`).rejects.toMatchObject(denied);
       await expect(db.sql`DELETE FROM tasks`).rejects.toMatchObject(denied);
+      // hardesk_mcp_server 不在清单里（2026-12-20 项目化）：整表搬进项目 schema，租户对自己的副本有授权，public 已无此表
       for (const table of ['user', 'session', 'account', 'verification', 'hardesk_auth_secret', 'hardesk_identity',
-        'hardesk_membership', 'hardesk_invite', 'hardesk_mcp_server']) {
+        'hardesk_membership', 'hardesk_invite']) {
         await expect(db.sql`SELECT * FROM public.${db.sql(table)}`).rejects.toMatchObject(denied);
       }
       await expect(db.sql`CREATE TABLE cannot_create (i integer)`).rejects.toMatchObject(denied);

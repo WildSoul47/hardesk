@@ -175,12 +175,32 @@ export function makeProjectSchema(schema: string) {
       files: text('files'), // JSON 文本（file 类的仓库内相对路径）
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_artifacts_task').on(t.task_id, t.name, t.version)]),
+    // MCP 登记（2026-12-20 项目化）：原 public.hardesk_mcp_server 整表搬进项目 schema，列一列不改。
+    mcp_server: s.table('mcp_server', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+      url: text('url').notNull(),
+      enabled: boolean('enabled').notNull().default(false),
+      verified_tools: jsonb('verified_tools').notNull().default([]),
+      emergency_disabled_at: timestamp('emergency_disabled_at', { withTimezone: true }),
+      emergency_disabled_by: text('emergency_disabled_by'),
+    }),
+    // AR 三支柱配置（2026-12-20 项目化）：原 public.hardesk_ar_config 整表搬进项目 schema，恒一行（id=1）。
+    ar_config: s.table('ar_config', {
+      id: smallint('id').primaryKey(), // 恒为 1（CHECK 在建表语句里）：一个项目一行
+      revision: integer('revision').notNull().default(1),
+      draft: jsonb('draft'),
+      enabled: jsonb('enabled'),
+      checks: jsonb('checks').notNull().default({}),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
   };
 }
 
 export type ProjectSchema = ReturnType<typeof makeProjectSchema>;
 
-// —— public：实例级全局表（批 6 补定义）——身份/成员/邀请、认证密钥、MCP 登记、AR 三支柱的供应商与配置。
+// —— public：实例级全局表——身份/成员/邀请、认证密钥。（MCP 登记与 AR 三支柱配置已随 2026-12-20 项目化
+// 迁进各项目 schema；旧的三张 public 表由 pg.ts 开库时幂等 DROP，不再有定义。）
 // 与 AUTH_DDL 一一对应；属性名=列名。外键与 CHECK 约束只留在建表语句里（查询构造器用不到）。
 // 凭据登记表 hardesk_private.project_credentials 不在此列：它只供 pg.ts 的连接引导读写，保持原生 SQL。
 /** 项目成员的角色（成员表、邀请表的 role 列；CHECK 在建表语句里）。auth.ts 原样转出同一个类型，
@@ -207,31 +227,6 @@ export const identitySchema = {
     role: text('role').$type<ProjectRole>().notNull(), // CHECK 在建表语句里
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumed_at: timestamp('consumed_at', { withTimezone: true }),
-  }),
-  hardesk_mcp_server: pgTable('hardesk_mcp_server', {
-    id: text('id').primaryKey(),
-    name: text('name').notNull(),
-    url: text('url').notNull(),
-    enabled: boolean('enabled').notNull().default(false),
-    verified_tools: jsonb('verified_tools').notNull().default([]),
-    emergency_disabled_at: timestamp('emergency_disabled_at', { withTimezone: true }),
-    emergency_disabled_by: text('emergency_disabled_by'),
-  }),
-  hardesk_ar_provider: pgTable('hardesk_ar_provider', {
-    name: text('name').primaryKey(),
-    base_url: text('base_url').notNull(),
-    models: jsonb('models').$type<string[]>().notNull(), // 写入口只存字符串数组（validateProviderModels）
-    api_key_env: text('api_key_env').notNull(),
-    updated_by: text('updated_by').notNull(),
-    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  }),
-  hardesk_ar_config: pgTable('hardesk_ar_config', {
-    id: smallint('id').primaryKey(), // 恒为 1（CHECK 在建表语句里）：整个实例一行
-    revision: integer('revision').notNull().default(1),
-    draft: jsonb('draft'),
-    enabled: jsonb('enabled'),
-    checks: jsonb('checks').notNull().default({}),
-    updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   }),
 };
 
@@ -295,10 +290,12 @@ export const authSchema = {
 export const instanceSchema = { ...authSchema, ...identitySchema };
 
 const PROJECT_TABLES = ['tasks', 'events', 'profiles', 'escalations', 'ar_sessions', 'settings',
-  'proposals', 'agents', 'briefs', 'operations', 'artifacts'];
+  'proposals', 'agents', 'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
-  'hardesk_identity', 'hardesk_membership', 'hardesk_invite', 'hardesk_mcp_server',
-  'hardesk_ar_provider', 'hardesk_ar_config'];
+  'hardesk_identity', 'hardesk_membership', 'hardesk_invite'];
+/** 2026-12-20 项目化退役的三张实例级表：开库时幂等 DROP（pg.ts 引 LEGACY_PUBLIC_DDL，一次每进程） */
+export const LEGACY_PUBLIC_TABLES = ['hardesk_mcp_server', 'hardesk_ar_provider', 'hardesk_ar_config'] as const;
+export const LEGACY_PUBLIC_DDL = LEGACY_PUBLIC_TABLES.map(name => `DROP TABLE IF EXISTS public."${name}";`).join('\n');
 const authTables = AUTH_TABLES.map(name => `public."${name}"`).join(', ');
 export const LEGACY_ACL_SCOPE = `
   (d.classid = 'pg_catalog.pg_namespace'::regclass AND d.objid IN (n.oid, 'public'::regnamespace, 'hardesk_private'::regnamespace))
@@ -331,8 +328,8 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'escalations', 'ar_sessions', 'settings', 'agents', 'briefs'])} TO ${tenant};
-    GRANT DELETE ON ${tables(['settings', 'agents'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'escalations', 'ar_sessions', 'settings', 'agents', 'briefs', 'mcp_server', 'ar_config'])} TO ${tenant};
+    GRANT DELETE ON ${tables(['settings', 'agents', 'mcp_server'])} TO ${tenant};
   `;
 }
 
@@ -400,6 +397,19 @@ export function projectDdl(schema: string): string {
       producer TEXT, version INTEGER NOT NULL, content TEXT, files TEXT, created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_artifacts_task ON ${q('artifacts')}(task_id, name, version);
+    -- MCP 登记（2026-12-20 项目化：原 public.hardesk_mcp_server 同列搬入）
+    CREATE TABLE IF NOT EXISTS ${q('mcp_server')} (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
+      enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      verified_tools JSONB NOT NULL DEFAULT '[]'::jsonb,
+      emergency_disabled_at TIMESTAMPTZ, emergency_disabled_by TEXT
+    );
+    -- AR 三支柱配置（2026-12-20 项目化：原 public.hardesk_ar_config 同列搬入；恒一行）
+    CREATE TABLE IF NOT EXISTS ${q('ar_config')} (
+      id SMALLINT PRIMARY KEY CHECK (id = 1), revision INT NOT NULL DEFAULT 1,
+      draft JSONB, enabled JSONB, checks JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `;
 }
 
@@ -468,21 +478,5 @@ export const AUTH_DDL = `
     token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, project TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('member','approver')),
     expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ
-  );
-  CREATE TABLE IF NOT EXISTS public.hardesk_mcp_server (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    verified_tools JSONB NOT NULL DEFAULT '[]'::jsonb
-  );
-  ALTER TABLE public.hardesk_mcp_server ADD COLUMN IF NOT EXISTS emergency_disabled_at TIMESTAMPTZ;
-  ALTER TABLE public.hardesk_mcp_server ADD COLUMN IF NOT EXISTS emergency_disabled_by TEXT;
-  CREATE TABLE IF NOT EXISTS public.hardesk_ar_provider (
-    name TEXT PRIMARY KEY, base_url TEXT NOT NULL, models JSONB NOT NULL,
-    api_key_env TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  );
-  CREATE TABLE IF NOT EXISTS public.hardesk_ar_config (
-    id SMALLINT PRIMARY KEY CHECK (id = 1), revision INT NOT NULL DEFAULT 1,
-    draft JSONB, enabled JSONB, checks JSONB NOT NULL DEFAULT '{}'::jsonb,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
 `;

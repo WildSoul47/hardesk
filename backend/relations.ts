@@ -1,19 +1,58 @@
 // 军团关系模型（M7c，2026-10-23 拍板）：九类 type × 可选 on 条件。
 // 定位：声明层+校验+默认合成+可视化——行为仍由 workflow 段驱动（引擎血换骨架不重写）。
 // 特殊节点（非卡但合法端点）：human 人 / merge 合并闸 / loop 自转循环 / watchdog 探活器（平台机制非卡）。
-import type { AgentRow } from './db.js';
+// 2026-12-20 项目化：声明从 hardesk.json 的 relations 键搬进项目根的独立文件 relations.json——
+// 读在 readRelationsFile（resolveCfg 用），写在 writeRelationsFile（与 writeHardeskConfig 同一道纪律：
+// 备份 → 写 → 全链校验 → 失败回滚），tRPC relationsSave 用它落盘。
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { AgentRow, DB } from './db.js';
+import { listAgents } from './db.js';
 import type { WorkflowSlots } from './engine.js';
 import { formatZodError } from '../shared/schemas/format.js';
 import { RELATION_TYPES, SPECIAL_NODES, relationSchema, type Relation, type RelationType, type SpecialNode } from '../shared/schemas/relations.js';
+import { ContractError } from './contract-error.js';
 
 // 九类关系、特殊节点与一条声明的形状在仓库根 shared/schemas/relations.ts；这里原样转出，调用方的导入路径不变。
 export { RELATION_TYPES, SPECIAL_NODES };
 export type { Relation, RelationType, SpecialNode };
 
+/** 项目根的关系声明文件名（hardesk.json 不再有 relations 键） */
+export const RELATIONS_FILE = 'relations.json';
+
 export interface LegionMeta {
   relations: Relation[];
-  defaultsApplied: boolean; // 未声明=true：默认合成（前端提示「默认关系，可在 hardesk.json relations 覆写」）
+  defaultsApplied: boolean; // 未声明=true：默认合成（前端提示「默认关系，可在项目根 relations.json 覆写」）
   warnings: string[];
+}
+
+/** 读项目根 relations.json 的原样声明：缺文件=未声明（默认合成）；读得出但不是数组=人话 400（与 hardesk.json 同款）。 */
+export function readRelationsFile(repoRoot: string): unknown {
+  const file = path.join(repoRoot, RELATIONS_FILE);
+  if (!existsSync(file)) return undefined;
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, 'utf8')); }
+  catch (err) { throw new ContractError(400, `relations.json 读取/解析失败：${String((err as Error).message)}`); }
+  if (!Array.isArray(raw)) {
+    throw new ContractError(400, `relations.json 须为关系声明的 JSON 数组（缺文件或空数组=默认合成），收到 ${raw === null ? 'null' : typeof raw}`);
+  }
+  return raw;
+}
+
+/** relations.json 的写产道（tRPC relationsSave 用，与 writeHardeskConfig 同一道纪律）：备份 → 写 → 全链校验
+ *  （parseRelations：九类形状+端点必须在当前卡表里）→ 不过=回滚抛人话；过了→返回解析出的关系元数据。
+ *  端点合法性跟着当前卡表走，所以校验在这里做，调用方不用再查一遍。 */
+export async function writeRelationsFile(opts: { repoRoot: string; db: DB; next: unknown }): Promise<LegionMeta> {
+  const file = path.join(opts.repoRoot, RELATIONS_FILE);
+  let backup: string | null = null;
+  try { backup = readFileSync(file, 'utf8'); } catch { /* 首建无旧档 */ }
+  try {
+    writeFileSync(file, `${JSON.stringify(opts.next, null, 2)}\n`, 'utf8');
+    return parseRelations(opts.next, await listAgents(opts.db));
+  } catch (err) {
+    if (backup !== null) writeFileSync(file, backup, 'utf8');
+    throw err;
+  }
 }
 
 /** 解析+校验 hardesk.json relations 段：未知 type/端点抛人话；与 workflow 实绑不一致只警告 */

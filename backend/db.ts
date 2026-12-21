@@ -5,7 +5,6 @@
 // 属性名=列名），读出的行与原先 SELECT * 逐一同形；JSON 文本列（事件载荷、卡片的 props/mcps/skills、产物 files）
 // 仍在访问函数里解析。各函数只依赖句柄的 d（构造器）与 t（表对象）——根句柄与事务句柄都能传（见 pg.ts 的 DbHandle）。
 import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, sql, type SQL } from 'drizzle-orm';
-import { resolveZcodeEntrySafe, resolveZcodeBuiltinProviderConfig, resolveZcodePersonalProviderConfig } from './harness/zcode.js';
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
 import type { ZodType } from 'zod';
 import { agentPropsSchema, artifactFilesSchema, stringListSchema, type AgentProps } from '../shared/schemas/agent.js';
@@ -419,19 +418,8 @@ export async function taskCounts(db: DbHandle): Promise<{ merged: number; autoMe
 
 // —— Agent 卡注册表（军团化地基）———
 
-/** 默认三卡：镜像 seedProfiles 的静态分档（planner/reviewer=轻档，implementer=旗舰）。
- *  调用期取 env（模块加载期取会让测试的 env 顺序耦合）。 */
-export function defaultAgentCards(): AgentCardDecl[] {
-  const light = process.env.PI_GLM_LIGHT_MODEL ?? 'glm-5.3-flash';
-  const flagship = process.env.PI_GLM_MODEL ?? 'glm-5.4';
-  // 思考档位缺省取模型的第一个声明档（GLM 即 low）：三卡都自己选，不等人在卡上改
-  const low = { thinking: 'low' };
-  return [
-    { slug: 'planner', name: '通用规划者', role: 'planner', modelRef: light, props: low, description: '轻档规划：拆验收标准出实现路线' },
-    { slug: 'implementer', name: '通用实现者', role: 'implementer', modelRef: flagship, props: low, description: '旗舰实现：坞位内 TDD 施工' },
-    { slug: 'reviewer', name: '通用评审者', role: 'reviewer', modelRef: light, props: low, description: '轻档评审：独立上下文对 diff 逐条核验收标准' },
-  ];
-}
+// 没有内置的默认卡：新项目从空白起步，卡只在 hardesk.json 的 agents 段里声明（或经军团页写进去）。
+// 以前这里会种「默认三卡」并写死 GLM 模型——默认厂商已去掉，空白项目没有任何卡。
 
 async function upsertAgent(db: DbHandle, c: AgentCardDecl): Promise<void> {
   const now = new Date().toISOString();
@@ -447,14 +435,9 @@ async function upsertAgent(db: DbHandle, c: AgentCardDecl): Promise<void> {
 
 /** 声明式同步：hardesk.json 的 agents 段按 slug upsert（声明覆盖同 slug 旧卡）。
  *  卡生命周期跟配置走（M12）：declared 源的卡不再声明→删除（local 手插试验卡永不动）；
- *  未声明 agents 段（declared=[]）不触发删除——那是「回默认」不是「清仓」（无配置仓的默认三卡因此存活）。
- *  表空且无声明 → 种默认三卡一次（幂等：第二拍起表非空即跳过）。 */
+ *  未声明 agents 段（declared=[]）不触发删除——那是「回默认」不是「清仓」。表空且无声明就是空的（新项目空白起步）。 */
 export async function syncAgentCards(db: DbHandle, declared: AgentCardDecl[]): Promise<void> {
   const ag = db.t.agents;
-  if (declared.length === 0 && (await listAgents(db)).length === 0) {
-    for (const c of defaultAgentCards()) await upsertAgent(db, c);
-    return;
-  }
   for (const c of declared) await upsertAgent(db, c);
   if (declared.length > 0) {
     const keep = new Set(declared.map(c => c.slug));
@@ -585,49 +568,4 @@ export async function proposerResume(db: DbHandle): Promise<number> {
   await db.d.delete(st).where(inArray(st.key, ['proposerPaused', 'proposerPausedReason'])); // 恢复即清因（告警不再挂旧理由）
   await closeEscalations(db, 'proposals'); // Slice 2.8：恢复=人已处理，关熔断升级单（与 proposerPause 对称）
   return maxRound;
-}
-
-// —— 执行器操作面（M11b：CLI 与 serve 共用；hardesk.json=基线，settings.harnessOverride=运行时覆盖）———
-
-export type HarnessKindDB = 'pi' | 'zcode';
-
-/** zcode 就绪速查（入口+两 provider env 发现；只读文件系统，不 spawn） */
-export function zcodeReadiness(): { entry: boolean; provider: boolean; detail: string } {
-  const problems: string[] = [];
-  const entryOk = Boolean(process.env.ZCODE_ENTRY?.trim() || resolveZcodeEntrySafe());
-  const builtin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() || resolveZcodeBuiltinProviderConfig();
-  const personal = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() || resolveZcodePersonalProviderConfig();
-  const providerOk = Boolean(builtin && personal);
-  if (!entryOk) problems.push('zcode 入口未解析（Desktop 未安装或 ZCODE_ENTRY 未配）');
-  if (!providerOk) problems.push('provider 环境不全（打开 ZCode Desktop 登录一次即生成）');
-  return { entry: entryOk, provider: providerOk, detail: problems.join('；') };
-}
-
-export async function harnessStatus(db: DbHandle, fileBase: HarnessKindDB): Promise<{
-  file: HarnessKindDB;
-  override: HarnessKindDB | null;
-  effective: HarnessKindDB;
-  source: '配置文件' | '运行时覆盖';
-  zcodeReady: { entry: boolean; provider: boolean; detail: string };
-}> {
-  const raw = await getSetting(db, 'harnessOverride');
-  const override = raw === 'pi' || raw === 'zcode' ? raw : null;
-  const effective = override ?? fileBase;
-  return { file: fileBase, override, effective, source: override ? '运行时覆盖' : '配置文件', zcodeReady: zcodeReadiness() };
-}
-
-/** 切换执行器：写运行时覆盖（不动 hardesk.json 基线）。切 zcode 前预检就绪，不可用抛人话。 */
-export async function harnessUse(db: DbHandle, kind: 'pi' | 'zcode'): Promise<void> {
-  if (kind !== 'pi' && kind !== 'zcode') throw new Error(`kind 只认 pi 或 zcode（收到 ${JSON.stringify(kind)}）`);
-  if (kind === 'zcode') {
-    const r = zcodeReadiness();
-    if (!r.entry || !r.provider) throw new Error(`zcode 未就绪，拒绝切换：${r.detail}`);
-  }
-  await setSetting(db, 'harnessOverride', kind);
-}
-
-/** 清运行时覆盖：回到 hardesk.json 基线 */
-export async function harnessClear(db: DbHandle): Promise<void> {
-  const st = db.t.settings;
-  await db.d.delete(st).where(eq(st.key, 'harnessOverride'));
 }

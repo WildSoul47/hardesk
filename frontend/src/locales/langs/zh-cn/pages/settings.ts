@@ -10,7 +10,7 @@ const settings = {
     models: '模型设置',
     platform: '平台参数',
     skills: '技能',
-    mcp: 'MCP 服务器',
+    mcp: 'MCP 服务器（本项目）',
     commands: '命令',
     harness: 'Harness 工具',
     usage: '使用统计'
@@ -108,10 +108,10 @@ const settings = {
   },
   mcp: {
     title: 'MCP 服务器',
-    desc: '全局登记连接并核实只读工具。登记和发现不会自动授权；当前运行支持 Pi 规划 Agent。',
-    empty: '尚未登记 MCP 服务器。',
-    loading: '正在加载 MCP 登记列表…',
-    loadFailed: '无法加载 MCP 登记列表。',
+    desc: '本项目自己的 MCP 登记：登记连接并核实只读工具。登记和发现不会自动授权；当前运行支持 Pi 规划 Agent。',
+    empty: '本项目还没有登记 MCP 服务器。',
+    loading: '正在加载本项目的 MCP 登记列表…',
+    loadFailed: '无法加载本项目的 MCP 登记列表。',
     retry: '重试',
     add: '登记服务器',
     edit: '编辑',
@@ -121,7 +121,7 @@ const settings = {
     url: 'Streamable HTTP 端点',
     enabled: '已启用',
     disabled: '已禁用',
-    enabledHint: '启用后可在 Agent 卡上选择。禁用后不能新增选择，但不会移除已有选择。',
+    enabledHint: '登记只对本项目生效：启用后本项目的工作流节点可选择它。禁用后不能新增选择，但不会移除已有选择。',
     discover: '发现工具',
     noTools: '服务器没有公布可用工具。',
     inputSchema: '工具输入定义',
@@ -134,8 +134,8 @@ const settings = {
     emergencyDone: 'MCP 已紧急停用',
     save: '保存',
     cancel: '取消',
-    saved: 'MCP 登记列表已更新',
-    saveFailed: '无法更新 MCP 登记列表：{msg}'
+    saved: '本项目的 MCP 登记列表已更新',
+    saveFailed: '无法更新本项目的 MCP 登记列表：{msg}'
   },
   harness: {
     title: 'Harness 工具',
@@ -146,7 +146,7 @@ const settings = {
   },
   usage: {
     title: '使用统计',
-    desc: '24 小时滚动口径——credit 按 harness 分档折算（zcode ÷1.5 加成 / pi ÷1.0）。',
+    desc: '24 小时滚动口径——1 token = 1 credit，所有执行器 1:1。',
     ops24h: '24h 执行',
     inTokens: '24h 输入 tokens',
     outTokens: '24h 输出 tokens',

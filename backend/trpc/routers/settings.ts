@@ -16,7 +16,7 @@ import {
 import { savePiProvider, validateProviderInput, ProviderInputError } from '../../harness/provider-config.js';
 import { writeHardeskConfig, readHardeskConfig, saveHardeskConfig, refreshConfigTarget } from '../../config-write.js';
 import { resolveKey, setKey, deleteKey, maskKey, keySource } from '../../credentials.js';
-import { assembleHrMaterial, hrAnalysisPrompt, recordHrProposal, resolveHrProposal, type HrAnalysisResult } from '../../hr.js';
+import { assembleHrMaterial, hrAnalysisPrompt, projectModels, recordHrProposal, resolveHrProposal, type HrAnalysisResult } from '../../hr.js';
 import { resolveSlot, harnessProfileOf } from '../../engine.js';
 import { stopLoop } from '../../loop.js';
 import { proposerPause, proposerResume, proposerStatus } from '../../db.js';
@@ -24,7 +24,7 @@ import { assertWorkflowDoc, saveWorkflowFile } from '../../workflow-files.js';
 import { resolveProbeKey } from '../../serve.js';
 
 export function settingsProcedures(core: TrpcCore) {
-  const { open, requireAccess, deps } = core;
+  const { open } = core;
 
   /** MCP 设置错误映射（取代已删 REST manageMcp）：McpRegistryError 按 status；其余 500 人话 */
   async function mcpCall<T>(fn: () => Promise<T>): Promise<T> {
@@ -46,12 +46,12 @@ export function settingsProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'manage', input.project);
         return contract(async () => ({ config: readHardeskConfig(proj.cfg.repoRoot), warnings: proj.legion?.warnings ?? [] }));
       }),
-    // Instance-wide administrator query. Accept legacy project input but never resolve it.
+    // 本项目的 MCP 登记（2026-12-20 项目化）：清单按项目走（proj.db），闸与会话 procedures 同一条 open 链。
     mcp: t.procedure
       .input(projectOnly)
-      .query(async ({ ctx }) => {
-        await requireAccess(ctx.viewer, 'manage');
-        return mcpCall(async () => ({ servers: await listMcpServers() }));
+      .query(async ({ ctx, input }) => {
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return mcpCall(async () => ({ servers: await listMcpServers(proj.db) }));
       }),
     /** 编制面写入口（Slice 1）：hardesk.json 原样回传——共享 writeHardeskConfig 产道
      *  （写后校验+军团卡同步+ctx 就地刷新+events 留痕+restartRequired）。
@@ -71,7 +71,7 @@ export function settingsProcedures(core: TrpcCore) {
       .input(workflowDocInput)
       .mutation(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'manage', input.project);
-        return contract(() => saveWorkflowFile({ repoRoot: proj.cfg.repoRoot, db: proj.db, arConfig: deps.arConfig, body: input.doc }));
+        return contract(() => saveWorkflowFile({ repoRoot: proj.cfg.repoRoot, db: proj.db, arConfig: proj.arConfig, body: input.doc }));
       }),
     /** 画布即时校验（与保留的 REST POST /workflow/validate 同走 assertWorkflowDoc）：只校验不落盘——好文档 { ok: true }，
      *  坏文档 BAD_REQUEST + errors（与 putWorkflow 同一套校验、同款回包）。权限=read（纯读）。 */
@@ -144,6 +144,15 @@ export function settingsProcedures(core: TrpcCore) {
           if (found) {
             try {
               const parsed = JSON.parse(found.payload) as HrAnalysisResult;
+              // 没有默认厂商：提案里的模型必须是项目供应商的模型列表里有的，写配置之前就拦下（不留到运行时才报）
+              const allowed = new Set(projectModels(proj.cfg.repoRoot));
+              for (const prop of parsed.proposals) {
+                const model = prop.card.modelRef;
+                if (prop.action === 'create' && !model) bad('提案里的新建卡缺 modelRef：没有默认模型，每张卡都要从项目的可用模型里选一个');
+                if (model !== undefined && !allowed.has(model)) {
+                  bad(`提案里卡「${prop.card.slug}」的模型「${model}」不在本项目任何供应商的模型列表里——到项目设置的「模型」分区加上这个模型，或改提案`);
+                }
+              }
               const conf = JSON.parse(readFileSync(path.join(proj.cfg.repoRoot, 'hardesk.json'), 'utf8'));
               for (const prop of parsed.proposals) {
                 const idx = (conf.agents ?? []).findIndex((a: any) => a.slug === prop.card.slug);
@@ -262,37 +271,37 @@ export function settingsProcedures(core: TrpcCore) {
           })),
         };
       }),
-    // —— MCP 写操作（批 2 新 procedure，取代已删 REST /api/mcp*；实例级 manage）——
+    // —— MCP 写操作（批 2 新 procedure，取代已删 REST /api/mcp*；2026-12-20 起按项目走：登记表在该项目 schema）——
     mcpCreate: t.procedure
       .input(mcpCreateInput)
       .mutation(async ({ ctx, input }) => {
-        await requireAccess(ctx.viewer, 'manage');
-        return { server: await mcpCall(() => createMcpServer(input.body)) };
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return { server: await mcpCall(() => createMcpServer(proj.db, input.body)) };
       }),
     mcpUpdate: t.procedure
       .input(mcpUpdateInput)
       .mutation(async ({ ctx, input }) => {
-        await requireAccess(ctx.viewer, 'manage');
-        return { server: await mcpCall(() => updateMcpServer(input.id, input.body)) };
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return { server: await mcpCall(() => updateMcpServer(proj.db, input.id, input.body)) };
       }),
     mcpDiscover: t.procedure
       .input(byIdInput)
       .mutation(async ({ ctx, input }) => {
-        await requireAccess(ctx.viewer, 'manage');
-        return { tools: await mcpCall(() => discoverMcpServer(input.id)) };
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return { tools: await mcpCall(() => discoverMcpServer(proj.db, input.id)) };
       }),
     mcpApprove: t.procedure
       .input(mcpApproveInput)
       .mutation(async ({ ctx, input }) => {
-        const viewer = await requireAccess(ctx.viewer, 'manage');
-        await mcpCall(() => approveMcpTool(input.id, input.body, viewer.id));
+        const { proj, viewer } = await open(ctx.viewer, 'manage', input.project);
+        await mcpCall(() => approveMcpTool(proj.db, input.id, input.body, viewer.id));
         return { ok: true };
       }),
     mcpEmergencyDisable: t.procedure
       .input(byIdInput)
       .mutation(async ({ ctx, input }) => {
-        const viewer = await requireAccess(ctx.viewer, 'manage');
-        await mcpCall(() => emergencyDisableMcp(input.id, viewer.id));
+        const { proj, viewer } = await open(ctx.viewer, 'manage', input.project);
+        await mcpCall(() => emergencyDisableMcp(proj.db, input.id, viewer.id));
         return { ok: true };
       }),
   };

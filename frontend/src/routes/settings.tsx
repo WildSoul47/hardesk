@@ -43,6 +43,7 @@ function SettingsPage() {
   const [navQuery, setNavQuery] = useState('')
 
   // 数据面（与 Vue 版一致并行全量；react-query 缓存 + 失效复用）
+  // MCP 登记是本项目一份（服务端闸=项目 manage，与工作流写入口同级卡）；界面闸沿用 isAdmin，与服务端 manage 判定一致
   const harnessList = useQuery(api.harnessList.queryOptions())
   const skillsRes = useQuery(api.skills.queryOptions())
   const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin }))
@@ -64,7 +65,7 @@ function SettingsPage() {
       titleKey: 'page.settings.nav.groupAgent',
       items: [
         { key: 'skills', icon: Puzzle, titleKey: 'page.settings.nav.skills', keywords: 'skills 技能库 绑定 bind', badge: 'skills' },
-        ...(isAdmin ? [{ key: 'mcp', icon: Plug, titleKey: 'page.settings.nav.mcp', keywords: 'mcp 登记 服务器 registry server', badge: 'mcp' } as const] : []),
+        ...(isAdmin ? [{ key: 'mcp', icon: Plug, titleKey: 'page.settings.nav.mcp', keywords: 'mcp 登记 服务器 registry server 项目 project', badge: 'mcp' } as const] : []),
         ...(isAdmin ? [{ key: 'commands', icon: Terminal, titleKey: 'page.settings.nav.commands', keywords: 'commands 命令 脚本 script cwd 工作目录', badge: 'commands' } as const] : []),
         { key: 'harness', icon: Wrench, titleKey: 'page.settings.nav.harness', keywords: 'harness pi dsh cli 运行时 执行器 runtime', badge: 'harness' },
       ],

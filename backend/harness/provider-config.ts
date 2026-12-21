@@ -1,8 +1,8 @@
 // Pi OpenAI 兼容 provider 一步落库（tRPC harnessProvidersSave 的逻辑核）。
 // 铁律：
 //  ① 真钥永不进 hardesk.json——配置里只有键引用 apiKeyEnv；真钥进用户级 vault（credentials.json）。
-//  ② 键引用按「项目 + provider」生成：distinct（不同项目/不同 provider 绝不同名——不覆盖任何已有
-//     vault/env 键，含全项目共用的 HARDESK_GLM_KEY）且 stable（同项目同 provider 重存=原地更新同一把 key，不撒 key）。
+//  ② 键引用按「项目 + provider」生成：distinct（不同项目/不同 provider 绝不同名——不覆盖任何已有的
+//     vault/env 键）且 stable（同项目同 provider 重存=原地更新同一把 key，不撒 key）。
 //  ③ 先校验后落盘：入参/模型歧义/键引用占用全过才写配置；配置走 writeHardeskConfig 共享产道
 //     （全链校验+失败回滚）；key 写 vault / 留痕失败→恢复配置和本次凭据引用，不重写其他 Key。
 //  ④ 回包/留痕只出掩码（maskKey，与 tRPC harnessList 同口径）。
@@ -12,7 +12,7 @@ import path from 'node:path';
 import type { ZodError } from 'zod';
 import { formatZodError } from '../../shared/schemas/format.js';
 import { API_KEY_RE, MAX_KEY_LEN, providerBaseURLSchema, providerInputSchema, providerModelsSchema, providerNameSchema, providerSaveBodySchema } from '../../shared/schemas/provider.js';
-import { defaultAgentCards, insertEvent, listAgents, type AgentCardDecl, type AgentRow, type DB } from '../db.js';
+import { insertEvent, listAgents, type AgentCardDecl, type AgentRow, type DB } from '../db.js';
 import { writeHardeskConfig, type WriteConfigResult } from '../config-write.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from '../credentials.js';
 import { readProjectHarnessConfig, type ProviderConfig } from './registry.js';
@@ -131,11 +131,11 @@ export function toDeclaredCard(row: AgentRow): AgentCardDecl {
 /** 军团声明补种（首跑可操作性，2026-12-01）：hardesk.json 无 agents 声明（缺/空）时，军团卡编辑产道
  *  （GET /api/config → agents[slug] → PUT）找不到卡=改不了配置。这里把库里现卡按声明形状写回文件——
  *  只取 source='declared' 的行（local 手插试验卡永不进声明：一旦写入，syncAgentCards 会把它改判成 declared），
- *  modelRef 等原样照搬（不换模型）；库空（从未种过）才落 defaultAgentCards()。已有声明=原样不动。 */
+ *  modelRef 等原样照搬（不换模型）。已有声明=原样不动；库里也没有卡（新项目空白起步）=返回 null，不再落任何默认卡。 */
 export async function seedAgentDecls(conf: Record<string, unknown>, db: DB): Promise<AgentCardDecl[] | null> {
   if (Array.isArray(conf.agents) && conf.agents.length > 0) return null; // 已有声明：不碰
   const declared = (await listAgents(db)).filter(a => a.source === 'declared').map(toDeclaredCard);
-  return declared.length > 0 ? declared : defaultAgentCards();
+  return declared.length > 0 ? declared : null;
 }
 
 /**

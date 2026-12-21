@@ -1,6 +1,6 @@
 // HarnessAdapter：执行载具接口（Slice 7 重构——pi + deepseek-harness 双轨可插拔）。
 // 引擎/realAdapter、cli、serve 只依赖本层产出的角色函数集，不直接 import 具体执行器的 run*。
-// 旧 zcode CLI 已退役（Desktop 捆绑无法锁版本，v0.17.1 破坏性更新致引擎断臂）。
+// zcode 轨已删除（2026-12-20）：Desktop 捆绑无法锁版本，退役后一直是够不着的死代码；可用执行器只有 pi 和 dsh。
 import type { HarnessProfileSpec, HarnessTaskSpec } from './prompts.js';
 import type { PiSpawnMeta } from './spawn.js';
 import { makeRoles, type HarnessKind, type ProposalDraft, type RoleRun, type Roles } from './roles.js';
@@ -84,13 +84,12 @@ export type { ProposalDraft };
 
 /** DI 注入口：测试注入 fake 执行原语（不 spawn 真进程）；缺省=真执行器 */
 export interface HarnessInject {
-  /** 伪造执行原语（拦截 prompt → 直接回文本），pi/zcode 轨共用 */
+  /** 伪造执行原语（拦截 prompt → 直接回文本），所有执行器共用 */
   run?: RoleRun;
   repoRoot?: string;
 }
 
-/** 组装 harness（Slice 7 统一运行器）：按 profile.harness 每请求路由到 pi 或 deepseek-harness。
- *  旧 pi/zcode 双轨已退役——runner.ts 内部按 profile.harness 字段选 CLI。 */
+/** 组装 harness（Slice 7 统一运行器）：按 profile.harness 每请求路由到 pi 或 deepseek-harness（runner.ts 内部选 CLI）。 */
 export function createHarness(_kind?: HarnessKind, inject: HarnessInject = {}): HarnessAdapter {
   const runner: RoleRun = inject.run ?? (async (prompt, opts) => {
     const r = await runHarness({ ...opts, repoRoot: inject.repoRoot }, prompt);

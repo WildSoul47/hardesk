@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkApiKey, checkGitRepo, checkPiEntry, checkZcodeEntry, checkZcodeProvider, exitCodeFor, readHarnessMode, renderDoctorLine, runDoctorChecks } from '../doctor.js';
+import { checkGitRepo, checkPiEntry, checkProjectProviders, exitCodeFor, renderDoctorLine, runDoctorChecks } from '../doctor.js';
 
 function tmp(): string {
   return mkdtempSync(path.join(tmpdir(), 'hardesk-doctor-'));
@@ -46,25 +46,69 @@ describe('checkPiEntry（三态：可解析/不可解析/解析抛异常）', ()
   });
 });
 
-describe('checkApiKey（三态：非空/空串/未配置）', () => {
-  it('已配置非空 → 绿（含首尾空白，trim 后非空即可）', () => {
-    expect(checkApiKey({ ZAI_CODING_CN_API_KEY: 'sk-demo-key' }).ok).toBe(true);
-    const r = checkApiKey({ ZAI_CODING_CN_API_KEY: '  sk-demo-key  ' });
-    expect(r.ok).toBe(true);
-    expect(r.detail).toContain('已配置');
-  });
+// 模型供应商检查（2026-12-20 换轨）：内置缺省供应商已删——新项目这一项按项目 hardesk.json 现读，
+// 没配/模型表空/钥匙缺，都红并指路项目设置的「模型」分区（老的 checkApiKey / zcode 两查随轨删除）。
+describe('checkProjectProviders（红：无文件/没配供应商/模型表空/钥匙缺；绿：逐家点名）', () => {
+  const readFileOf = (json: string | null) => (json === null ? () => { throw new Error('ENOENT'); } : () => json);
 
-  it('已配置但空串/纯空白 → 红', () => {
-    const empty = checkApiKey({ ZAI_CODING_CN_API_KEY: '' });
-    expect(empty.ok).toBe(false);
-    expect(empty.detail).toContain('为空');
-    expect(checkApiKey({ ZAI_CODING_CN_API_KEY: '   ' }).ok).toBe(false);
-  });
-
-  it('未配置 → 红', () => {
-    const r = checkApiKey({});
+  it('项目根没有 hardesk.json → 红并指路「模型」分区', () => {
+    const r = checkProjectProviders('/fake/repo', { exists: () => false });
     expect(r.ok).toBe(false);
-    expect(r.detail).toContain('未配置');
+    expect(r.detail).toContain('还没有 hardesk.json');
+    expect(r.detail).toContain('「模型」');
+  });
+
+  it('文件在但没配任何 provider（harnesses 缺/空）→ 红', () => {
+    const deps = { exists: () => true };
+    const none = checkProjectProviders('/fake/repo', { ...deps, readFile: readFileOf('{"baseBranch":"main"}') });
+    expect(none.ok).toBe(false);
+    expect(none.detail).toContain('还没有配任何模型供应商');
+    expect(none.detail).toContain('「模型」');
+    const empty = checkProjectProviders('/fake/repo', { ...deps, readFile: readFileOf('{"harnesses":{"pi":{"providers":{}}}}') });
+    expect(empty.ok).toBe(false);
+    expect(empty.detail).toContain('还没有配任何模型供应商');
+  });
+
+  it('坏 JSON → 红（体检不炸）', () => {
+    const r = checkProjectProviders('/fake/repo', { exists: () => true, readFile: readFileOf('{ not json') });
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain('不是合法 JSON');
+  });
+
+  it('模型列表为空 / 钥匙没配 → 红并点名是哪家；钥匙按引用问 keyOf（不读内容）', () => {
+    const conf = JSON.stringify({
+      harnesses: {
+        pi: { providers: { empty: { apiKeyEnv: 'K1', baseURL: 'http://127.0.0.1:9/v1', models: [] } } },
+        'deepseek-harness': { providers: { ds: { models: ['d1'] } } },
+      },
+    });
+    const r = checkProjectProviders('/fake/repo', {
+      exists: () => true,
+      readFile: readFileOf(conf),
+      keyOf: ref => (ref === 'K1' ? 'sk-x' : undefined),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain('pi/empty 的模型列表是空的');
+    expect(r.detail).toContain('deepseek-harness/ds 还没有钥匙');
+    expect(r.detail).not.toContain('sk-x'); // 只判有没有，不回显钥匙
+  });
+
+  it('全部就绪 → 绿，逐家报「执行器/供应商（N 个模型）」', () => {
+    const conf = JSON.stringify({
+      harnesses: {
+        pi: { providers: { test: { apiKeyEnv: 'K1', models: ['a', 'b'] } } },
+        'deepseek-harness': { providers: { ds: { apiKeyEnv: 'K2', models: ['d1'] } } },
+      },
+    });
+    const r = checkProjectProviders('/fake/repo', {
+      exists: () => true,
+      readFile: readFileOf(conf),
+      keyOf: () => 'sk-x',
+    });
+    expect(r.ok).toBe(true);
+    expect(r.detail).toContain('模型供应商 2 家');
+    expect(r.detail).toContain('pi/test（2 个模型）');
+    expect(r.detail).toContain('deepseek-harness/ds（1 个模型）');
   });
 });
 
@@ -109,26 +153,30 @@ describe('checkGitRepo（三态：git 仓/非 git 仓/路径不存在；.git 为
   });
 });
 
-describe('runDoctorChecks 聚合与退出码', () => {
+describe('runDoctorChecks 聚合与退出码（三查：pi 入口/模型供应商/目标仓）', () => {
+  const conf = JSON.stringify({ harnesses: { pi: { providers: { test: { apiKeyEnv: 'K1', models: ['m1'] } } } } });
   const greenDeps = {
-    env: { ZAI_CODING_CN_API_KEY: 'sk-demo-key' },
+    env: {},
     resolveEntry: () => '/fake/pi/cli.js',
     fileExists: () => true,
     repoPath: '/fake/repo',
     repoExists: () => true,
+    readFile: () => conf,
+    keyOf: () => 'sk-x',
   };
 
   it('全绿 → 三项顺序固定 ①②③，退出码 0', () => {
     const reports = runDoctorChecks(greenDeps);
-    expect(reports.map(r => r.label)).toEqual(['pi 入口', '套餐 Key', '目标仓']);
+    expect(reports.map(r => r.label)).toEqual(['pi 入口', '模型供应商', '目标仓']);
     expect(reports.every(r => r.ok)).toBe(true);
     expect(exitCodeFor(reports)).toBe(0);
   });
 
-  it('任一红（如 Key 未配置）→ 退出码 1', () => {
-    const reports = runDoctorChecks({ ...greenDeps, env: {} });
+  it('任一红（如供应商钥匙没配）→ 退出码 1', () => {
+    const reports = runDoctorChecks({ ...greenDeps, keyOf: () => undefined });
     expect(reports[0].ok).toBe(true);
     expect(reports[1].ok).toBe(false);
+    expect(reports[1].detail).toContain('还没有钥匙');
     expect(reports[2].ok).toBe(true);
     expect(exitCodeFor(reports)).toBe(1);
   });
@@ -137,55 +185,6 @@ describe('runDoctorChecks 聚合与退出码', () => {
     expect(exitCodeFor([])).toBe(0);
     expect(exitCodeFor([{ ok: true }, { ok: true }])).toBe(0);
     expect(exitCodeFor([{ ok: true }, { ok: false }, { ok: true }])).toBe(1);
-  });
-});
-
-describe('zcode 轨（M11）：入口/provider 环境/模式轻读', () => {
-  it('checkZcodeEntry：ZCODE_ENTRY 显式绿、文件不存在红、未解析红（Desktop 提示）', () => {
-    expect(checkZcodeEntry({ env: { ZCODE_ENTRY: 'C:/z/zcode.cjs' }, fileExists: () => true }).ok).toBe(true);
-    expect(checkZcodeEntry({ env: { ZCODE_ENTRY: 'C:/z/zcode.cjs' }, fileExists: () => false }).ok).toBe(false);
-    const miss = checkZcodeEntry({ env: {}, resolveEntry: () => undefined, fileExists: () => true });
-    expect(miss.ok).toBe(false);
-    expect(miss.detail).toContain('Desktop');
-  });
-
-  it('checkZcodeProvider：两 config 齐=绿；缺任一=红并点名缺什么', () => {
-    const ok = checkZcodeProvider({ env: {}, findBuiltin: () => '/b.json', findPersonal: () => '/p.json', fileExists: () => true });
-    expect(ok.ok).toBe(true);
-    expect(ok.detail).toContain('齐备');
-    const miss = checkZcodeProvider({ env: {}, findBuiltin: () => undefined, findPersonal: () => undefined, fileExists: () => true });
-    expect(miss.ok).toBe(false);
-    expect(miss.detail).toContain('builtin');
-    expect(miss.detail).toContain('personal');
-  });
-
-  it('readHarnessMode：hardesk.json 写 zcode 读 zcode；无配置/坏 JSON/异值=pi', () => {
-    const dir = tmp();
-    const readFrom = (json: string | null) => readHarnessMode(dir, {
-      exists: () => json !== null,
-      readFile: () => json!,
-    });
-    expect(readFrom('{"harness":"zcode"}')).toBe('zcode');
-    expect(readFrom('{"harness":"pi"}')).toBe('pi');
-    expect(readFrom(null)).toBe('pi'); // 无配置
-    expect(readFrom('not-json')).toBe('pi'); // 坏 JSON 不抛
-    expect(readFrom('{"harness":"claude"}')).toBe('pi'); // 异值不认
-  });
-
-  it('runDoctorChecks zcode 模式：三查换轨（zcode 入口/provider 环境/目标仓）', () => {
-    const reports = runDoctorChecks({
-      env: {},
-      repoPath: '/fake/repo',
-      repoExists: () => true,
-      harness: 'zcode',
-      resolveEntry: () => 'C:/Program Files/ZCode/resources/glm/zcode.cjs',
-      fileExists: () => true,
-      findBuiltin: () => '/builtin.json',
-      findPersonal: () => '/personal.json',
-    });
-    expect(reports.map(r => r.label)).toEqual(['zcode 入口', 'provider 环境', '目标仓']);
-    expect(reports.every(r => r.ok)).toBe(true);
-    expect(exitCodeFor(reports)).toBe(0);
   });
 });
 

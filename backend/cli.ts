@@ -8,9 +8,9 @@
 //   pnpm hardesk ask "…" --agent reviewer --repo .  # 选卡直接问（缺省 PM；问谁带谁的上下文）
 //   pnpm hardesk merge --repo . <taskId>            # 人审签字：git 闭环合并
 //   pnpm hardesk resume --repo . <taskId> --note "..."   # 升级单打回定向重做
-//   pnpm hardesk harness status --repo .            # 执行器状态/切换（zcode|pi）
-//   pnpm hardesk doctor --repo .                    # 三查体检（按 harness 分轨）
-//   pnpm hardesk agent list --repo .                # Agent 卡看板（hardesk.json 声明+默认三卡）
+//   pnpm hardesk harness status --repo .            # 执行器清单（装没装；执行器在每张卡上指定）
+//   pnpm hardesk doctor --repo .                    # 三查体检（pi 入口 / 模型供应商 / 目标仓）
+//   pnpm hardesk agent list --repo .                # Agent 卡看板（hardesk.json 声明的卡；新项目空白起步）
 //   pnpm hardesk agent show <slug> --repo .         # 单卡全貌（含 props/mcps/skills）
 import '../shared/schemas/locale.js'; // Zod 内置报错用中文（全局设置，入口引一次）
 import path from 'node:path';
@@ -33,8 +33,9 @@ import { startServe, fullId as fullIdOf } from './serve.js';
 import { addWorkspace, listWorkspaces, removeWorkspace } from './workspace.js';
 import { parseKnowledge, appendKnowledge, searchKnowledge } from './knowledge.js';
 import { loadLedger, snapshotListeners, classifyPort, safeKillPort, executeKillPid } from './ports.js';
-import { listProposals, proposerStatus, proposerPause, proposerResume, harnessStatus, harnessUse, harnessClear } from './db.js';
-import { runDoctorChecks, renderDoctorLine, exitCodeFor, readHarnessMode } from './doctor.js';
+import { listProposals, proposerStatus, proposerPause, proposerResume } from './db.js';
+import { runDoctorChecks, renderDoctorLine, exitCodeFor } from './doctor.js';
+import { HARNESS_SPECS, harnessBinary } from './harness/registry.js';
 import { shouldDowngradeAutoMerge } from './risk.js';
 
 import { resolveCfg } from './config.js';
@@ -203,27 +204,13 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === 'harness') {
-    // 执行器切换（M11b）：settings 运行时覆盖，hardesk.json=基线；serve 观察窗同源
-    const { db, cfg } = await resolveCfg(arg('repo'));
-    const base = readHarnessMode(cfg.repoRoot); // 文件基线（status 显示用；resolveCfg 返回的已是覆盖后有效值）
+    // 执行器清单（只读）：注册表里每个执行器装没装。全局切换开关已随 zcode 轨删除（2026-12-20）——
+    // 卡上写哪个执行器就用哪个，不写就是 pi。
     const sub = positionalArg(3) ?? 'status';
-    if (sub === 'status') {
-      const st = await harnessStatus(db, base);
-      console.log(`执行器：${st.effective}${st.override ? `（运行时覆盖；hardesk.json 基线=${st.file}）` : `（hardesk.json 基线）`}`);
-      console.log(`zcode 就绪：入口${st.zcodeReady.entry ? '✓' : '✗'} 凭据${st.zcodeReady.provider ? '✓' : '✗'}${st.zcodeReady.detail ? `——${st.zcodeReady.detail}` : ''}`);
-      console.log('（切换：hardesk harness use zcode|pi；清覆盖回基线：hardesk harness clear）');
-    } else if (sub === 'use') {
-      const kind = positionalArg(4);
-      if (kind !== 'pi' && kind !== 'zcode') throw new Error('用法: hardesk harness use <pi|zcode>');
-      await harnessUse(db, kind);
-      const st = await harnessStatus(db, base);
-      console.log(`已切换执行器 → ${st.effective}（下一拍/下一次调用生效；正在跑的工位不中断；观察窗军团页同款开关）`);
-    } else if (sub === 'clear') {
-      await harnessClear(db);
-      const st = await harnessStatus(db, base);
-      console.log(`已清运行时覆盖，回到 hardesk.json 基线 → ${st.effective}`);
-    } else {
-      throw new Error('用法: hardesk harness [status | use <pi|zcode> | clear]');
+    if (sub !== 'status') throw new Error('用法: hardesk harness [status]（执行器在每张卡上指定，没有全局切换）');
+    for (const [name, spec] of Object.entries(HARNESS_SPECS)) {
+      const installed = Boolean(harnessBinary(spec));
+      console.log(`${name}（${spec.displayName}）：${installed ? '已安装' : `未安装——${spec.installCmd}`}`);
     }
     return;
   }
@@ -266,7 +253,7 @@ async function main(): Promise<void> {
   }
   if (cmd === 'knowledge') {
     // 项目知识库（M8）：KNOWLEDGE/ 三文件——list/show/search/draft（PM 起草→人确认落盘）
-    const { cfg, db, policy, harness } = await resolveCfg(arg('repo'));
+    const { cfg, db, policy } = await resolveCfg(arg('repo'));
     const sub = positionalArg(3) ?? 'list';
     const load = () => parseKnowledge(cfg.repoRoot);
     if (sub === 'list') {
@@ -299,7 +286,7 @@ async function main(): Promise<void> {
       const slot = await resolveSlot(db, policy.pm);
       const profile = harnessProfileOf(slot);
       console.log('PM 起草中（读任务事件与评审意见）…');
-      const r = await createHarness(harness, { repoRoot: cfg.repoRoot }).knowledgeDraft({ task: { id: task.id, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile });
+      const r = await createHarness(undefined, { repoRoot: cfg.repoRoot }).knowledgeDraft({ task: { id: task.id, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile });
       if (!r.draft.file) throw new Error('PM 判定本单无新知识值得入库（如不认同可手编 KNOWLEDGE/）');
       console.log(`\n起草（${r.draft.file}）：${r.draft.title}\n---\n${r.draft.body}\n---\n落盘到 KNOWLEDGE/${r.draft.file}.md？（y/N）`);
       const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -339,21 +326,21 @@ async function main(): Promise<void> {
   if (cmd === 'serve') {
     // 观察窗（M5）：HTTP API+前端托管，端口 HARDESK_PORT ?? 4319，bind 127.0.0.1；
     // M7a：~/.hardesk/workspaces.json 有登记则自动进多项目聚合模式
-    const { cfg, db, policy, harness, legion } = await resolveCfg(arg('repo'));
+    const { cfg, db, policy, legion } = await resolveCfg(arg('repo'));
     const port = Number(arg('port') ?? process.env.HARDESK_PORT ?? 4319);
     longRunning = true;
-    await startServe({ db, cfg, policy, port, harness, legion }); // legion 必传——2026-11-06 修复：此前漏传致 /api/legion relations 恒空（阵容页无边的真凶）
+    await startServe({ db, cfg, policy, port, legion }); // legion 必传——2026-11-06 修复：此前漏传致 /api/legion relations 恒空（阵容页无边的真凶）
     return; // server 保持进程
   }
   if (cmd === 'tick') {
-    const { cfg, db, policy, harness } = await resolveCfg(arg('repo'));
-    const r = await engineTick(db, realAdapter({ db, cfg, harness }), policy, { repoRoot: cfg.repoRoot });
+    const { cfg, db, policy } = await resolveCfg(arg('repo'));
+    const r = await engineTick(db, realAdapter({ db, cfg }), policy, { repoRoot: cfg.repoRoot });
     console.log(`processed=${r.processed} transitions=${r.transitions} escalated=${r.escalated} awaitingHuman=${r.awaitingHuman}`);
     for (const l of r.log) console.log(` - ${l}`);
     return;
   }
   if (cmd === 'stop') {
-    // 整树停 start 循环（首跑事故修刀）：按 start 落库的 PID 杀穿进程树（含 zcode 施工孙进程）
+    // 整树停 start 循环（首跑事故修刀）：按 start 落库的 PID 杀穿进程树（含执行器施工孙进程）
     const { db } = await resolveCfg(arg('repo'));
     const r = await stopLoop(db);
     console.log(r.stopped ? `✓ ${r.detail}` : `（${r.detail}）`);
@@ -405,7 +392,7 @@ async function main(): Promise<void> {
     const { cfg, db } = initial;
     const release = await claimLoop(db);
     longRunning = true;
-    console.log(`hardesk 自转：每 ${Math.round(ms / 1000)}s 一拍（Ctrl+C 停；hardesk stop 整树停）自动档=${initial.policy.autoMerge ? '开' : '关'} 执行器=${initial.harness}`);
+    console.log(`hardesk 自转：每 ${Math.round(ms / 1000)}s 一拍（Ctrl+C 停；hardesk stop 整树停）自动档=${initial.policy.autoMerge ? '开' : '关'}`);
     let stepping = false;
     let closing = false;
     const beat = async () => {
@@ -558,12 +545,12 @@ async function main(): Promise<void> {
     // 选卡直接问（M12 泛化）：--agent <slug> 点名任一卡（缺省 PM）；问谁带谁的上下文，只读不施工
     const question = positionalArg(3);
     if (!question) throw new Error('用法: hardesk ask "问题" [--agent <slug>]（缺省问 PM）');
-    const { cfg, db, policy, harness } = await resolveCfg(arg('repo'));
+    const { cfg, db, policy } = await resolveCfg(arg('repo'));
     const slug = arg('agent') ?? policy.pm;
     if (!slug) throw new Error('未指定卡且未声明 PM 卡：hardesk ask "…" --agent <slug>，或 hardesk.json 加 { "pm": "<slug>" }');
     const slot = await resolveSlot(db, slug);
     const profile = harnessProfileOf(slot);
-    const r = await createHarness(harness, { repoRoot: cfg.repoRoot }).askCard({ question, context: await askContextFor(db, slug, policy.workflow), profile });
+    const r = await createHarness(undefined, { repoRoot: cfg.repoRoot }).askCard({ question, context: await askContextFor(db, slug, policy.workflow), profile });
     console.log(`—— ${slot.name}（${slot.role}）答 ——`);
     console.log(r.answer);
     return;

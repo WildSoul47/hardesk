@@ -12,7 +12,7 @@ const settings: typeof zhSettings = {
     models: 'Models',
     platform: 'Platform',
     skills: 'Skills',
-    mcp: 'MCP Servers',
+    mcp: 'MCP Servers (this project)',
     commands: 'Commands',
     harness: 'Harness Runtimes',
     usage: 'Usage'
@@ -110,10 +110,10 @@ const settings: typeof zhSettings = {
   },
   mcp: {
     title: 'MCP Servers',
-    desc: 'Register connections and verify read-only tools. Registration and discovery do not grant access. Runtime support currently covers Pi planning agents.',
-    empty: 'No MCP servers registered.',
-    loading: 'Loading the MCP registry…',
-    loadFailed: 'Could not load the MCP registry.',
+    desc: 'This project’s own MCP registry: register connections and verify read-only tools. Registration and discovery do not grant access. Runtime support currently covers Pi planning agents.',
+    empty: 'No MCP servers registered in this project.',
+    loading: 'Loading this project’s MCP registry…',
+    loadFailed: 'Could not load this project’s MCP registry.',
     retry: 'Retry',
     add: 'Register server',
     edit: 'Edit',
@@ -123,7 +123,7 @@ const settings: typeof zhSettings = {
     url: 'Streamable HTTP endpoint',
     enabled: 'Enabled',
     disabled: 'Disabled',
-    enabledHint: 'Enabled entries can be selected on agent cards. Disabling an entry prevents new selections without removing existing ones.',
+    enabledHint: 'The registry is project-scoped: enabled entries can be selected by this project’s workflow nodes. Disabling an entry prevents new selections without removing existing ones.',
     discover: 'Discover tools',
     noTools: 'The server did not list any tools.',
     inputSchema: 'Tool input schema',
@@ -136,8 +136,8 @@ const settings: typeof zhSettings = {
     emergencyDone: 'MCP emergency-disabled',
     save: 'Save',
     cancel: 'Cancel',
-    saved: 'MCP registry updated',
-    saveFailed: 'Could not update the MCP registry: {msg}'
+    saved: 'This project’s MCP registry updated',
+    saveFailed: 'Could not update this project’s MCP registry: {msg}'
   },
   harness: {
     title: 'Harness Runtimes',
@@ -148,7 +148,7 @@ const settings: typeof zhSettings = {
   },
   usage: {
     title: 'Usage',
-    desc: '24-hour rolling window — credits converted per harness tier (zcode ÷1.5 boosted / pi ÷1.0).',
+    desc: '24-hour rolling window — 1 token = 1 credit on every harness.',
     ops24h: '24h runs',
     inTokens: '24h input tokens',
     outTokens: '24h output tokens',

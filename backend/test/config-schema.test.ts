@@ -23,8 +23,9 @@ function errors(schema: z.ZodType, value: unknown): string[] | null {
 // tRPC 推导输出类型时会过一遍「JSON 序列化」的类型变换：对象里带 unknown（索引签名是 unknown、或有 unknown 值）就会在那一关
 // 丢掉已知键，只剩索引签名——前端拿到的 config 就又成了「什么都不确定」，只能回头手抄。所以配置相关 schema 的未知键
 // 一律用 z.json() 兜底。下面这一行编译不过＝又丢键了（见 shared/schemas/config.ts 顶部的说明）。
+// relations 不在清单里：组织关系已搬去项目根的 relations.json，不再是 hardesk.json 的键（2026-12-20 项目化）。
 type ConfigOverTrpc = inferRouterOutputs<AppRouter>['config']['config'];
-const configKeysSurviveTrpc: Pick<HardeskConfig, 'agents' | 'harnesses' | 'commands' | 'workflow' | 'relations'> = null as unknown as ConfigOverTrpc;
+const configKeysSurviveTrpc: Pick<HardeskConfig, 'agents' | 'harnesses' | 'commands' | 'workflow'> = null as unknown as ConfigOverTrpc;
 void configKeysSurviveTrpc;
 
 describe('hardesk.json 的形状', () => {
@@ -33,7 +34,7 @@ describe('hardesk.json 的形状', () => {
       baseBranch: 'main', checks: [], checkDir: 'hardesk', autoMerge: true, sensitivePaths: ['a'], maxAutoDiffChars: 20000, designPaths: ['web/*'],
       agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.4', props: null, skills: ['tdd'], someDay: 'kept' }],
       workflow: { planner: 'p', implementer: 'i', reviewer: 'r', reviewRejectCap: 3 },
-      pm: 'pm', proposer: 'proposer', gatekeeper: 'gatekeeper', proposerMaxBacklog: 3, harness: 'zcode',
+      pm: 'pm', proposer: 'proposer', gatekeeper: 'gatekeeper', proposerMaxBacklog: 3, harness: 'pi',
       relations: [{ type: 'reports_to', from: 'a', to: 'b' }],
       commands: [{ name: 'build', command: 'pnpm build' }],
       harnesses: { pi: { providers: { zhipu: { apiKeyEnv: 'K', baseURL: 'https://x', models: ['m'], thinking: { m: ['low'] } }, legacy: { note: 'kept' } } } },
@@ -41,7 +42,8 @@ describe('hardesk.json 的形状', () => {
     });
     expect(parsed.agents?.[0]).toMatchObject({ slug: 'pm', props: null, skills: ['tdd'], someDay: 'kept' });
     expect(parsed.harnesses?.pi?.providers?.legacy).toEqual({ note: 'kept' });
-    expect(parsed).toMatchObject({ harness: 'zcode', checks: [], totallyUnknown: { nested: [1, 2, 3] } });
+    // 顶层 harness 键已随 zcode 轨从 schema 删除：不再定型校验，存量档里的值按未知键由 catchall 原样保留
+    expect(parsed).toMatchObject({ harness: 'pi', checks: [], totallyUnknown: { nested: [1, 2, 3] } });
   });
 
   it('空文件、没写 agents、props 为空——都合法', () => {
@@ -49,20 +51,21 @@ describe('hardesk.json 的形状', () => {
     expect(errors(hardeskConfigSchema, { agents: [] })).toBeNull();
   });
 
-  it('形状错了：一次列全，带位置；文案与我们自己写的报错同一个句式', () => {
+  it('形状错了：一次列全，带位置；顶层 harness 键已不校验（收进 catchall，异值不再报错）', () => {
     const found = errors(hardeskConfigSchema, {
-      agents: 5, harness: 'nope', autoMerge: 'yes', proposerMaxBacklog: '3',
+      agents: 5, autoMerge: 'yes', proposerMaxBacklog: '3',
       harnesses: { pi: { providers: { zhipu: { models: 'm', thinking: { m: ['ultra'] } } } } },
     });
-    expect(found).toHaveLength(6);
+    expect(found).toHaveLength(5);
     expect(found).toEqual(expect.arrayContaining([
       'agents 须为数组（收到 数字）',
-      'harness 字段只认 "pi" 或 "zcode"（收到 "nope"）',
       'autoMerge 须为布尔值（收到 字符串）',
       'proposerMaxBacklog 须为数字（收到 字符串）',
       'harnesses.pi.providers.zhipu.models 须为数组（收到 字符串）',
       'harnesses.pi.providers.zhipu.thinking.m[0]「ultra」不是思考档位（可选：off、minimal、low、medium、high、xhigh、max）',
     ]));
+    // 顶层 harness 不在 schema 里了：写什么都过（按未知键保留，语义由 resolveCfg/引擎侧管）
+    expect(errors(hardeskConfigSchema, { harness: 'nope' })).toBeNull();
   });
 
   it('不是对象的值（数组、字符串）也拒', () => {

@@ -15,7 +15,7 @@ function messageOf(err: unknown): string {
 import {
   EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, AgentMode, AgentRow,
   getTask, insertEscalation, closeEscalations, listEvents, listTasks, updateTask,
-  getAgent, defaultAgentCards, getSetting, setSetting, insertProposal, insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, type IntakeMaterial, openBriefExists, openUrgentBriefs, autoResolveBriefs, recordOp, recentRejectedProposals, todayProposalCount, nextProposalRound, consecutiveDryRounds, consecutiveFailedAutoTasks,
+  getAgent, getSetting, setSetting, insertProposal, insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, type IntakeMaterial, openBriefExists, openUrgentBriefs, autoResolveBriefs, recordOp, recentRejectedProposals, todayProposalCount, nextProposalRound, consecutiveDryRounds, consecutiveFailedAutoTasks,
 } from './db.js';
 import { RepoConfig, ensureTaskWorktree, mergeTaskBranch, runCheckCommands, taskDiff, commitTaskWork, taskBranch, classifyMergeFailure, runProjectCommand, worktreeHead, diffSince, taskHasUnmergedChanges, taskWorktreePath, type TaskMergeResult, type MergeFailureKind } from './worktree.js';
 import { acquireMergeLease, MergeInProgressError } from './merge-lock.js';
@@ -398,12 +398,8 @@ export async function resolveSlot(db: DbHandle, slug: string, repoRoot?: string)
     const limits = limitsOf(a.props);
     return enrich({ slug: a.slug, name: a.name, role: a.role, modelRef: a.model_ref, systemPrompt: a.props?.systemPrompt, ...(a.harness && a.harness !== 'pi' ? { harness: a.harness } : {}), ...(a.props?.thinking ? { thinking: a.props.thinking } : {}), ...(limits ? { limits } : {}) }, a);
   }
-  const def = defaultAgentCards().find(c => c.slug === slug);
-  if (def) {
-    const limits = limitsOf(def.props);
-    return enrich({ slug: def.slug, name: def.name ?? def.slug, role: def.role ?? '', modelRef: def.modelRef, systemPrompt: def.props?.systemPrompt, ...(def.harness && def.harness !== 'pi' ? { harness: def.harness } : {}), ...(def.props?.thinking ? { thinking: def.props.thinking } : {}), ...(limits ? { limits } : {}) }, undefined);
-  }
-  throw new Error(`workflow 引用未知 Agent 卡「${slug}」（hardesk agent list 查卡，或 hardesk.json agents 段补声明）`);
+  // 没有内置的默认卡：空白项目里任何 slug 都解析不到，直说去哪配
+  throw new Error(`workflow 引用未知 Agent 卡「${slug}」——这个项目里没有这张卡（新项目不带默认卡：先在项目设置的模型分区配好供应商，再到军团页建卡，或在 hardesk.json 的 agents 段里声明）`);
 }
 
 async function autoAssign(db: DbHandle, task: TaskRow, wf: WorkflowSlots): Promise<void> {
@@ -1831,6 +1827,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const p = withSkills(p0, stationSkills);
       const t0 = Date.now();
       const mcp = (p.harness ?? track) === 'pi' ? await openMcpRun(
+        db,
         async () => (await getAgent(db, p.slug))?.mcps ?? [],
         evidence => insertEvent(db, taskId, 'mcp_call', { agent: p.slug, station: station ?? task.station ?? 'planner', ...evidence }),
       ) : undefined;
@@ -1855,8 +1852,9 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const task = (await getTask(db, taskId))!;
       const pRaw = await profileOf(task.implementer_profile_id);
       const p = pRaw ? withSkills(pRaw, stationSkills) : null;
-      const fallback = { name: '实现者', role: 'implementer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.4' };
-      const profile = p ? spec(p) : fallback;
+      // 没有缺省模型兜底：解析不到工位配置就明说去哪配，不悄悄拿一个写死的模型去跑
+      if (!p) throw new Error(`任务 ${taskId} 解析不到施工工位的 Agent 配置——到军团页给施工位绑一张 Agent 卡（卡上的模型要在项目供应商的模型列表里）`);
+      const profile = spec(p);
       const t0 = Date.now();
       const r = await roles.implementer({ task: { id: taskId, title, acceptanceCriteria }, profile, worktreePath, feedback, plan });
       await insertEvent(db, taskId, 'pi_spawn', { role: 'implement', ...r.spawn });
@@ -1867,8 +1865,8 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const task = (await getTask(db, taskId))!;
       const p0 = await profileOf(task.reviewer_profile_id);
       const p = p0 ? withSkills(p0, stationSkills) : null;
-      const fallback = { name: '评审者', role: 'reviewer', domain: 'general', modelRef: process.env.PI_GLM_MODEL ?? 'glm-5.4' };
-      const profile = p ? spec(p) : fallback;
+      if (!p) throw new Error(`任务 ${taskId} 解析不到评审工位的 Agent 配置——到军团页给评审位绑一张 Agent 卡（卡上的模型要在项目供应商的模型列表里）`);
+      const profile = spec(p);
       const t0 = Date.now();
       const r = await roles.reviewer({ task: { id: taskId, title, acceptanceCriteria }, profile, diff });
       await insertEvent(db, taskId, 'pi_spawn', { role: 'review', ...r.spawn });
@@ -1908,7 +1906,7 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       });
       // MCP 只在不带工具时可用（合同已校验）；每次派发前复核选择/启用/核准（见 mcp.ts）
       const mcp = spec.access === 'none' && spec.mcps.length
-        ? await openMcpRun(async () => spec.mcps, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: node.name, station: node.name, ...evidence }))
+        ? await openMcpRun(db, async () => spec.mcps, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: node.name, station: node.name, ...evidence }))
         : undefined;
       const t0 = Date.now();
       const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi', ...(spec.thinking ? { thinking: spec.thinking } : {}), ...(spec.limits ? { limits: spec.limits } : {}) }, cwd, access: spec.access, mcp });

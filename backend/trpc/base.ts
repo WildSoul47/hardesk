@@ -5,7 +5,6 @@
 import { DrizzleQueryError } from 'drizzle-orm';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { AccessAction, AccessError, Identity, Viewer } from '../auth.js';
-import type { ArConfigStore } from '../ar-config.js';
 import type { ArRun } from '../ar.js';
 import type { WorkspaceEntry } from '../workspace.js';
 import type { ProjectCtx } from '../serve.js';
@@ -18,17 +17,14 @@ export interface JudgeActor {
   project: string;
 }
 
-/** router 依赖（createHardeskServer 闭包内注入）——projects 是活 Map，PUT config 刷新 ctx 即时可见 */
+/** router 依赖（createHardeskServer 闭包内注入）——projects 是活 Map，PUT config 刷新 ctx 即时可见。
+ *  AR 三支柱配置已项目化（2026-12-20）：存储随 ProjectCtx.arConfig 走，不再是实例级单例。 */
 export interface TrpcDeps {
   projects: Map<string, ProjectCtx>;
   multi: boolean;
   registry: WorkspaceEntry[];
   /** 权限判定唯一源（必填不给缺省——默认拒绝不兜底；保留的 REST 文件合同走同一份注入） */
   identity: Identity;
-  /** AR 三支柱的实例级配置：新建工作流前的就绪闸（与 REST PUT /api/workflow 同源） */
-  arConfig: ArConfigStore;
-  /** 实例启动仓的根（AR 三支柱验证用） */
-  rootRepo: string;
   /** 测试注入的 AR 验证执行器（仅测试可传，serve.ts 已把关） */
   arCheckRun?: ArRun;
 }

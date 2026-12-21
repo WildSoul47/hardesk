@@ -1,10 +1,11 @@
 // 汇报线（军团化 M4）测试：pmReport 异常聚合与 PM 署名 / pmBoard 父子单缩进看板。
 import { describe, it, expect, afterAll } from 'vitest';
-import { openDb, DB, setSetting, syncAgentCards, defaultAgentCards } from '../db.js';
+import { openDb, DB, setSetting, syncAgentCards } from '../db.js';
 import { createTask, transitionTask, escalateTask, recordGate } from '../engine.js';
 import { HEARTBEAT_KEY } from '../loop.js';
 import { pmReport, pmBoard, legionRoster, tasksBoardLines } from '../report.js';
 import { patchTask } from './db-fixture.js';
+import { testCards } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -93,24 +94,23 @@ describe('pmBoard（ask 上下文看板）', () => {
     await db.close();
   });
 
-  it('军团阵容段：声明全量（默认三卡+pm）每卡一行，末尾跟绑定行；不再声明的卡被清（M12 生命周期）', async () => {
+  it('军团阵容段：声明全量（基础三卡+pm）每卡一行，末尾跟绑定行；不再声明的卡被清（M12 生命周期）', async () => {
     const db = await memDb();
-    const seeded = defaultAgentCards(); // 模型档随 env，断言用种子卡真实值（不硬编码模型名）
-    await syncAgentCards(db, []); // 表空无声明 → 种默认三卡一次
+    const seeded = testCards(); // 声明式基础三卡（模型是声明里真实写的，断言不硬编码模型名）
     await syncAgentCards(db, [
       ...seeded,
-      { slug: 'pm', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3' },
+      { slug: 'pm', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3-flash' },
     ]);
     const board = await pmBoard(db);
     expect(board).toContain('军团阵容：');
     for (const c of seeded) expect(board).toContain(`${c.slug}(${c.role}/${c.modelRef}/active)`);
-    expect(board).toContain('pm(pm/glm-5.3/active)'); // pm 卡行：slug(role/model_ref/status)
+    expect(board).toContain('pm(pm/glm-5.3-flash/active)'); // pm 卡行：slug(role/model_ref/status)
     await db.close();
   });
 
   it('工作流绑定行：传 wf 显三工位绑定链，不传显(默认链)', async () => {
     const db = await memDb();
-    await syncAgentCards(db, []); // 种子三卡，阵容段非空
+    await syncAgentCards(db, testCards()); // 声明基础三卡，阵容段非空
     const bound = await pmBoard(db, { planner: 'p-a', implementer: 'i-a', reviewer: 'r-a' });
     expect(bound).toContain('工作流绑定：p-a→i-a→r-a');
     expect(bound).not.toContain('(默认链)');
@@ -196,16 +196,16 @@ describe('tasksBoardLines（tasks 命令看板：父子单缩进）', () => {
 describe('legionRoster（digest 军团阵容段）', () => {
   it('独立段：标题+每卡一行（卡名+slug+档位）+工作流绑定行；与既有段落无耦合', async () => {
     const db = await memDb();
-    const seeded = defaultAgentCards(); // 种默认三卡（env 档）
+    const seeded = testCards(); // 声明式基础三卡
     await syncAgentCards(db, [
       ...seeded,
-      { slug: 'pm', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3' },
+      { slug: 'pm', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3-flash' },
     ]);
     const s = await legionRoster(db, { planner: 'planner', implementer: 'implementer', reviewer: 'reviewer' });
     const lines = s.split('\n');
     expect(lines[0]).toBe('军团阵容：'); // 独立段标题（grep 锚点）
     for (const c of seeded) expect(s).toContain(`${c.name}[${c.slug}](${c.role}/${c.modelRef}/active)`);
-    expect(s).toContain('项目大脑[pm](pm/glm-5.3/active)'); // 声明卡同格式
+    expect(s).toContain('项目大脑[pm](pm/glm-5.3-flash/active)'); // 声明卡同格式
     expect(s).toContain('工作流绑定：planner→implementer→reviewer'); // 显 wf=绑定链
     expect(s).not.toContain('(默认链)');
     expect(s.trimEnd().endsWith('planner→implementer→reviewer')).toBe(true); // 绑定行收尾
@@ -215,15 +215,15 @@ describe('legionRoster（digest 军团阵容段）', () => {
 
   it('未传 wf=工作流绑定(默认链)兜底', async () => {
     const db = await memDb();
-    await syncAgentCards(db, []); // 种子三卡，阵容段非空
+    await syncAgentCards(db, testCards()); // 声明三卡，阵容段非空
     const s = await legionRoster(db);
     expect(s).toContain('工作流绑定：(默认链)');
     await db.close();
   });
 
-  it('空注册表=（无卡）兜底，不报错不残缺', async () => {
+  it('空注册表=（无卡）兜底，不报错不残缺（新项目空白起步：不种卡就是空表）', async () => {
     const db = await memDb();
-    await db.d.delete(db.t.agents); // 清仓（绕过表空自动种默认卡）
+    await syncAgentCards(db, []); // 空白起步：表就是空的
     const s = await legionRoster(db, { planner: 'p-a', implementer: 'i-a', reviewer: 'r-a' });
     expect(s).toContain('军团阵容：');
     expect(s).toContain('  （无卡）');

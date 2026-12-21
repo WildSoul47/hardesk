@@ -1,5 +1,5 @@
 // 工位角色层（M11 自 pi.ts 抽出）：各工位的「提示词喂入 → 结果解析 → 降级」逻辑，
-// 与执行器中立——pi / zcode 各提供一枚 RoleRun 执行原语，本层共用。
+// 与执行器中立——所有执行器共用一枚 RoleRun 执行原语（runner.ts 按 profile.harness 分派 CLI），本层只管角色逻辑。
 // 降级语义是工位约定（血换），换执行器一条不改：
 //   proposer 空提案（打嗝不空转）/ gatekeeper 宁毙勿放 / PM pass 放行 /
 //   reviewer 不可解析=不过 / scout 空简报不阻塞规划。
@@ -25,29 +25,30 @@ export const INTEGRATE_TIMEOUT_MS = 30 * 60_000; // 整合=带工具解冲突+�
 export const AGENT_NONE_TIMEOUT_MS = 10 * 60_000; // 手搭管线 Agent 节点：不带工具，同规划量级
 export const AGENT_READ_TIMEOUT_MS = 20 * 60_000; // 只读：要在工作区里翻文件
 
-/** 执行原语：给 prompt 拿最终文本 + usage（+留尸）。pi/zcode 各实现一枚。 */
+/** 执行原语：给 prompt 拿最终文本 + usage（+留尸）。所有执行器共用一枚（runner.ts 内部按 profile.harness 选 CLI）。 */
 export type RoleRun = (
   prompt: string,
   opts: RunOpts & { timeoutMs: number },
 ) => Promise<{ text: string; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
-// attachFiles：可选附件（M13b 设计闸截图送审）——zcode 轨以 --attach 传图给多模态模型（GLM-5.3-Flash）；
-// pi 轨附件仅文本（@file），图片附件被自然忽略（图送 zcode 轨）。
+// attachFiles：可选附件（M13b 设计闸截图送审）——pi 轨附件走文本（@file），图片附件不会送进模型（能看图的 zcode 轨已退役）。
 
-/** 双执行器注册表 + 全局默认；卡级 HarnessProfileSpec.harness 可逐调用覆盖 */
+/** 执行原语注册表 + 全局默认；卡级 HarnessProfileSpec.harness 可逐调用覆盖 */
 export interface RoleRunnerSet {
   pi: RoleRun;
-  zcode?: RoleRun;
 }
 
-export type HarnessKind = 'pi' | 'zcode';
+/** 可用的执行器：pi 与 DeepSeek Harness（dsh）。zcode 轨已退役（2026-12-20 删除）。 */
+export type HarnessKind = 'pi' | 'deepseek-harness';
+
+const HARNESS_NAMES: readonly string[] = ['pi', 'deepseek-harness'];
 
 function pickRun(runs: RoleRunnerSet, defaultKind: HarnessKind, profile: HarnessProfileSpec): RoleRun {
-  const kind = (profile.harness ?? defaultKind) as HarnessKind;
-  const run = kind === 'zcode' ? runs.zcode : runs.pi;
-  if (!run) {
-    throw new Error(`工位卡声明 harness=${kind} 但该执行器不可用（检查入口配置）`);
+  const kind = profile.harness ?? defaultKind;
+  // 配置错在这里炸人话（卡声明了没有的执行器），不落入工位降级语义；具体走哪个 CLI 由 runner.ts 按 profile.harness 分派
+  if (!HARNESS_NAMES.includes(kind)) {
+    throw new Error(`工位卡声明 harness=${kind}，没有这个执行器（可用：${HARNESS_NAMES.join('、')}）`);
   }
-  return run;
+  return runs.pi;
 }
 
 function makePicker(runs: RoleRunnerSet, defaultKind: HarnessKind) {
@@ -252,7 +253,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
     },
 
     /** 设计评审闸（M13）：bare 纯推理审 diff 三维度；不可解析=无结论（同 reviewer 语义）。
-     *  M13b：screenshotPath 存在时附图送审（zcode 轨 --attach → GLM-5.3-Flash 看图审布局/交互）。 */
+     *  M13b：screenshotPath 存在时随请求附上（pi 轨只收文本附件，图片不会送进模型）。 */
     async designer(params: {
       task: HarnessTaskSpec;
       profile: HarnessProfileSpec;
@@ -442,7 +443,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
     },
   };
   // 配置错硬穿：每个角色调用前在降级 try 之外预解析执行器——
-  // 路由失败（如卡声明 zcode 但未注册）炸出人话，不落入工位降级语义。
+  // 路由失败（如卡声明了没有的执行器）炸出人话，不落入工位降级语义。
   const hardened = {} as Roles;
   for (const key of Object.keys(core) as Array<keyof Roles>) {
     const fn = (core as unknown as Record<string, (p: { profile: HarnessProfileSpec }) => Promise<unknown>>)[key];

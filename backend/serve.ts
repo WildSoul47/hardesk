@@ -32,8 +32,7 @@ import { foldGateStatus, TickPolicy } from './engine.js';
 import { mergeLeases } from './merge-lock.js';
 import { RepoConfig } from './worktree.js';
 import { pmReport, type PmReport } from './report.js';
-import { createHarness, type HarnessAdapter, type HarnessKind } from './harness/adapter.js';
-import { creditMultiplier } from './harness/credits.js';
+import { createHarness, type HarnessAdapter } from './harness/adapter.js';
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
@@ -41,7 +40,6 @@ import { dbError, type DbHandle } from './db/pg.js';
 import { ContractError } from './contract-error.js';
 import { createArConfigStore, pgArConfigPort, type ArConfigStore } from './ar-config.js';
 import type { ArRun } from './ar.js';
-import { readHarnessMode } from './doctor.js';
 import type { LegionMeta } from './relations.js';
 import { listWorkspaces, type WorkspaceEntry } from './workspace.js';
 import { readLoopStatus } from './loop.js';
@@ -132,8 +130,9 @@ export interface ProjectCtx {
   policy?: TickPolicy;
   overrides?: ProjectOverrides;
   legion?: LegionMeta;
-  roles: HarnessAdapter; // M11：执行器中立角色集（pi/zcode 按项目 hardesk.json harness）
-  harnessBase: HarnessKind; // M11b：hardesk.json 基线值（settings 覆盖后的有效值切换时重算 roles 用）
+  /** 本项目的 AR 三支柱配置存储（proj_<name>.ar_config 一行；供应商按项目 hardesk.json 选路） */
+  arConfig: ArConfigStore;
+  roles: HarnessAdapter; // 执行器中立角色集：所有执行器共用一个入口，runner 按卡上的 harness 字段分派
 }
 
 export interface ServeOpts {
@@ -145,14 +144,13 @@ export interface ServeOpts {
   /** 多项目注册表（M7a）：非空=聚合模式（每项目一个子应用挂 /api/p/<name>；项目清单走 tRPC projects） */
   registry?: WorkspaceEntry[];
   legion?: LegionMeta;
-  /** M11：单项目模式执行器选择（多项目模式按各仓 hardesk.json 自决） */
-  harness?: HarnessKind;
   /** 测试专用身份注入（批 7）：仅 process.env.NODE_ENV === 'test' 时生效，非 test 环境传入即抛错。
    *  生产身份恒由 makeIdentity() 构造（读 HARDESK_AUTH_URL/HARDESK_AUTH_SECRET）——不存在任何
    *  env 关认证的口子；同一实例流经 REST 闸 / 认证代理 / tRPC createContext。 */
   identity?: Identity;
-  /** AR 三支柱的实例级配置存储：缺省=PG（public 表）。测试注入内存实现，不碰真实实例的那一行。 */
-  arConfig?: ArConfigStore;
+  /** AR 三支柱的项目级配置存储工厂：每个项目一个（缺省=PG 端口绑该项目句柄）。
+   *  测试注入内存实现，不碰真实项目的那一行。 */
+  arConfig?: (project: string, db: DB, repoRoot: string) => ArConfigStore;
   /** 测试专用：「验证并启用」的模型调用替身——与 identity 同一条纪律，非 test 环境传入即抛错。 */
   arCheckRun?: ArRun;
 }
@@ -288,18 +286,17 @@ export async function statsJson(db: DbHandle, policy?: TickPolicy, cfg?: RepoCon
     ...await readLoopStatus(db),
     openUrgent,
     ops24h: ops!.c, tokens24h: { input: ops!.i, output: ops!.o }, lastOpAt: lastOp,
-    credits24h: await creditsOf(db, since), // Slice 3.5：额度口径（÷1.5 zcode 加成/÷1.0 pi）
+    credits24h: await creditsOf(db, since), // 额度口径：Pi 直连 1 token = 1 credit
     projectName: cfg ? path.basename(cfg.repoRoot) : 'hardesk', // 桥退役：项目名=仓目录名（Plane 拉取轨已删）
   };
 }
 
-/** Slice 3.5 额度换算：GLM 自家 plan 走 zcode=加成通道（1 credit 花 1.5 用量→÷1.5）；pi 直连 1:1。
- *  轨道判据=ops.harness（存量 NULL 视同 zcode——M11 后全程 zcode 实况）。 */
+/** 额度合计：用量 token 数直接相加（Pi 直连 1:1）。旧的 zcode 加成倍率随 zcode 轨一起删除，存量台账也按 1:1 计。 */
 export async function creditsOf(db: DbHandle, since?: string): Promise<number> {
   const op = db.t.operations;
-  const query = db.d.select({ harness: op.harness, i: op.input_tokens, o: op.output_tokens }).from(op);
+  const query = db.d.select({ i: op.input_tokens, o: op.output_tokens }).from(op);
   const rows = since ? await query.where(gte(op.created_at, since)) : await query;
-  return rows.reduce((sum, r) => sum + ((r.i ?? 0) + (r.o ?? 0)) / creditMultiplier(r.harness), 0);
+  return rows.reduce((sum, r) => sum + (r.i ?? 0) + (r.o ?? 0), 0);
 }
 
 /** 日报（批 4 tRPC 起给类型；字段与 digestJson 字面量编译期对齐） */
@@ -355,7 +352,7 @@ type ProjectEnv = { Variables: { viewer: Viewer } };
  *  与 tRPC 同名 procedure 同一份——服务层抛的 ContractError 由全局 onError 折成回包（见 contractBody）。
  *  ctx 可变（PUT /config 等就地刷新）。
  *  铁律：每条路由必须先过 authed(<action>) 才装得上 handler——不选 action 就编不过（不 default allow）。 */
-function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore): Hono<ProjectEnv> {
+function projectApp(ctx: ProjectCtx, identity: Identity): Hono<ProjectEnv> {
   const h = new Hono<ProjectEnv>();
   /** 权限闸中间件（项目路由唯一注册通道）。
    *  - schema 取 ctx.db.schema（DB 事实源，非路径名/别名）；
@@ -393,7 +390,7 @@ function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore
   //    POST /validate=只校验不落盘（画布即时校验、Agent 起草管线先验后写）；GET /workflows=清单（含 broken）。
   h.get('/workflows', authed('read'), c => jres(c, 200, listWorkflowView(ctx.cfg.repoRoot)));
   h.get('/workflow', authed('read'), workflowQuery, async c => jres(c, 200, await readWorkflowView(ctx.cfg.repoRoot, ctx.db, c.req.valid('query').name)));
-  h.put('/workflow', authed('manage'), workflowBody, async c => jres(c, 200, await saveWorkflowFile({ repoRoot: ctx.cfg.repoRoot, db: ctx.db, arConfig, body: c.req.valid('json') })));
+  h.put('/workflow', authed('manage'), workflowBody, async c => jres(c, 200, await saveWorkflowFile({ repoRoot: ctx.cfg.repoRoot, db: ctx.db, arConfig: ctx.arConfig, body: c.req.valid('json') })));
   h.post('/workflow/validate', authed('read'), workflowBody, c => { assertWorkflowDoc(c.req.valid('json')); return jres(c, 200, { ok: true }); });
 
   // —— 编制面（2026-11-05 Slice 1）：hardesk.json 读/写（写后校验+军团卡同步+ctx 刷新）——读取与写入都是管理权 ——
@@ -405,15 +402,19 @@ function projectApp(ctx: ProjectCtx, identity: Identity, arConfig: ArConfigStore
 export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   const registry = opts.registry ?? [];
   const multi = registry.length > 0;
+  // AR 三支柱（2026-12-20 项目化）：每个项目自己的存储（proj_<name>.ar_config 一行）；
+  // 建线会话（tRPC arCreate/arConfig*）与该项目新建工作流的保存闸共用同一个存储。
+  const arConfigOf = opts.arConfig ?? ((project, db, repoRoot) => createArConfigStore(pgArConfigPort(db), repoRoot));
   const projects = new Map<string, ProjectCtx>();
   if (multi) {
     for (const e of registry) {
       const r = await resolveCfg(e.repoRoot); // 各项目独立 db/军团/hardesk.json（分布式原则）
-      projects.set(e.name, { name: e.name, db: r.db, cfg: r.cfg, policy: r.policy, overrides: opts.overrides, legion: r.legion, roles: createHarness(r.harness, { repoRoot: r.cfg.repoRoot }), harnessBase: readHarnessMode(e.repoRoot) });
+      projects.set(e.name, { name: e.name, db: r.db, cfg: r.cfg, policy: r.policy, overrides: opts.overrides, legion: r.legion,
+        arConfig: arConfigOf(e.name, r.db, r.cfg.repoRoot), roles: createHarness(undefined, { repoRoot: r.cfg.repoRoot }) });
     }
   } else {
-    const base = opts.harness ?? 'pi';
-    projects.set('default', { name: 'default', db: opts.db, cfg: opts.cfg, policy: opts.policy, overrides: opts.overrides, legion: opts.legion, roles: createHarness(base, { repoRoot: opts.cfg.repoRoot }), harnessBase: base });
+    projects.set('default', { name: 'default', db: opts.db, cfg: opts.cfg, policy: opts.policy, overrides: opts.overrides, legion: opts.legion,
+      arConfig: arConfigOf('default', opts.db, opts.cfg.repoRoot), roles: createHarness(undefined, { repoRoot: opts.cfg.repoRoot }) });
   }
   // 静态托管指向引擎自带 frontend/dist（引擎相对路径）——2026-11-05 布局重构后引擎与目标仓分离，
   // 目标仓（repoRoot）下不再有前端，观察窗属于引擎本体（2026-11-06：src→server、web→frontend）。
@@ -479,8 +480,6 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     throw new Error('ServeOpts.arCheckRun 仅测试可注入（生产的「验证并启用」恒走真实执行器）');
   }
   const arCheckRun = opts.arCheckRun;
-  // AR 三支柱：整个实例一套（public 表）；建线会话（tRPC arCreate）与新建工作流的保存闸共用同一个存储。
-  const arConfig = opts.arConfig ?? createArConfigStore(pgArConfigPort());
 
   // REST 保留第 1 条——登录/登出（identity.authHandler 只认 sign-in/sign-out 两端点，其余 /api/auth/* 一律 404）。
   // 注册铁律：先于一切 catch-all。非 GET 同过 same-site 校验（跨站伪造的 sign-out 拒收）。
@@ -492,9 +491,9 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   // REST 保留第 2–7 条——文件合同（工作流 4 条 + hardesk.json 2 条）。命名空间：单仓挂 /api，聚合模式每项目
   // 一个子应用挂 /api/p/<项目名>（每项目独立 db/cfg/军团）。项目清单与其余一切读写都走 tRPC。
   if (multi) {
-    for (const [name, pcx] of projects) app.route(`/api/p/${name}`, projectApp(pcx, identity, arConfig));
+    for (const [name, pcx] of projects) app.route(`/api/p/${name}`, projectApp(pcx, identity));
   } else {
-    app.route('/api', projectApp(projects.get('default')!, identity, arConfig));
+    app.route('/api', projectApp(projects.get('default')!, identity));
   }
 
   // —— tRPC 数据面（批 4 起）：页面取数的唯一通道，顶层 /trpc。router 闭包内建拿 projects 活引用
@@ -502,7 +501,7 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   //    createContext 验同一 identity 的会话；GET 查询不卡 same-site，非 GET（httpBatchLink 查询+变更混装轨）
   //    按 same-site 校验拒跨站——无 Origin 的 curl/CLI 不受影响。
   //    注册铁律：先于下方 catch-all（否则会被静态托管吞掉）、后于 auth 路由。
-  const appRouter = buildAppRouter({ projects, multi, registry, identity, arConfig, rootRepo: opts.cfg.repoRoot, arCheckRun });
+  const appRouter = buildAppRouter({ projects, multi, registry, identity, arCheckRun });
   app.use('/trpc/*', trpcServer({
     router: appRouter,
     endpoint: '/trpc',

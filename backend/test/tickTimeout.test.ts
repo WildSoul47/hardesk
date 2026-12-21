@@ -6,8 +6,9 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { openDb, DB, getTask, listEvents } from '../db.js';
+import { openDb, DB, syncAgentCards, getTask, listEvents } from '../db.js';
 import { countRows } from './db-fixture.js';
+import { testCards } from './project-fixture.js';
 import {
   createTask, engineTick, TickTimeoutError, TICK_TIMEOUT_MS, resetTickSingleFlightForTest,
   type EngineAdapter,
@@ -18,6 +19,11 @@ afterAll(async () => { await shutdownPool(); });
 beforeEach(() => { resetTickSingleFlightForTest(); }); // 毒化单飞闸是模块态——用例间显式清
 
 const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+/** 基础三卡：没有内置默认卡，拍里 autoAssign（planning 段必经）解析工位靠表里声明的卡 */
+async function seedBasics(db: DB): Promise<void> {
+  await syncAgentCards(db, testCards());
+}
 
 function fakeAdapter(over: Partial<EngineAdapter> = {}): EngineAdapter {
   return {
@@ -66,6 +72,7 @@ afterEach(() => { for (const t of tmps.splice(0)) { try { rmSync(t, { recursive:
 describe('拍级看门狗兜底：单拍 45min 上限', () => {
   it('健康快拍：默认参数下正常收官，无超时无留尸事件', async () => {
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const t = await createTask(db, '健康拍', '验收');
     const r = await engineTick(db, fakeAdapter());
     expect(r.processed).toBe(1);
@@ -75,6 +82,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
 
   it('首条任务查询暂时无响应：唤醒式时间跳跃不应让本进程永久停拍', async () => {
     const db = await openPg('t tick wake', { queueTimeoutS: 1 });
+    await seedBasics(db);
     const task = await createTask(db, '唤醒后推进', '验收');
     const lease = await db.sql.reserve();
     const wallNow = Date.now.bind(Date);
@@ -108,6 +116,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
 
   it('生产计时仍会为真正未返回的拍停机并留痕', async () => {
     const db = await openDb(':memory:');
+    await seedBasics(db);
     const task = await createTask(db, '真正悬挂', '验收');
     const adapter = fakeAdapter({ runPlanner: () => new Promise<never>(() => {}) });
     const tick = engineTick(db, adapter, undefined, undefined, { tickTimeoutMs: 500, pollMs: 5 });
@@ -120,6 +129,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
 
   it('45min−ε 不触发：慢拍在上限内正常收官，无事件无升级', async () => {
     const db = await openDb(':memory:');
+    await seedBasics(db);
     let clock = 0;
     let release!: () => void;
     const gate = new Promise<void>(r => { release = r; });
@@ -141,6 +151,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
 
   it('45min 触发：强制 reject + 在飞任务 escalated + 留尸事件落盘（legacy 轨）+ 毒化单飞闸', async () => {
     const db = await openDb(':memory:');
+    await seedBasics(db);
     let clock = 0;
     let plannerEntered!: () => void;
     const entered = new Promise<void>(r => { plannerEntered = r; });
@@ -182,6 +193,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
 
   it('业务池堵住时，诊断有界且不放开单飞闸', async () => {
     const db = await openDb(':memory:');
+    await seedBasics(db);
     let clock = 0;
     let plannerEntered!: () => void;
     const entered = new Promise<void>(resolve => { plannerEntered = resolve; });
@@ -205,6 +217,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
     process.env.HARDESK_TICK_TIMEOUT_MS = String(46 * 60_000);
     try {
       const db = await openDb(':memory:');
+      await seedBasics(db);
       let clock = 0;
       let plannerEntered!: () => void;
       const entered = new Promise<void>(r => { plannerEntered = r; });
@@ -230,6 +243,7 @@ describe('拍级看门狗兜底：单拍 45min 上限', () => {
   it('DAG 轨探针：留尸事件带管线工位与 dag 轨标注', async () => {
     const repo = repoWithWorkflow();
     const db = await openDb(':memory:');
+    await seedBasics(db); // 图上 PM 工位 autoAssign 也要三张基础卡
     let clock = 0;
     let plannerEntered!: () => void;
     const entered = new Promise<void>(r => { plannerEntered = r; });

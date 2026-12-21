@@ -11,7 +11,7 @@ import { dirtyFilesSchema, worktreeEntrySchema } from '../../shared/schemas/git.
 import { eventPayloadSchema } from '../../shared/schemas/event.js';
 import { RELATION_TYPES, SPECIAL_NODES, relationSchema } from '../../shared/schemas/relations.js';
 import { KNOWLEDGE_PREFIX_FILE, knowledgeEntrySchema } from '../../shared/schemas/knowledge.js';
-import { deliverDocSchema, deliveredArtifactSchema, integrationVerdictDocSchema, piAssistantEventSchema, reviewVerdictDocSchema, textOf, tokenCount, zcodeResultSchema } from '../../shared/schemas/llm.js';
+import { deliverDocSchema, deliveredArtifactSchema, integrationVerdictDocSchema, piAssistantEventSchema, reviewVerdictDocSchema, textOf, tokenCount } from '../../shared/schemas/llm.js';
 import { skillBindingSchema, storedSkillBindings } from '../../shared/schemas/skills.js';
 import { mcpToolSchema, mcpTextBlockSchema, verifiedToolSchema } from '../../shared/schemas/mcp.js';
 import { livePortEntrySchema, portClaimSchema, forbiddenPortSchema } from '../../shared/schemas/ports.js';
@@ -182,7 +182,7 @@ describe('第三部分：工作区注册表、模型探测响应、git 输出、
 });
 
 describe('LLM 与子进程输出：不可靠的输出只管认出来，类型不对的字段当没给', () => {
-  it('pi 的 NDJSON 事件与 zcode 的结果行', () => {
+  it('pi 的 NDJSON 事件（zcode 轨已删，只剩 pi 的事件形状）', () => {
     const event = { type: 'turn_end', message: { role: 'assistant', content: [{ type: 'text', text: 'a' }, { type: 'toolCall' }, { type: 'text', text: 'b' }], usage: { input: 3, outputTokens: 5 } } };
     const parsed = piAssistantEventSchema.parse(event);
     expect(textOf(parsed.message.content)).toBe('a\nb'); // 文本块之间换行；非文本块跳过
@@ -194,9 +194,6 @@ describe('LLM 与子进程输出：不可靠的输出只管认出来，类型不
     expect(bare.success && textOf(bare.data.message.content)).toBe(''); // 没有正文与用量也算事件：正文为空、用量为 0
     expect(bare.success && tokenCount(bare.data.message.usage?.input)).toBe(0);
     expect(tokenCount(undefined, null, undefined)).toBe(0);
-    expect(zcodeResultSchema.parse({ type: 'result', response: 'ok', usage: { inputTokens: 1, outputTokens: 2 } })).toEqual({ type: 'result', response: 'ok', usage: { inputTokens: 1, outputTokens: 2 } });
-    expect(zcodeResultSchema.safeParse({ type: 'result', response: '' }).success).toBe(false);
-    expect(zcodeResultSchema.safeParse({ type: 'text', response: 'ok' }).success).toBe(false);
   });
 
   it('交付、评审与整合判定书：缺键与类型不对的字段当没给，不整份作废（曾踩：转换结果 undefined 的必填键会把整份判不合格）', () => {

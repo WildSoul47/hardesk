@@ -35,7 +35,7 @@ beforeAll(async () => {
   opts = {
     db: await openDb(':memory:'),
     cfg: { repoRoot, baseBranch: 'main', checks: [] },
-    arConfig: readyArConfig(),
+    arConfig: () => readyArConfig(),
     identity: {
       ...identity,
       viewer: async headers => viewerOf(headers.get('x-test-user') ?? undefined),
@@ -141,16 +141,16 @@ it('publishes a complete new workflow, never replaces it, and rejects unsafe nam
 it('requires the structural contract, exactly one intake, and existing project references', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-runtime-'));
   try {
-    expect(await workflowRuntimeIssues(root, starter)).toEqual([]);
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [] })).toEqual([expect.stringContaining('nodes')]);
+    expect(await workflowRuntimeIssues(root, opts.db, starter)).toEqual([]);
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [] })).toEqual([expect.stringContaining('nodes')]);
     const done = starter.nodes[1];
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [done], connections: {} })).toEqual([expect.stringContaining('hardesk.station.intake')]);
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, { ...starter.nodes[0], name: 'Second intake' }] })).toEqual([expect.stringContaining('hardesk.station.intake')]);
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [done], connections: {} })).toEqual([expect.stringContaining('hardesk.station.intake')]);
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, { ...starter.nodes[0], name: 'Second intake' }] })).toEqual([expect.stringContaining('hardesk.station.intake')]);
     const script: WorkflowDoc = {
       ...starter,
       nodes: [...starter.nodes, { name: 'Smoke test', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0], parameters: { command: 'unregistered-ar-smoke', outputs: ['flow:Pass', 'reject:Fail'] } }],
     };
-    expect(await workflowRuntimeIssues(root, script)).toEqual([expect.stringContaining('unregistered-ar-smoke')]);
+    expect(await workflowRuntimeIssues(root, opts.db, script)).toEqual([expect.stringContaining('unregistered-ar-smoke')]);
     // 工具闸已拆（2026-12-15）：带权限的 Agent 与登记过的脚本命令不再是运行条件问题；未登记的引用照旧拦
     writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({
       commands: [{ name: 'ar-smoke-build', command: 'echo built' }],
@@ -161,11 +161,11 @@ it('requires the structural contract, exactly one intake, and existing project r
       parameters: { instruction: 'Write', modelRef: 'm', access: 'write' as const, delivers: [{ name: 'Draft', kind: 'doc' as const }] } };
     const build = { name: 'Build', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0] as [number, number],
       parameters: { command: 'ar-smoke-build', outputs: ['flow:Pass', 'reject:Fail'] } };
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, writer, build] })).toEqual([]);
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, writer, { ...build, parameters: { ...build.parameters, command: 'still-unregistered' } }] }))
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, writer, build] })).toEqual([]);
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, writer, { ...build, parameters: { ...build.parameters, command: 'still-unregistered' } }] }))
       .toEqual([expect.stringContaining('still-unregistered')]);
     const mcpAgent = { ...writer, parameters: { ...writer.parameters, access: 'none', mcps: ['ghost-ar-mcp'] } };
-    expect(await workflowRuntimeIssues(root, { ...starter, nodes: [...starter.nodes, mcpAgent] }))
+    expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, mcpAgent] }))
       .toEqual([expect.stringContaining('ghost-ar-mcp')]);
   } finally {
     vi.unstubAllEnvs();

@@ -2,6 +2,7 @@
 // 合同（workflow.ts）是纯函数、不认识项目；Agent／脚本节点还引用了项目里的东西——
 // 模型要绑定了供应商、技能要存在、MCP 要已登记并启用、命令要已登记。这些只有落盘前查得到。
 // 即时校验（POST /workflow/validate）是只读纯函数，不跑这一道；保存时在这里拦。
+// MCP 登记表已项目化（2026-12-20）：检查收项目自己的 db 句柄。
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AGENT_NODE, SCRIPT_NODE, agentSpecOf, collectWorkflowIssues, scriptSpecOf, type WorkflowDoc } from './workflow.js';
@@ -10,9 +11,10 @@ import { loadSkills } from './skills.js';
 import { enabledMcpIds, isMcpId } from './mcp.js';
 import { readProjectCommands } from './config.js';
 import { checkAgentThinking } from './thinking.js';
+import type { DbHandle } from './db/pg.js';
 
 /** 返回人话列表（空=放行）。每条以 nodes（名字）… 开头，画布按此定位到节点 */
-export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): Promise<string[]> {
+export async function collectProjectIssues(repoRoot: string, db: DbHandle, doc: WorkflowDoc): Promise<string[]> {
   const issues: string[] = [];
   const agents = doc.nodes.filter(n => n.type === AGENT_NODE);
   if (agents.length) {
@@ -20,7 +22,7 @@ export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): 
     const ownersOf = (modelRef: string) => providers.filter(([, pc]) => pc.models.includes(modelRef)).map(([name]) => name);
     const knownSkills = new Set(loadSkills(repoRoot).map(s => s.identifier));
     const picks = agents.flatMap(n => agentSpecOf(n).mcps).filter(isMcpId);
-    const enabled = picks.length ? await enabledMcpIds(picks) : new Set<string>();
+    const enabled = picks.length ? await enabledMcpIds(db, picks) : new Set<string>();
     for (const n of agents) {
       const spec = agentSpecOf(n);
       const at = `nodes[${doc.nodes.indexOf(n)}]（${n.name}）`;
@@ -34,7 +36,7 @@ export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): 
         if (!knownSkills.has(identifier)) issues.push(`${at}引用了不存在的技能「${identifier}」——到技能库里建，或在节点里去掉它`);
       }
       for (const id of spec.mcps) {
-        if (!enabled.has(id)) issues.push(`${at}选的 MCP「${id}」没有登记或已停用——到平台设置的 MCP 里登记或启用，或在节点里去掉它`);
+        if (!enabled.has(id)) issues.push(`${at}选的 MCP「${id}」没有在本项目登记或已停用——到平台设置的 MCP 里登记或启用，或在节点里去掉它`);
       }
     }
   }
@@ -49,14 +51,14 @@ export async function collectProjectIssues(repoRoot: string, doc: WorkflowDoc): 
 }
 
 /** 发布前要满足结构合同、引擎入口约束和已有项目引用约束。 */
-export async function workflowRuntimeIssues(repoRoot: string, doc: WorkflowDoc): Promise<string[]> {
+export async function workflowRuntimeIssues(repoRoot: string, db: DbHandle, doc: WorkflowDoc): Promise<string[]> {
   const issues = collectWorkflowIssues(doc);
   if (issues.length) return issues;
   // 结构合同已禁止指向进件的任何连线，所以这里数的都是无入边的入口。
   if (doc.nodes.filter(n => n.type === 'hardesk.station.intake').length !== 1) {
     issues.push('流程必须恰好有一个进件节点（hardesk.station.intake），作为唯一入口');
   }
-  return [...issues, ...await collectProjectIssues(repoRoot, doc)];
+  return [...issues, ...await collectProjectIssues(repoRoot, db, doc)];
 }
 
 /** 首次发布：同目录下写完临时文件再硬链接，不覆盖现有路径（EEXIST 交调用方处理）。 */

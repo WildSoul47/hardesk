@@ -57,7 +57,8 @@ async function boot(opts: { registry?: ServeOpts['registry']; arConfig?: ServeOp
   const identity = makeIdentity({ secret: 'test-only-not-a-real-secret-for-http-surface' });
   const app = await createHardeskServer({
     db, cfg: { repoRoot: opts.registry?.[0]?.repoRoot ?? tmpRepo(), baseBranch: 'master', checks: [] },
-    registry: opts.registry, arConfig: opts.arConfig ?? readyArConfig(),
+    // arConfig 已是「每项目一个存储」的工厂（2026-12-20 项目化）：夹具按项目各给一份就绪的内存实现
+    registry: opts.registry, arConfig: opts.arConfig ?? (() => readyArConfig()),
     identity: {
       ...identity,
       viewer: async headers => viewerOf(headers.get('x-test-role')),
@@ -231,7 +232,7 @@ describe('HTTP 层③：错误码到 HTTP 状态的映射', () => {
   it('保留的 REST 文件合同：同一份服务层错误回同样的状态与人话（与 tRPC 逐字对齐）', async () => {
     const repo = tmpRepo();
     const locked = tmpRepo();
-    const { base } = await boot({ registry: [{ name: 'alpha', repoRoot: repo }, { name: 'locked', repoRoot: locked }], arConfig: emptyArConfig() });
+    const { base } = await boot({ registry: [{ name: 'alpha', repoRoot: repo }, { name: 'locked', repoRoot: locked }], arConfig: () => emptyArConfig() });
 
     // 400：合同校验不过（覆盖已有文件，不经过就绪闸）——{ error: 连成一串, errors: 逐条 }，与 tRPC 的 message / data.errors 同文
     const restBad = await call(base, 'PUT', '/api/p/alpha/workflow', { role: 'admin', body: JSON.stringify(badDoc('dev')) });

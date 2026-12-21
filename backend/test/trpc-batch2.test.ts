@@ -10,8 +10,7 @@ import type { Server } from 'node:http';
 import { createTRPCProxyClient, httpBatchLink, type TRPCClientError } from '@trpc/client';
 import { eq } from 'drizzle-orm';
 import { openDb, type DB } from '../db.js';
-import { getIdentityDb, shutdownPool } from '../db/pg.js';
-import { identitySchema } from '../db/project-schema.js';
+import { shutdownPool } from '../db/pg.js';
 import { createTask } from '../engine.js';
 import { createHardeskServer, testAppRouterOf } from '../serve.js';
 import { makeIdentity, IdentityError, type Identity, type Viewer } from '../auth.js';
@@ -97,7 +96,7 @@ describe('tRPC 身份面（5 个新 procedure）', () => {
       },
       acceptInvite: async (token, name, password) => { calls.accept = { token, name, password }; },
     };
-    const server = await createHardeskServer({ ...memOpts(db), identity, arConfig: readyArConfig() });
+    const server = await createHardeskServer({ ...memOpts(db), identity, arConfig: () => readyArConfig() });
     servers.push(server);
     const caller = callerOf(server);
 
@@ -129,13 +128,12 @@ describe('tRPC 身份面（5 个新 procedure）', () => {
 describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
   it('读配置/存草稿/校验/启用/供应商增删测：错误按 status 映射，校验桩注入不触网', async () => {
     const db = await memDb();
-    const server = await createTestServer({ ...memOpts(db), arConfig: readyArConfig(), arCheckRun: async () => { throw new Error('boom'); } } as any);
+    const server = await createTestServer({ ...memOpts(db), arConfig: () => readyArConfig(), arCheckRun: async () => { throw new Error('boom'); } } as any);
     servers.push(server);
     const caller = callerOf(server);
 
     const cfg = await caller.arConfig();
     expect(cfg.state.revision).toBe(1);
-    expect(cfg.providers[0]!.name).toBe('main');
     expect(cfg.readiness).toEqual({ ready: true, version: 1 });
     expect(typeof cfg.responsibilities.arbp).toBe('string');
 
@@ -153,20 +151,14 @@ describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
 
     await expect(caller.arConfigEnable({ revision: 99 }))
       .rejects.toMatchObject({ code: 'CONFLICT', message: '三支柱配置已被更新，请刷新后重试' });
-
-    // 批 8：入参走 Zod，一次列全（原先只报第一条）
-    await expect(caller.arProviderUpsert({ body: {} as never }))
-      .rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'body 缺 name（provider id）；body 缺 baseURL' });
-    await expect(caller.arProviderDelete({ name: 'nope' }))
-      .rejects.toMatchObject({ code: 'NOT_FOUND', message: '未找到该供应商' });
-    await expect(caller.arProviderProbe({ body: {} })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    // arProvider* 三 procedure 已随 AR 项目化删除（2026-12-20）：供应商现在只住在项目 hardesk.json，无实例级供应商可管
   });
 });
 
 describe('tRPC AR 会话（3 个新 procedure）', () => {
   it('列表空/坏入参人话/请求体 1 MiB 上限/坏动作人话', async () => {
     const db = await memDb();
-    const server = await createTestServer({ ...memOpts(db), arConfig: readyArConfig() } as any);
+    const server = await createTestServer({ ...memOpts(db), arConfig: () => readyArConfig() } as any);
     servers.push(server);
     const caller = callerOf(server);
 
@@ -214,7 +206,8 @@ describe('tRPC 设置面新 procedure（harness 2 + MCP 写 5 + 补交材料 1�
       const after = await caller.mcp();
       expect(after.servers.find(s => s.id === id)!.enabled).toBe(false);
     } finally {
-      if (created) await getIdentityDb().delete(identitySchema.hardesk_mcp_server).where(eq(identitySchema.hardesk_mcp_server.id, id));
+      // MCP 登记表已项目化（2026-12-20）：行落在本项目 schema 的 mcp_server，按本库清理
+      if (created) await db.d.delete(db.t.mcp_server).where(eq(db.t.mcp_server.id, id));
     }
   });
 
@@ -255,7 +248,7 @@ describe('tRPC 工作流校验与错误附加数据（HTTP 端到端）', () => 
     const db = await memDb();
 
     // 未就绪：新文件被闸住
-    const { client: notReady } = await boot(memOpts(db, { cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, arConfig: emptyArConfig() }));
+    const { client: notReady } = await boot(memOpts(db, { cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, arConfig: () => emptyArConfig() }));
     const gate = await notReady.putWorkflow.mutate({ doc: { ...minimalDoc(), name: 't2-new' } }).then(() => null, (e: TRPCClientError<any>) => e);
     expect(gate).not.toBeNull();
     expect(gate!.data.code).toBe('CONFLICT');
@@ -265,7 +258,7 @@ describe('tRPC 工作流校验与错误附加数据（HTTP 端到端）', () => 
     expect(gate!.data.problems.length).toBeGreaterThan(0);
 
     // 就绪：坏文档一次回全 errors[]
-    const { client: ready } = await boot(memOpts(db, { cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, arConfig: readyArConfig() }));
+    const { client: ready } = await boot(memOpts(db, { cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, arConfig: () => readyArConfig() }));
     const bad = minimalDoc();
     (bad.nodes as any[])[1].type = 'hardesk.nope';
     const err = await ready.putWorkflow.mutate({ doc: { ...bad, name: 't2-new' } }).then(() => null, (e: TRPCClientError<any>) => e);

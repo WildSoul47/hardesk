@@ -8,6 +8,7 @@ import {
   openDb, insertProposal, listProposals, recentRejectedProposals, todayProposalCount, nextProposalRound, setSetting,
 } from '../db.js';
 import { patchTask, taskField } from './db-fixture.js';
+import { writeTestProject, testCards } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -33,19 +34,20 @@ describe('proposals 案底表', () => {
 });
 
 describe('M10 config 预校验', () => {
-  function repoWith(json: Record<string, unknown>): string {
+  // 没有内置供应商：resolveCfg 校验卡 modelRef 绑定，配置须自带供应商（夹具供应商里有 glm-5.4 / glm-5.3-flash）
+  function repoWith(extra: Record<string, unknown>): string {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-m10cfg-'));
     tmps.push(repo);
     mkdirSync(path.join(repo, '.git'), { recursive: true });
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify(json));
+    writeTestProject(repo, extra);
     return repo;
   }
 
   it('未知 proposer slug 报人话；双卡齐=激活；单卡=不激活', async () => {
     const { resolveCfg } = await import('../config.js');
     const cards = [
-      { slug: 'proposer', name: '提出者', role: 'proposer', modelRef: 'glm-5.3' },
-      { slug: 'gatekeeper', name: '评审者', role: 'gatekeeper', modelRef: 'glm-5.3' },
+      { slug: 'proposer', name: '提出者', role: 'proposer', modelRef: 'glm-5.4' },
+      { slug: 'gatekeeper', name: '评审者', role: 'gatekeeper', modelRef: 'glm-5.4' },
       { slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' },
     ];
     const bad = repoWith({ agents: cards, proposer: 'ghost', gatekeeper: 'gatekeeper' });
@@ -60,6 +62,22 @@ describe('M10 config 预校验', () => {
     expect((await resolveCfg(single)).policy?.proposer).toBeUndefined(); // 单卡不激活
     for (const t of tmps) rmt(t);
   });
+
+  it('卡 modelRef 不在本项目任何供应商 → 人话带修法（项目设置→模型）；同时挂两家供应商 → 拒（每模型只属一家）', async () => {
+    const { resolveCfg } = await import('../config.js');
+    const ghost = repoWith({ agents: [{ slug: 'loner', name: '孤卡', role: 'planner', modelRef: 'ghost-model' }] });
+    await expect(resolveCfg(ghost)).rejects.toThrow(/不在本项目任何供应商的模型列表里/);
+    await expect(resolveCfg(ghost)).rejects.toThrow(/项目设置的「模型」分区/); // 人话里指名去哪修
+    const dup = repoWith({
+      agents: [{ slug: 'loner', name: '孤卡', role: 'planner', modelRef: 'glm-5.4' }],
+      harnesses: { pi: { providers: {
+        test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.4'] },
+        another: { apiKeyEnv: 'TEST_PROVIDER_KEY_2', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.4'] },
+      } } },
+    });
+    await expect(resolveCfg(dup)).rejects.toThrow(/同时配置在多个供应商/);
+    for (const t of tmps) rmt(t);
+  });
 });
 
 describe('M10b tick 自主提案接线', () => {
@@ -72,7 +90,8 @@ describe('M10b tick 自主提案接线', () => {
     writeFileSync(path.join(repo, 'VISION.md'), '# 愿景\n达标判据：测试');
     const db = await openDb(':memory:');
     const { syncAgentCards } = await import('../db.js');
-    await syncAgentCards(db, [{ slug: 'proposer', name: '提出者', role: 'proposer', modelRef: 'glm-5.3' }, { slug: 'gatekeeper', name: '评', role: 'gatekeeper', modelRef: 'glm-5.3' }, { slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }]);
+    // 提案过闸的单同拍就被链吃掉：链上工位要的卡也得在表里（没有代码默认卡了）
+    await syncAgentCards(db, [...testCards(), { slug: 'proposer', name: '提出者', role: 'proposer', modelRef: 'glm-5.3-flash' }, { slug: 'gatekeeper', name: '评', role: 'gatekeeper', modelRef: 'glm-5.3-flash' }]);
     let proposeCalls = 0;
     const adapter = {
       prepareWorktree: async () => '/wt',
@@ -105,6 +124,7 @@ describe('M10b tick 自主提案接线', () => {
 
   it('backlog 非空/日帽到/未声明双卡 → runPropose 零调用；VISION 缺失 → 跳过留痕', async () => {
     const { createTask, engineTick } = await import('../engine.js');
+    const { syncAgentCards } = await import('../db.js');
     const baseAdapter: any = {
       prepareWorktree: async () => '/wt', runPlanner: async () => ({ plan: '', summary: '无' }),
       runImplementer: async () => ({ finished: true, summary: '完成' }), runReviewer: async () => ({ passed: true, comments: '过' }),
@@ -119,6 +139,7 @@ describe('M10b tick 自主提案接线', () => {
     writeFileSync(path.join(visionRepo, 'VISION.md'), '# 愿景');
     // ① backlog 非空
     const db1 = await openDb(':memory:');
+    await syncAgentCards(db1, testCards()); // 在队的单要走链：三张基础卡得在表里
     await createTask(db1, '已在队列', '验收');
     await engineTick(db1, baseAdapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, proposer: 'planner', gatekeeper: 'planner' }, { repoRoot: visionRepo });
     await db1.close();
@@ -130,7 +151,6 @@ describe('M10b tick 自主提案接线', () => {
     const noVision = mkdtempSync(path.join(tmpdir(), 'hardesk-m10nv-'));
     tmps.push(noVision);
     const db3 = await openDb(':memory:');
-    const { syncAgentCards } = await import('../db.js');
     await syncAgentCards(db3, [{ slug: 'proposer', name: '提', role: 'proposer', modelRef: 'glm-5.3' }, { slug: 'gatekeeper', name: '评', role: 'gatekeeper', modelRef: 'glm-5.3' }]);
     const r3 = await engineTick(db3, baseAdapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, proposer: 'proposer', gatekeeper: 'gatekeeper' }, { repoRoot: noVision });
     expect(r3.log.some(l => l.includes('VISION.md 缺失'))).toBe(true);
@@ -174,7 +194,7 @@ describe('M10d 双熔断', () => {
     writeFileSync(path.join(repo, 'VISION.md'), '# 愿景');
     const db = await openDb(':memory:');
     const { syncAgentCards } = await import('../db.js');
-    await syncAgentCards(db, [{ slug: 'proposer', name: '提', role: 'proposer', modelRef: 'glm-5.3' }, { slug: 'gatekeeper', name: '评', role: 'gatekeeper', modelRef: 'glm-5.3' }, { slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }]);
+    await syncAgentCards(db, [...testCards(), { slug: 'proposer', name: '提', role: 'proposer', modelRef: 'glm-5.3-flash' }, { slug: 'gatekeeper', name: '评', role: 'gatekeeper', modelRef: 'glm-5.3-flash' }]);
     for (let r = 1; r <= 3; r++) await insertProposal(db, { id: 'r' + r, round: r, title: 't', acceptance: 'a', verdict: 'reject', reason: '毙' });
     const adapter = {
       prepareWorktree: async () => '/wt', runPlanner: async () => ({ plan: '', summary: '无' }),

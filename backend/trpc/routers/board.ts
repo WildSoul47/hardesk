@@ -1,9 +1,10 @@
 // tRPC 看板与查询面（批 2 从 router.ts 拆出；21 个 procedure，名字与行为逐字保留）。
 // 批 2 的两处语义合并：ports 走 3 秒机器级快照缓存；projects 对管理员返回全量 registry（原 REST GET /api/projects 同语义）。
 // 批 5（2026-12-19）REST 收口后，这里是看板与查询面的唯一实现。
-import { t, bad, contract, type TrpcCore } from '../base.js';
+import { t, bad, contract, contractSync, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../../../shared/schemas/common.js';
 import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../../../shared/schemas/board.js';
+import { relationsSaveInput } from '../../../shared/schemas/relations.js';
 import { desc, eq, isNotNull, sql } from 'drizzle-orm';
 import {
   listAgents, listProposals, proposerStatus, listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
@@ -15,7 +16,10 @@ import { loadSkills, normalizeBindings } from '../../skills.js';
 import { parseKnowledge, searchKnowledge } from '../../knowledge.js';
 import { latestHrProposals } from '../../hr.js';
 import { classifyPort } from '../../ports.js';
-import { creditMultiplier } from '../../harness/credits.js';
+import { readRelationsFile, writeRelationsFile } from '../../relations.js';
+import { resolveCfg } from '../../config.js';
+import { refreshConfigTarget } from '../../config-write.js';
+import { ContractError } from '../../contract-error.js';
 import type { WorkspaceEntry } from '../../workspace.js';
 
 export function boardProcedures(core: TrpcCore) {
@@ -39,6 +43,31 @@ export function boardProcedures(core: TrpcCore) {
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         return { cards: await listAgents(proj.db), ...(proj.legion ?? { relations: [], defaultsApplied: true, warnings: ['未解析'] }) };
+      }),
+    /** 军团关系读写（2026-12-20 项目化）：relations.json 在项目根，读=管理权（与 hardesk.json 的 config 同级卡），
+     *  写走 writeRelationsFile 产道（备份 → 写 → 全链校验 → 失败回滚），过了就就地刷新 ctx（画布叠加重拉即生效）。 */
+    relations: t.procedure
+      .input(projectOnly)
+      .query(async ({ ctx, input }) => {
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return contractSync(() => ({ relations: readRelationsFile(proj.cfg.repoRoot) ?? [] }));
+      }),
+    relationsSave: t.procedure
+      .input(relationsSaveInput)
+      .mutation(async ({ ctx, input }) => {
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return contract(async () => {
+          let legion: Awaited<ReturnType<typeof writeRelationsFile>>;
+          try {
+            legion = await writeRelationsFile({ repoRoot: proj.cfg.repoRoot, db: proj.db, next: input.relations });
+          } catch (err) {
+            // 与 saveHardeskConfig 同款人话前缀（writeRelationsFile 已回滚）：400 随回包走
+            throw new ContractError(400, `关系校验未过，已回滚未落盘：${String((err as Error).message)}`);
+          }
+          // 写后全链（与 putConfig 同一道 resolveCfg 闸），过了就就地刷新 ctx——legion 叠加图下一次拉取即生效
+          refreshConfigTarget(proj, await resolveCfg(proj.cfg.repoRoot));
+          return { saved: true as const, relations: legion.relations, defaultsApplied: legion.defaultsApplied, warnings: legion.warnings };
+        });
       }),
     stats: t.procedure
       .input(projectOnly)
@@ -119,7 +148,7 @@ export function boardProcedures(core: TrpcCore) {
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        // 成本对比（Slice 3.5）：stage×模型 聚合，credit 口径优先（倍率见 harness/credits.ts）
+        // 成本对比（Slice 3.5）：stage×模型 聚合；额度口径 Pi 直连 1 token = 1 credit（旧的 zcode 加成倍率已随 zcode 轨删除）
         const op = proj.db.t.operations;
         const rows = await proj.db.d.select({
           stage: op.stage, model_ref: op.model_ref, harness: op.harness,
@@ -135,11 +164,12 @@ export function boardProcedures(core: TrpcCore) {
         return {
           rows: rows.map(r => ({
             stage: r.stage,
-            model: r.model_ref ?? (r.harness === 'zcode' || r.harness === null ? 'zcode 代理轨' : r.harness),
-            harness: r.harness ?? 'zcode',
+            // 没记模型的台账行（很早的存量）拿执行器名占位，别让页面出现空标签
+            model: r.model_ref ?? r.harness ?? '—',
+            harness: r.harness ?? '—',
             n: r.n,
             inTokens: r.i, outTokens: r.o,
-            credits: Math.ceil((r.i + r.o) / creditMultiplier(r.harness)),
+            credits: Math.ceil(r.i + r.o),
             avgMs: r.avg_ms === null ? null : Math.round(r.avg_ms),
             okRate: r.ok_rate === null ? null : Math.round(r.ok_rate * 100) / 100,
             avgScore: r.avg_score === null ? null : Math.round(r.avg_score * 100) / 100,

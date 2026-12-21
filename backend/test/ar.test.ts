@@ -6,7 +6,8 @@ import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { AR_ROLES, createArConfigStore, pillarSetHash } from '../ar-config.js';
 import { checkArPillar, createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
-import { memoryArConfigPort, providerRow, readyArConfig, testEnv, testPillars } from './ar-config-fixture.js';
+import type { ProviderConfig } from '../harness/registry.js';
+import { memoryArConfigPort, envWithProviders, readyArConfig, testPillars, testProviders } from './ar-config-fixture.js';
 
 afterAll(async () => { await shutdownPool(); });
 const node = (name: string) => ({ name, type: 'hardesk.station.done', typeVersion: 1, position: [300, 0], parameters: {} });
@@ -104,10 +105,11 @@ describe('AR 建线会话', () => {
   });
 
   it('启用演练的失败原因用同一套文案', async () => {
+    const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-check-billing-'));
-    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars() }), repoRoot, envWithProviders(testProviders()));
     try {
-      const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => {
+      const result = await checkArPillar(store, { repoRoot, db, role: 'arbp', actor: 'admin', run: async () => {
         throw Object.assign(new Error('Pi 模型调用未完成（stopReason=error）：HTTP 402 private-probe'), { code: 'PI_STOP_REASON' });
       } });
       expect(result).toMatchObject({ ok: false, message: '模型供应商余额不足（HTTP 402），请充值或更换 Key' });
@@ -131,8 +133,8 @@ describe('AR 建线会话', () => {
       expect(next).toMatchObject({ status: 'idle', round: 1 });
       expect(next.doc.nodes.map(n => n.name)).toEqual(['完成']);
       expect(timeouts).toEqual([180_000, 180_000, 180_000]);
-      const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
-      const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async (_role, _input, _pillar, timeoutMs) => {
+      const store = createArConfigStore(memoryArConfigPort({ draft: testPillars() }), repoRoot, envWithProviders(testProviders()));
+      const result = await checkArPillar(store, { repoRoot, db, role: 'arbp', actor: 'admin', run: async (_role, _input, _pillar, timeoutMs) => {
         timeouts.push(timeoutMs);
         return text({ message: '演练通过' });
       } });
@@ -321,12 +323,13 @@ describe('AR 建线会话', () => {
   });
 
   it('启用演练里删掉骨架的进件或终点，判不通过', async () => {
+    const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-remove-check-'));
-    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars() }), repoRoot, envWithProviders(testProviders()));
     try {
-      const noTerminal = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => text({ message: '换个终点。', removed: ['完成'] }) });
+      const noTerminal = await checkArPillar(store, { repoRoot, db, role: 'arbp', actor: 'admin', run: async () => text({ message: '换个终点。', removed: ['完成'] }) });
       expect(noTerminal).toMatchObject({ ok: false, message: expect.stringContaining('删掉了终点节点') });
-      const noEntry = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => text({ message: '不要入口。', changes: [], removed: ['进件'] }) });
+      const noEntry = await checkArPillar(store, { repoRoot, db, role: 'arbp', actor: 'admin', run: async () => text({ message: '不要入口。', changes: [], removed: ['进件'] }) });
       expect(noEntry).toMatchObject({ ok: false, message: expect.stringContaining('不符合建线要求') });
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }
   });
@@ -334,23 +337,27 @@ describe('AR 建线会话', () => {
   it('未就绪不开新会话、不起轮次，草稿照旧可存；换配置下一轮才生效并留提示', async () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-config-'));
+    const providers: Record<string, ProviderConfig> = {
+      a: { apiKeyEnv: 'HARDESK_PI_KEY_A_TEST', baseURL: 'https://example.test/v1', models: ['m-arbp'] },
+      b: { apiKeyEnv: 'HARDESK_PI_KEY_B_TEST', baseURL: 'https://example.test/v1', models: ['m-coe'] },
+      c: { apiKeyEnv: 'HARDESK_PI_KEY_C_TEST', baseURL: 'https://example.test/v1', models: ['m-services'] },
+    };
     const port = memoryArConfigPort({
-      providers: [providerRow('a', ['m-arbp']), providerRow('b', ['m-coe']), providerRow('c', ['m-services'])],
       enabled: { version: 1, pillars: testPillars(), verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'admin' },
     });
-    const config = createArConfigStore(port, testEnv);
-    const used: { role: string; model: string; provider: string; responsibility: string | undefined }[] = [];
+    const config = createArConfigStore(port, repoRoot, envWithProviders(providers));
+    const used: { role: string; model: string; responsibility: string | undefined }[] = [];
     const ctx: ArContext = { db, repoRoot, actor: 'owner', config, run: async (role, _input, pillar) => {
-      used.push({ role, model: pillar.modelRef, provider: pillar.provider.name, responsibility: pillar.responsibility });
+      used.push({ role, model: pillar.modelRef, responsibility: pillar.responsibility });
       return text({ message: '按角色给的结论', changes: [{ op: 'node', value: node('完成') }] });
     } };
     try {
-      await port.deleteProviderRow('b');
+      delete providers.b;
       await expect(createArSession(ctx, { goal: '新线', name: 'gated' })).rejects.toMatchObject({
-        name: 'ArNotReadyError', problems: [{ role: 'coe', text: expect.stringContaining('没有对应的供应商') }],
+        name: 'ArNotReadyError', problems: [{ role: 'coe', text: expect.stringContaining('不在本项目任何供应商的模型列表里') }],
       });
       expect(await listArSessions(db, 'owner')).toEqual([]);
-      await port.upsertProviderRow(providerRow('b', ['m-coe']));
+      providers.b = { apiKeyEnv: 'HARDESK_PI_KEY_B_TEST', baseURL: 'https://example.test/v1', models: ['m-coe'] };
       const s = await createArSession(ctx, { goal: '新线', name: 'gated' });
       expect(s.configVersion).toBe(1);
       // 启用第 2 版：换执行条件之外还改了 CoE 的职责说明，下一轮就该按新的来
@@ -358,19 +365,19 @@ describe('AR 建线会话', () => {
       await config.saveDraft(next, (await config.state()).revision);
       for (const role of AR_ROLES) await config.recordCheck(role, pillarSetHash(next), { ok: true, message: '通过' }, 'admin');
       await config.enable('admin', (await config.state()).revision);
-      await port.deleteProviderRow('c');
+      delete providers.c;
       await expect(updateArSession(ctx, s.id, { action: 'round', revision: s.revision })).rejects.toMatchObject({
-        name: 'ArNotReadyError', problems: [{ role: 'services', text: expect.stringContaining('没有对应的供应商') }],
+        name: 'ArNotReadyError', problems: [{ role: 'services', text: expect.stringContaining('不在本项目任何供应商的模型列表里') }],
       });
       expect((await listArSessions(db, 'owner'))[0]).toMatchObject({ revision: s.revision, round: 0, status: 'idle' });
       const saved = await updateArSession(ctx, s.id, { action: 'save', revision: s.revision, doc: { name: 'gated', nodes: [node('人工版')], connections: {} } });
       expect(saved.doc.nodes.map(n => n.name)).toEqual(['人工版']);
-      await port.upsertProviderRow(providerRow('c', ['m-services']));
+      providers.c = { apiKeyEnv: 'HARDESK_PI_KEY_C_TEST', baseURL: 'https://example.test/v1', models: ['m-services'] };
       const round = await updateArSession(ctx, saved.id, { action: 'round', revision: saved.revision });
       expect(round.configVersion).toBe(2);
       expect(round.messages.filter(m => m.role === 'system')).toEqual([{ role: 'system', text: '本轮起使用第 2 版三支柱配置。' }]);
-      expect(used.map(u => [u.role, u.model, u.provider, u.responsibility])).toEqual([
-        ['arbp', 'm-arbp', 'a', undefined], ['coe', 'm-coe', 'b', '只负责证据'], ['services', 'm-services', 'c', undefined],
+      expect(used.map(u => [u.role, u.model, u.responsibility])).toEqual([
+        ['arbp', 'm-arbp', undefined], ['coe', 'm-coe', '只负责证据'], ['services', 'm-services', undefined],
       ]);
       const again = await updateArSession(ctx, round.id, { action: 'round', revision: round.revision });
       expect(again.messages.filter(m => m.role === 'system')).toHaveLength(1); // 版本没变就不再重复提示
@@ -407,8 +414,9 @@ describe('AR 建线会话', () => {
   });
 
   it('验证演练：先拆后接与悬空连线放行，脚本与写入提议照收，真越界与坏输出给出具体原因', async () => {
+    const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-verify-'));
-    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars(), providers: [providerRow('main', ['m-arbp', 'm-coe', 'm-services'])] }), testEnv);
+    const store = createArConfigStore(memoryArConfigPort({ draft: testPillars() }), repoRoot, envWithProviders(testProviders()));
     const agent = (name: string, extra: Record<string, unknown> = {}) => ({ op: 'node', value: { ...node(name), type: 'hardesk.station.agent',
       parameters: { instruction: '起草', modelRef: 'm-arbp', access: 'none', delivers: [{ name: '周报', kind: 'doc' }], ...extra } } });
     const cases: { name: string; output: unknown; ok: boolean; message: string | RegExp }[] = [
@@ -427,7 +435,7 @@ describe('AR 建线会话', () => {
     ];
     try {
       for (const c of cases) {
-        const result = await checkArPillar(store, { repoRoot, role: 'arbp', actor: 'admin', run: async () => (typeof c.output === 'string' ? c.output : JSON.stringify(c.output)) });
+        const result = await checkArPillar(store, { repoRoot, db, role: 'arbp', actor: 'admin', run: async () => (typeof c.output === 'string' ? c.output : JSON.stringify(c.output)) });
         expect(result, c.name).toMatchObject({ ok: c.ok });
         expect(result.message, c.name).toMatch(c.message);
       }

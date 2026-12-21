@@ -10,6 +10,7 @@ import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings, validateB
 import { resolveSlot } from '../engine.js';
 import { encodeToolName, decodeToolName, normalizeToolParameters } from '../tools/codec.js';
 import { callerOf, createTestServer } from './serve-fixture.js';
+import { testHarnesses } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const servers: Server[] = [];
@@ -90,16 +91,16 @@ describe('卡片注入与入口校验', () => {
     ]);
     expect(problems.some(p => p.includes('未知技能「ghost-skill」'))).toBe(true);
     expect(problems.some(p => p.includes('mode 只认 pinned/auto/disabled'))).toBe(true);
-    // resolveCfg 全链：坏 mode 拒、好绑定过
+    // resolveCfg 全链：坏 mode 拒、好绑定过（卡的 modelRef 须在本项目供应商列表里——夹具供应商 + 它的模型）
     const { resolveCfg } = await import('../config.js');
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
-      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3', skills: ['tdd-red-green'], mode: 'maybe' }],
-    }));
+    const confWith = (mode: string) => JSON.stringify({
+      harnesses: testHarnesses(),
+      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3-flash', skills: ['tdd-red-green'], mode }],
+    });
+    writeFileSync(path.join(repo, 'hardesk.json'), confWith('maybe'));
     invalidateSkillsCache(repo);
     await expect(resolveCfg(repo)).rejects.toThrow(/mode 只认/);
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
-      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3', skills: ['tdd-red-green'], mode: 'implement' }],
-    }));
+    writeFileSync(path.join(repo, 'hardesk.json'), confWith('implement'));
     invalidateSkillsCache(repo);
     const r = await resolveCfg(repo);
     const ag = r.db.t.agents;
@@ -115,7 +116,8 @@ describe('卡片注入与入口校验', () => {
     writeFileSync(path.join(repo, 'SKILLS', 'plane-tools', 'SKILL.md'), '# 旧 Plane 操作\n\n不再注入。');
     const raw = JSON.stringify({
       bridge: { enabled: true },
-      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3',
+      harnesses: testHarnesses(), // 没有内置供应商：卡 modelRef 的绑定校验要求项目自己带供应商
+      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3-flash',
         skills: ['plane-tools', { identifier: 'plane-signoff', mode: 'auto' }, 'tdd-red-green'], mcps: ['plane', 'dbx'] }],
     });
     writeFileSync(cfgFile, raw);

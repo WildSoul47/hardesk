@@ -1,7 +1,8 @@
 import { describe, expect, it, afterAll, beforeAll, afterEach } from 'vitest';
 import { and, asc, desc, eq, isNotNull, like } from 'drizzle-orm';
-import { openDb, DB, syncAgentCards, insertEvent, listEvents, getTask } from '../db.js';
+import { openDb, DB, syncAgentCards, insertEvent, listEvents, getTask, type AgentCardDecl } from '../db.js';
 import { countRows, patchTask } from './db-fixture.js';
+import { testCards } from './project-fixture.js';
 import { createTask, engineTick, transitionTask, resolveSlot, DEFAULT_WORKFLOW_SLOTS, resolveDecompose, latestDecomposeDraft, mergeAndCloseAsync, mergeWithRetry, MAX_MERGE_RETRIES, realAdapter, type EngineAdapter } from '../engine.js';
 import { acquireMergeLease, MergeInProgressError } from '../merge-lock.js';
 import { shutdownPool } from '../db/pg.js';
@@ -10,6 +11,11 @@ afterAll(async () => { await shutdownPool(); });
 
 async function memDb(): Promise<DB> {
   return openDb(':memory:');
+}
+
+/** 基础三卡（planner/implementer/reviewer）：没有内置默认卡了，链上工位解析全靠表里声明的卡 */
+async function seedBasics(db: DB, extra: AgentCardDecl[] = []): Promise<void> {
+  await syncAgentCards(db, [...testCards(), ...extra]);
 }
 
 function fakeAdapter(over: Partial<EngineAdapter> = {}): EngineAdapter {
@@ -29,6 +35,7 @@ function fakeAdapter(over: Partial<EngineAdapter> = {}): EngineAdapter {
 describe('hardesk 引擎（内存 SQLite 全链）', () => {
   it('happy path：进件→规划落 plan→三闸全绿→awaiting_merge', async () => {
     const db = await memDb();
+    await seedBasics(db); // 没有内置默认卡：链上三工位的卡先声明
     const plan = '## 目标\n做A\n## 实施步骤\n1. 改 x';
     const implArgs: any[] = [];
     const adapter = fakeAdapter({ runPlanner: async () => ({ plan, summary: '完成' }) });
@@ -46,6 +53,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('评审反馈线：打回意见写 transition_note，下拍实现者收到', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const implArgs: any[] = [];
     const adapter = fakeAdapter({
       runReviewer: async () => ({ passed: false, comments: '测试覆盖不足：缺边界用例 X' }),
@@ -62,6 +70,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('连续 3 轮打回帽：升 P1 停机叫人；resume 后重新计数', async () => {
     const db = await memDb();
+    await seedBasics(db);
     let rejectCount = 0;
     const adapter = fakeAdapter({
       runReviewer: async () => ({ passed: false, comments: `第${++rejectCount}轮意见` }),
@@ -89,6 +98,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('自检两连败升 P1', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({ runSelfCheck: async () => ({ passed: false, detail: 'typecheck error' }) });
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter);
@@ -118,6 +128,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('tick 单飞：并发两拍同一 promise、实现者只跑一次', async () => {
     const db = await memDb();
+    await seedBasics(db);
     let implRuns = 0;
     const adapter = fakeAdapter({
       runImplementer: async () => { implRuns += 1; await new Promise(r => setTimeout(r, 40)); return { finished: true, summary: '慢工' }; },
@@ -133,6 +144,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('T0 自动档：低风险 diff 三闸绿后引擎直合并并记 auto 事件', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const merges: string[] = [];
     const adapter = fakeAdapter({
       mergeTask: async id => { merges.push(id); return { ok: true, stage: 'merge', detail: 'ok', mergeCommit: 'abc123def456' }; },
@@ -151,6 +163,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('T0 自动合并：预检放行说明进 result.log（不相交放行要有日志）', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({
       mergeTask: async () => ({ ok: true, stage: 'merge', detail: 'ok', mergeCommit: 'abc123def456', notes: ['主工作树有未提交改动但与合并路径不相交，放行（x.md）'] }),
     });
@@ -161,6 +174,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('T0 自动合并：预检拦截（冲突/脏树相交）升级 P2，升级 reason 带人话关键字与分支名，不透裸 git 错', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({
       mergeTask: async () => ({ ok: false, stage: 'merge', detail: '预检发现合并冲突（master ← hardesk/aaaaaaaa）：\n- roles.ts\n两边改了同一些文件，请打回任务重做，或人工解决冲突后再签。' }),
     });
@@ -179,6 +193,7 @@ describe('hardesk 引擎（内存 SQLite 全链）', () => {
 
   it('T1：政策关或触碰敏感路径 → 停人审口不自动合并', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({
       taskDiff: async () => 'diff --git a/package.json b/package.json',
       mergeTask: async id => ({ ok: true, stage: 'merge', detail: 'ok', mergeCommit: 'fff' }),
@@ -217,6 +232,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
 
   it(`T0 环境性失败（主树脏/EOF 假脏家族）自动重试：第 1-${MAX_MERGE_RETRIES} 次失败不升级，期间任务保持原态，重试中成功即 merged 且计数归零`, async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = failThenOkAdapter([ENV_DIRTY_DETAIL, ENV_DIRTY_DETAIL, 'OK']); // 败 2 次后第 3 次成功
     const t = await createTask(db, '小改动', '验收');
     const r = await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
@@ -231,6 +247,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
 
   it(`第 ${MAX_MERGE_RETRIES + 1} 次环境性失败才升 P2：reason 标「环境故障」+处置建议（检查主树后重试合并），不叫人 resume 打回`, async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = failThenOkAdapter([ENV_DIRTY_DETAIL, ENV_DIRTY_DETAIL, ENV_DIRTY_DETAIL]); // 败满 3 次
     const t = await createTask(db, '小改动', '验收');
     await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
@@ -252,6 +269,7 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
 
   it('内容性失败（合并冲突）立即升 P2：不烧重试预算（merge_retries 不增）', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = failThenOkAdapter(['CONFLICT']);
     const t = await createTask(db, '双自愈改 roles', '验收');
     await engineTick(db, adapter, { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 20_000 });
@@ -287,8 +305,9 @@ describe('瞬态合并失败重试（环境故障≠打回施工：MAX_MERGE_RET
 });
 
 describe('军团化 M1：工作流换装', () => {
-  it('默认工作流：不种 profiles 也能绑卡（slug 落任务三列）', async () => {
-    const db = await memDb(); // 无 init、无 profiles——纯默认卡解析
+  it('默认工作流：声明了基础三卡就按 slug 绑卡（slug 落任务三列）', async () => {
+    const db = await memDb();
+    await seedBasics(db); // 没有内置默认卡：默认工位 slug 解析的是表里声明的卡
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, fakeAdapter());
     const task = (await getTask(db, t.id))!;
@@ -297,17 +316,31 @@ describe('军团化 M1：工作流换装', () => {
     expect(task.reviewer_profile_id).toBe('reviewer');
   });
 
-  it('resolveSlot：声明卡命中表；默认卡兜底；未知 slug 抛人话', async () => {
+  it('空白项目没有工位卡：resolveSlot 直说「这个项目里没有这张卡」，不再静默兜底默认模型', async () => {
+    const db = await memDb(); // 不声明任何卡：新项目空白起步
+    for (const slug of ['implementer', 'reviewer', 'planner']) {
+      await expect(resolveSlot(db, slug)).rejects.toThrow(/这个项目里没有这张卡/);
+    }
+    // 全链拍：解析失败的异常进拍日志，任务停在半路——绝不拿着兜底模型硬跑
+    const t = await createTask(db, '空白仓的单', '验收');
+    const r = await engineTick(db, fakeAdapter(), { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20_000 });
+    const task = (await getTask(db, t.id))!;
+    expect(task.status).toBe('planning'); // 卡解析不了：链走不动，原地等人
+    expect(r.log.some(l => l.includes('异常') && l.includes('这个项目里没有这张卡'))).toBe(true);
+  });
+
+  it('resolveSlot：声明卡命中表；未声明（含昔日默认 slug）抛人话指路', async () => {
     const db = await memDb();
-    const { syncAgentCards } = await import('../db.js');
-    await syncAgentCards(db, [{ slug: 'red-team', name: '红队', role: 'reviewer', modelRef: 'glm-5.3', props: { systemPrompt: '对抗式评审' } }]);
+    await syncAgentCards(db, [{ slug: 'red-team', name: '红队', role: 'reviewer', modelRef: 'glm-5.3-flash', props: { systemPrompt: '对抗式评审' } }]);
     expect((await resolveSlot(db, 'red-team')).systemPrompt).toBe('对抗式评审');
-    expect((await resolveSlot(db, 'planner')).modelRef).toBe('glm-5.3-flash'); // 表无此卡→代码默认兜底
+    // 没有代码默认卡兜底了：planner 这个 slug 不再凭空可解析，报错带去哪配
+    await expect(resolveSlot(db, 'planner')).rejects.toThrow(/这个项目里没有这张卡/);
     await expect(resolveSlot(db, 'no-such-card')).rejects.toThrow(/未知 Agent 卡/);
   });
 
   it('reviewRejectCap 覆写：cap=1 时一轮打回即升 P1', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({ runReviewer: async () => ({ passed: false, comments: '不行' }) });
     const t = await createTask(db, '示例', '验收');
     await engineTick(db, adapter, { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20_000, workflow: { ...DEFAULT_WORKFLOW_SLOTS, reviewRejectCap: 1 } });
@@ -319,6 +352,7 @@ describe('军团化 M1：工作流换装', () => {
 
   it('人闸 post_review：三闸绿+低风险+autoMerge 开也强制待人审', async () => {
     const db = await memDb();
+    await seedBasics(db);
     let merged = 0;
     const adapter = fakeAdapter({
       mergeTask: async id => { merged += 1; return { ok: true, stage: 'merge', detail: 'ok', mergeCommit: 'abc' }; },
@@ -338,8 +372,7 @@ describe('军团化 M1：工作流换装', () => {
 describe('军团化 M1.5：scout 侦察段', () => {
   it('声明 scout：先侦察后规划，简报真喂给了规划者', async () => {
     const db = await memDb();
-    const { syncAgentCards } = await import('../db.js');
-    await syncAgentCards(db, [{ slug: 'scout', name: '侦察员', role: 'scout', modelRef: 'glm-5.3-flash' }]);
+    await seedBasics(db, [{ slug: 'scout', name: '侦察员', role: 'scout', modelRef: 'glm-5.3-flash' }]);
     const plannerArgs: any[] = [];
     const adapter = fakeAdapter({
       runScout: async () => ({ brief: '## 相关文件与机制\nsrc/db.ts 的 agents 表' }),
@@ -354,6 +387,7 @@ describe('军团化 M1.5：scout 侦察段', () => {
 
   it('未声明 scout：runPlanner 不带 scoutBrief（链路零变化）', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const plannerArgs: any[] = [];
     const adapter = fakeAdapter({ runPlanner: async a => { plannerArgs.push(a); return { plan: '计划', summary: '完' }; } });
     await createTask(db, '示例', '验收');
@@ -367,7 +401,8 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
     return { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20_000, pm: 'pm-01', ...over };
   }
   async function seedPm(db: any) {
-    await syncAgentCards(db, [{ slug: 'pm-01', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3' }]);
+    // PM 之外链上三工位也要卡（没有内置默认卡了）；PM 卡本身在 autoAssign 后按 slug 解析
+    await syncAgentCards(db, [...testCards(), { slug: 'pm-01', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3-flash' }]);
   }
 
   it('PM split 两段化：先落草案（awaiting_decompose+事件，不建子单），人审放行后才建子单+父单转容器', async () => {
@@ -516,6 +551,7 @@ describe('军团化 M2：PM 初审+拆单+父单聚合', () => {
 
   it('无 PM 声明：runDecompose 从不被调（行为零变化）', async () => {
     const db = await memDb();
+    await seedBasics(db);
     let called = false;
     const adapter = fakeAdapter({ runDecompose: async () => { called = true; return { action: 'pass', reason: '', subtasks: [] }; } });
     const t = await createTask(db, '示例', '验收');
@@ -545,7 +581,7 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
 
   /** 拆解放行后的 blocked 父单 + 2 本地子单；parentLegacy=true 时给父单挂旧桥遗留 external_ref（存量行溯源位） */
   async function seedSplitParent(db: DB, adapter: EngineAdapter, parentLegacy: boolean) {
-    await syncAgentCards(db, [{ slug: 'pm-01', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3' }]);
+    await syncAgentCards(db, [...testCards(), { slug: 'pm-01', name: '项目大脑', role: 'pm', modelRef: 'glm-5.3-flash' }]);
     const parent = await createTask(db, '大任务', '粗验收');
     if (parentLegacy) await patchTask(db, parent.id, { external_ref: 'plane:i1' });
     await engineTick(db, adapter, pmPolicy()); // PM 草案落档
@@ -590,6 +626,7 @@ describe('父单收官本地轨（桥退役）：子单全终态 → 父单纯�
 describe('军团化 M8b：知识 brief 注入', () => {
   it('adapter 提供知识能力位时，规划者与 PM 都收到 brief', async () => {
     const db = await memDb();
+    await seedBasics(db); // pm 工位绑的是 planner 卡：表里得有
     const plannerArgs: any[] = [];
     const pmArgs: any[] = [];
     const adapter = fakeAdapter({
@@ -605,6 +642,7 @@ describe('军团化 M8b：知识 brief 注入', () => {
 
   it('无知识能力位（老 adapter/无知识库）= brief 为 null，链路零变化', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const plannerArgs: any[] = [];
     const adapter = fakeAdapter({ runPlanner: async a => { plannerArgs.push(a); return { plan: '计划', summary: '完' }; } });
     const t = await createTask(db, '示例', '验收');
@@ -616,7 +654,8 @@ describe('军团化 M8b：知识 brief 注入', () => {
 describe('M13：设计评审闸（可选第四闸，前端 diff 命中触发）', () => {
   async function designDb() {
     const db = await memDb();
-    await syncAgentCards(db, [{ slug: 'designer', name: '设计师', role: 'designer', modelRef: 'glm-5.3' }]);
+    // 设计闸任务同样要过 autoAssign（planning/implementing 段）：基础三卡一并声明
+    await syncAgentCards(db, [...testCards(), { slug: 'designer', name: '设计师', role: 'designer', modelRef: 'glm-5.3-flash' }]);
     return db;
   }
   const designPolicy = (over: Record<string, unknown> = {}) => ({
@@ -815,6 +854,7 @@ describe('合并幂等闸（任务级并发保护）', () => {
 
   it('tick T0 自动合并撞闸：本拍跳过不升 P2，任务原地等下一拍', async () => {
     const db = await memDb();
+    await seedBasics(db);
     const adapter = fakeAdapter({
       mergeTask: async () => { throw new MergeInProgressError(new Date().toISOString()); },
     });

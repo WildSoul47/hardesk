@@ -105,22 +105,28 @@ describe('表定义对账：Drizzle 表定义 == 建表语句建出来的表', (
   let db: PgDb;
   afterAll(async () => { await shutdownPool(); });
 
-  it('项目 schema：十一张表的列（名/类型/可空/顺序）与索引逐一对应；建表语句里的表都有定义', async () => {
+  it('项目 schema：十三张表的列（名/类型/可空/顺序）与索引逐一对应；建表语句里的表都有定义', async () => {
     db = await openPg(':memory:');
     const expected = Object.values(db.t).map(fromDrizzle);
     const actual = await readSchema(db.d, db.schema);
     expect(diffTables(expected, actual)).toEqual([]);
     expect(ddlTables(projectDdl(db.schema)).sort()).toEqual(expected.map(t => t.table).sort());
     expect(expected.map(t => t.table)).toContain('artifacts'); // 原先漏定义的那张
+    // 2026-12-20 项目化：MCP 登记与 AR 三支柱配置搬进项目 schema
+    expect(expected.map(t => t.table)).toEqual(expect.arrayContaining(['mcp_server', 'ar_config']));
   });
 
-  it('public 全局表：Better Auth 四表 + 身份/成员/邀请/密钥/MCP/AR 七张的列与索引逐一对应；建表语句里的表都有定义', async () => {
+  it('public 全局表：Better Auth 四表 + 身份/成员/邀请/密钥四张的列与索引逐一对应；建表语句里的表都有定义', async () => {
     const expected = [...Object.values(authSchema), ...Object.values(identitySchema)].map(fromDrizzle);
     const names = new Set(expected.map(t => t.table));
     const actual = await readSchema(getIdentityDb() as unknown as ProjectDb, 'public');
     expect(diffTables(expected, actual, t => names.has(t))).toEqual([]);
     expect(ddlTables(AUTH_DDL).sort()).toEqual([...names].sort());
-    expect([...names]).toEqual(expect.arrayContaining(['hardesk_identity', 'hardesk_membership', 'hardesk_invite', 'hardesk_auth_secret', 'hardesk_mcp_server', 'hardesk_ar_provider', 'hardesk_ar_config']));
+    expect([...names]).toEqual(expect.arrayContaining(['hardesk_identity', 'hardesk_membership', 'hardesk_invite', 'hardesk_auth_secret']));
+    // 2026-12-20 项目化退役的三张表：定义与建表语句都不再有它们（pg.ts 开库时幂等 DROP，见 project-scope.test）
+    expect(names.has('hardesk_mcp_server')).toBe(false);
+    expect(names.has('hardesk_ar_provider')).toBe(false);
+    expect(names.has('hardesk_ar_config')).toBe(false);
   });
 
   it('对账器自己能红：列名/类型/可空/索引任何一处对不上都报得出来，多表少表也报', async () => {

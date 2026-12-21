@@ -109,6 +109,7 @@ describe('守卫④：后端零手写 SQL（数据层重写）', () => {
     'backend/test/schema-parity.test.ts', // 在一次性库里逐个删对象，验证建表语句与开库守卫
     'backend/test/merge-lock.test.ts', // 语句/排队有界超时、故障注入的 DDL
     'backend/test/tickTimeout.test.ts', // reserve() 占住 max:1 池的唯一连接，模拟排队超时
+    'backend/test/project-scope.test.ts', // 查系统目录，验证启动后三张实例级旧表确已删除（建表语句本身）
   ]);
   const rules: [string, RegExp][] = [
     ['引 postgres 包', /\bfrom\s+['"]postgres['"]|\brequire\(\s*['"]postgres['"]\s*\)/],

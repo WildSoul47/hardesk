@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ArSession } from '../ar.js';
 import { createArConfigStore, type ArConfigStore } from '../ar-config.js';
-import { providerKeyRef } from '../harness/provider-config.js';
+import { readProjectHarnessConfig } from '../harness/registry.js';
 import { openDb, getTask, listArtifacts, listTasks } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { engineTick, realAdapter } from '../engine.js';
 import { callerOf, createTestServer, rest, type RestResponse } from './serve-fixture.js';
-import { memoryArConfigPort, providerRow, testPillars } from './ar-config-fixture.js';
+import { memoryArConfigPort, testEnv, testPillars } from './ar-config-fixture.js';
 
 const listen = async (server: Server) => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -57,22 +57,21 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     git('init', '-b', 'master');
     git('config', 'user.email', 'ar@example.test');
     git('config', 'user.name', 'AR Test');
-    // 项目供应商只给产出流程里的 Agent 节点用；三支柱走实例级供应商，三根各用自己的模型。
-    writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'AR_TEST_KEY', models: ['m'] } } } } }));
+    // 三支柱与产出流程里的 Agent 节点都从项目自己的供应商选路（2026-12-20 项目化）：同一份模型表，各用各的模型。
+    writeFileSync(path.join(root, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'AR_TEST_KEY', models: ['m', 'm-arbp', 'm-coe', 'm-services'] } } } } }));
     git('add', 'hardesk.json');
     git('commit', '-m', 'fixture');
     vi.stubEnv('AR_TEST_KEY', 'not-a-real-key');
-    const apiKeyEnv = providerKeyRef('instance', 'local');
-    vi.stubEnv(apiKeyEnv, 'not-a-real-key');
     const pillars = testPillars(['m-arbp', 'm-coe', 'm-services']);
+    // 供应商探针照生产一样读项目 hardesk.json（key 恒可用由 testEnv 保证，真实调用走 runner 自己的 key 解析）
     const arConfig: ArConfigStore = createArConfigStore(memoryArConfigPort({
-      draft: pillars, providers: [{ ...providerRow('local', ['m-arbp', 'm-coe', 'm-services'], baseURL), apiKeyEnv }],
+      draft: pillars,
       enabled: { version: 1, pillars, verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'test' },
-    }));
+    }), root, { ...testEnv, providers: () => readProjectHarnessConfig(root, 'pi').providers });
     const db = await openDb(':memory:');
     const cfg = { repoRoot: root, baseBranch: 'master', checks: [] };
     const policy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 };
-    app = await createTestServer({ db, cfg, policy, arConfig });
+    app = await createTestServer({ db, cfg, policy, arConfig: () => arConfig });
     const c = callerOf(app);
     // 旧 REST 的 post('/ar'|`/ar/:id`) → arCreate / arAct；view 保留「不成功就带 body 报错」的断言
     const create = (data: unknown) => rest(c.arCreate({ input: data as never }));

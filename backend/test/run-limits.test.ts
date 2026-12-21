@@ -12,6 +12,7 @@ import { isRetryableRunError, retryableRunError } from '../harness/retry.js';
 import { makeRoles, type RoleRunnerSet } from '../harness/roles.js';
 import { harnessProfileOf, resolveSlot } from '../engine.js';
 import { resolveCfg } from '../config.js';
+import { writeTestProject } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 const dirs: string[] = [];
@@ -97,7 +98,8 @@ describe('卡片：props.limits 接到执行器档案', () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-limits-'));
     dirs.push(repo);
     execFileSync('git', ['init', '-b', 'master'], { cwd: repo, stdio: 'pipe' });
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.4', props }] }));
+    // 没有内置供应商：resolveCfg 校验 modelRef 绑定，配置须自带供应商（夹具供应商里有 glm-5.4）
+    writeTestProject(repo, { agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.4', props }] });
     return repo;
   };
 

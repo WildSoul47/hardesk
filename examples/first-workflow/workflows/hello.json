@@ -1,6 +1,6 @@
 {
   "name": "hello",
-  "description": "A tool-free Pi agent delivers a greeting as a document. Configure a provider in Settings → Models, then select its model on the Write Greeting node. glm-5.3-flash is a lightweight example, not a required model.",
+  "description": "A tool-free Pi agent delivers a greeting as a document. Nothing is built in: configure a model provider in this project's settings (Models: name, API URL, model list, key), then select one of its models on the Write Greeting node. glm-5.3-flash is a lightweight example, not a required model.",
   "nodes": [
     {
       "name": "Intake",

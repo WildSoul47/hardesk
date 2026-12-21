@@ -12,14 +12,26 @@ import { openDb, getAgent, syncAgentCards, DB, AgentCardDecl } from '../db.js';
 import { resolveSlot } from '../engine.js';
 import { recordHrProposal } from '../hr.js';
 import { callerOf, createTestServer } from './serve-fixture.js';
+import { TEST_PROVIDER, TEST_DEEPSEEK_PROVIDER } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
 import type { AppRouter } from '../trpc/router.js';
 
-// 动机案还原（a848d23 前):PM 卡 deepseek 轨 + plan 模式（DS key 未贴前初审降级空转的处境）
-const PM_CARD: AgentCardDecl = { slug: 'pm', name: '项目经理', role: 'pm', modelRef: 'glm-5.3', harness: 'deepseek-harness', mode: 'plan' };
+// 动机案还原（a848d23 前):PM 卡 deepseek 轨 + plan 模式（DS key 未贴前初审降级空转的处境）。
+// 没有内置供应商：卡的 modelRef 必须绑定到本项目（卡级执行器下）某家供应商的模型列表——
+// PM 卡两轨都要有模型可绑（glm-5.4 同时挂在两家测试供应商下，deepseek→pi 一键切换才过得了全链校验）。
+const PM_CARD: AgentCardDecl = { slug: 'pm', name: '项目经理', role: 'pm', modelRef: 'glm-5.4', harness: 'deepseek-harness', mode: 'plan' };
 const PLANNER_CARD: AgentCardDecl = { slug: 'planner', name: '规划者', role: 'planner', modelRef: 'glm-5.3-flash' };
-const BASE_CONF = { pm: 'pm', agents: [PM_CARD, PLANNER_CARD], relations: [] };
+const BASE_CONF = {
+  pm: 'pm',
+  agents: [PM_CARD, PLANNER_CARD],
+  relations: [],
+  harnesses: {
+    pi: { providers: { test: TEST_PROVIDER } },
+    // PM 卡的用例模型（glm-5.4 / glm-5.3-flash）在两轨供应商里都挂上：deepseek→pi 切换与 modelRef 热改都要过绑定校验
+    'deepseek-harness': { providers: { test: { ...TEST_DEEPSEEK_PROVIDER, models: ['glm-5.4', 'glm-5.3-flash'] } } },
+  },
+};
 
 function tmpRepo(): { repo: string; dbPath: string } {
   const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-card-edit-'));

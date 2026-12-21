@@ -12,7 +12,7 @@ import path from 'node:path';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { makeProjectSchema, instanceSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, schemaNameOf, type ProjectSchema } from './project-schema.js';
+import { makeProjectSchema, instanceSchema, projectDdl, grantDdl, AUTH_DDL, CREDENTIAL_DDL, LEGACY_ACL_SCOPE, LEGACY_PUBLIC_DDL, schemaNameOf, type ProjectSchema } from './project-schema.js';
 
 export const DATABASE_URL = process.env.HARDESK_DATABASE_URL ?? 'postgres://hardesk:hardesk@127.0.0.1:5433/hardesk';
 
@@ -382,7 +382,7 @@ async function migrateLegacyProjects(tx: TransactionSql): Promise<void> {
   }
 }
 
-/** public 认证表（AUTH_DDL 建的 11 张）是不是已经是终态——逐项按表定义查：表、列、声明的索引都在，且没有待迁移的旧类型
+/** public 认证表（AUTH_DDL 建的 8 张）是不是已经是终态——逐项按表定义查：表、列、声明的索引都在，且没有待迁移的旧类型
  *  （两条触发条件照抄 AUTH_DDL 里那段 DO 块）。表定义与建表语句有对账测试守着（schema-parity），清单从表定义推出来，
  *  就不会和建表语句脱节。
  *
@@ -428,8 +428,16 @@ async function initializeProjectStorage(tx: TransactionSql): Promise<void> {
   if (foreignRegistry) throw new Error('Refusing to use an unrelated PostgreSQL credential registry');
   if (!(await authSchemaIsCurrent(tx))) await tx.unsafe(AUTH_DDL);
   await tx.unsafe(CREDENTIAL_DDL);
+  // 2026-12-20 项目化退役的三张实例级表：开库引导里幂等 DROP（不迁移数据——旧东西直接删）。
+  // 每进程只跑一次：表已删后语句虽是空操作，反复上 AccessExclusiveLock 毫无意义（死锁教训见 authSchemaIsCurrent 注释）。
+  if (!legacyDropped) {
+    await tx.unsafe(LEGACY_PUBLIC_DDL);
+    legacyDropped = true;
+  }
   await migrateLegacyProjects(tx);
 }
+/** 本进程是否已经 DROP 过三张退役的 public 表（开库引导是幂等的，但删表这一步一次就够） */
+let legacyDropped = false;
 
 async function provisionProject(tx: TransactionSql, schema: string): Promise<string> {
   const role = roleOf(schema);
@@ -595,7 +603,8 @@ export function getIdentitySql() {
 
 export type IdentityDb = PostgresJsDatabase<typeof instanceSchema>;
 
-/** 实例级全局表（身份/成员/邀请、MCP 登记、AR 三支柱配置，外加 Better Auth 四表）的 Drizzle 句柄，绑 admin 池。
+/** 实例级全局表（身份/成员/邀请，外加 Better Auth 四表）的 Drizzle 句柄，绑 admin 池。
+ *  MCP 登记与 AR 三支柱配置已项目化（proj_<name> schema，经项目句柄访问）；这里只剩身份与认证。
  *  每次现取不缓存：admin 池会被 restartPools() 重建，缓存下来的句柄会绑在旧池上。表对象从 instanceSchema 直接引。 */
 export function getIdentityDb(): IdentityDb {
   return drizzle(getIdentitySql(), { schema: instanceSchema });

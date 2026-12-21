@@ -1,6 +1,6 @@
 // harness 统一运行器（Slice 7）：按 profile.harness 路由到正确的 CLI 工具。
-// 替代旧 pi.ts + zcode.ts（两个都是 spawn zcode.cjs 的假 harness）。
 // 每个 harness 的 CLI 参数构建+输出解析都在这里——adapter 文件只声明 spec。
+// 供应商只来自项目 hardesk.json：没有内置缺省，模型不在任何供应商的列表里就报错并指路。
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -10,9 +10,8 @@ import type { HarnessProfileSpec } from './prompts.js';
 import type { McpRun } from '../mcp.js';
 import { isProtectedChildEnv, projectChildEnv } from '../child-env.js';
 import { startPiMcpBridge } from './pi-mcp-bridge.js';
-import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, resolveHarnessConfig, readProjectHarnessConfig, normalizeOpenAIBaseURL } from './registry.js';
+import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, readProjectHarnessConfig, normalizeOpenAIBaseURL } from './registry.js';
 import { isThinkingLevel, thinkingLevelMap, type ThinkingLevel } from '../thinking.js';
-import { creditMultiplier } from './credits.js';
 
 /** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile */
 function spawnVector(harnessName: 'pi' | 'deepseek-harness', args: string[]): { cmd: string; args: string[] } {
@@ -141,9 +140,6 @@ export interface RunOpts {
   mcp?: McpRun;
   tools?: 'none' | 'read' | 'write'; // 手搭管线 Agent 节点的工作方式（见 runPi 注释）；缺省=内建工具全开
   planningOnly?: boolean; // Pi only: prompt on stdin, no tools, project context, or persistent session.
-  /** 显式供应商（仅 planningOnly）：实例级配置（AR 三支柱）不走项目模型设置——给谁用就是谁，
-   *  不按模型名到项目里找，也不借项目的 Key。 */
-  provider?: { name: string; baseURL: string; models: string[]; apiKeyEnv: string };
 }
 
 export interface RunResult {
@@ -159,7 +155,6 @@ export async function runHarness(opts: RunOpts, prompt: string): Promise<RunResu
     opts.mcp !== undefined || opts.attachFiles !== undefined)) {
     throw new Error('planningOnly 仅支持 Pi，tools 须为 none 或省略，不接受 mcp 或 attachFiles');
   }
-  if (opts.provider && !opts.planningOnly) throw new Error('显式供应商仅支持 planningOnly');
   if (harness === 'pi') return runPi(opts, prompt);
   if (harness === 'deepseek-harness') return runDeepSeek(opts, prompt);
   throw new Error(`未知 harness「${harness}」——可用：pi, deepseek-harness`);
@@ -178,26 +173,34 @@ function planningPiEnv(piDir: string, key: string): NodeJS.ProcessEnv {
 
 async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // 裸角色在临时目录运行，provider 始终取目标仓，不从子进程 cwd 猜。
-  // 显式供应商（实例级三支柱）只认给出的这一家；其余照旧在项目模型设置里按模型名选路。
-  const { providers } = opts.provider ? { providers: { [opts.provider.name]: opts.provider } } : readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'pi');
+  // 供应商只有一处：项目 hardesk.json 的 harnesses.pi.providers——卡、节点、AR 三支柱都按模型名在这里找；
+  // 没有内置缺省，找不到就报错并指路（不留静默兜底）。
+  const { providers } = readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'pi');
   const model = opts.profile.modelRef;
   // 绑定/凭据/档位这类配置错误重试没用：打上 PI_CONFIG，重试判定（retry.ts）据此不重试
   const configError = (message: string) => Object.assign(new Error(message), { code: 'PI_CONFIG' });
+  if (Object.keys(providers).length === 0) {
+    throw configError('本项目还没有配任何模型供应商——到项目设置的「模型」分区配一个（名字、API 地址、模型列表、钥匙）');
+  }
   const matches = Object.entries(providers).filter(([, pc]) => pc.models.includes(model));
-  if (matches.length === 0) throw configError(opts.planningOnly ? 'Pi 规划模型未在模型设置中绑定供应商' : `Pi 模型「${model}」未在模型设置中绑定供应商`);
-  if (matches.length > 1) throw configError(opts.planningOnly ? 'Pi 规划模型配置在多个供应商' : `Pi 模型「${model}」配置在多个供应商：${matches.map(([name]) => name).join('、')}`);
+  if (matches.length === 0) {
+    throw configError(`模型「${model}」不在本项目任何供应商的模型列表里——到项目设置的「模型」分区把它加进对应供应商，或把这张卡／节点换成列表里的模型`);
+  }
+  if (matches.length > 1) {
+    throw configError(`模型「${model}」同时配置在多个供应商：${matches.map(([name]) => name).join('、')}——每个模型只能属于一家供应商`);
+  }
   const [provider, pc] = matches[0];
   const key = resolveProviderKey(pc.apiKeyEnv);
-  if (!key) throw configError(opts.planningOnly ? 'Pi 规划供应商未设置 API Key，请到模型设置配置' : `Pi 供应商「${provider}」未设置 API Key，请到模型设置配置`);
-  // 思考档位（2026-12-13）：Agent 自己选的；模型声明了档位就必须在其中。实例级供应商（三支柱）不带声明，只认 Pi 的档位名。
+  if (!key) throw configError(`供应商「${provider}」还没有 API Key——到项目设置的「模型」分区给它填上`);
+  // 思考档位（2026-12-13）：Agent 自己选的；模型声明了档位就必须在其中。
   const thinking = opts.profile.thinking;
   if (thinking !== undefined && !isThinkingLevel(thinking)) throw configError(`思考档位「${String(thinking)}」无效`);
-  const declared = opts.provider ? null : (pc.thinking?.[model] ?? null);
+  const declared = pc.thinking?.[model] ?? null;
   if (thinking !== undefined && declared && !(declared as readonly string[]).includes(thinking)) {
     throw configError(`模型「${model}」的思考档位只认 ${declared.join('、')}，收到「${thinking}」`);
   }
   // 运行上限里的预算（limits.maxCredits）：跑的过程中累计用量，一到上限就终止。只在常规调用上生效——
-  // 建线（planningOnly）走实例级三支柱，卡上没有这一项。单位与成本页同口径（Pi 直连 1 token＝1 credit）。
+  // 建线（planningOnly）的支柱上没有这一项。单位与成本页同口径（Pi 直连 1 token＝1 credit）。
   const cap = opts.profile.limits?.maxCredits;
   const budget = cap !== undefined && !opts.planningOnly ? { cap, usage: { input: 0, output: 0 } } : undefined;
   const piModel: Record<string, unknown> = { id: model };
@@ -282,7 +285,8 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
         if (!turn) return 'continue';
         budget.usage.input += turn.input;
         budget.usage.output += turn.output;
-        return (budget.usage.input + budget.usage.output) / creditMultiplier('pi') > budget.cap ? 'abort' : 'continue';
+        // Pi 直连 1 token = 1 credit（旧的 zcode 加成倍率随 zcode 轨一起删除，所有执行器 1:1）
+        return (budget.usage.input + budget.usage.output) > budget.cap ? 'abort' : 'continue';
       });
     } else {
       r = await execTracked(vec.cmd, vec.args, exec, opts.planningOnly ? prompt : undefined);
@@ -475,14 +479,23 @@ export function turnUsageOf(ev: any): { input: number; output: number } | null {
 // —— DeepSeek Harness ———
 
 async function runDeepSeek(opts: RunOpts, prompt: string): Promise<RunResult> {
-  // API key 必须通过 env 传
-  const config = resolveHarnessConfig('deepseek-harness');
-  const dsConfig = config.providers.deepseek;
-  const env = projectChildEnv();
-  if (dsConfig) {
-    const key = resolveProviderKey(dsConfig.apiKeyEnv); // credentials.json 优先，env 兜底（设置页配的 key 真到 CLI）
-    if (key) env.DEEPSEEK_API_KEY = key;
+  // 供应商同样只来自项目 hardesk.json（harnesses.deepseek-harness.providers），按模型名找；没有内置缺省。
+  // API key 必须通过 env 传（credentials.json 优先，env 兜底——设置页配的 key 真到 CLI）。
+  const { providers } = readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'deepseek-harness');
+  const model = opts.profile.modelRef;
+  const configError = (message: string) => Object.assign(new Error(message), { code: 'PI_CONFIG' });
+  if (Object.keys(providers).length === 0) {
+    throw configError('本项目还没有给 DeepSeek Harness 配任何模型供应商——到项目设置的「模型」分区配一个（名字、API 地址、模型列表、钥匙）');
   }
+  const matches = Object.entries(providers).filter(([, pc]) => pc.models.includes(model));
+  if (matches.length === 0) {
+    throw configError(`模型「${model}」不在本项目 DeepSeek Harness 任何供应商的模型列表里——到项目设置的「模型」分区把它加进去，或把这张卡／节点换成列表里的模型`);
+  }
+  const [providerName, dsConfig] = matches[0];
+  const env = projectChildEnv();
+  const key = resolveProviderKey(dsConfig.apiKeyEnv);
+  if (!key) throw configError(`供应商「${providerName}」还没有 API Key——到项目设置的「模型」分区给它填上`);
+  env.DEEPSEEK_API_KEY = key;
 
   const args: string[] = ['--profile', 'headless', prompt];
 

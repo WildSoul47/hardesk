@@ -10,7 +10,8 @@ import { readyArConfig } from './ar-config-fixture.js';
 export const TEST_VIEWER: Viewer = { id: 'test-operator', name: 'test-operator', email: 'operator@example.test', isAdmin: true };
 
 // 业务路由测试不需要创建全局账号。认证本身另由 auth.test 的真实会话覆盖。
-// 同理默认三支柱已就绪：这些用例测的是别的东西；AR 与就绪闸的用例自己注入所需的存储。
+// 同理默认三支柱已就绪：这些用例测的是别的东西；AR 与就绪闸的用例自己注入所需的存储
+// （ServeOpts.arConfig 是按项目的工厂；缺省恒返回同一个已就绪的内存实现）。
 export function createTestServer(opts: ServeOpts) {
   const identity: Identity = {
     ...makeIdentity(),
@@ -18,7 +19,7 @@ export function createTestServer(opts: ServeOpts) {
     role: async () => 'approver',
     require: async () => TEST_VIEWER,
   };
-  return createHardeskServer({ ...opts, identity, arConfig: opts.arConfig ?? readyArConfig() });
+  return createHardeskServer({ ...opts, identity, arConfig: opts.arConfig ?? (() => readyArConfig()) });
 }
 
 /** createCaller 入口（批 5 REST 收口）：按 viewer 身份直接调 procedure，权限判定照常走注入的 identity。

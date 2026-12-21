@@ -46,13 +46,6 @@ export const piTailDocSchema = z.object({
   text: optionalString, content: optionalString, response: optionalString, usage: usageSchema,
 }).passthrough();
 
-// —— zcode 的 stream-json：尾行 type=result 带 response 与用量 ——
-export const zcodeResultSchema = z.object({
-  type: z.literal('result'),
-  response: z.string().min(1),
-  usage: usageSchema,
-}).passthrough();
-
 // —— Agent 的交付块（```hardesk-deliver 或等价的裸 JSON 对象）——
 /** 交付的一份产物：名称必填；正文可选；文件清单里只留字符串项 */
 export const deliveredArtifactSchema = z.object({

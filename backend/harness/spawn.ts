@@ -1,4 +1,4 @@
-// 子进程管理器（M11 自 pi.ts 泛化抽出）：pi / zcode 执行器共用的进程层。
+// 子进程管理器（M11 自 pi.ts 泛化抽出）：各执行器（pi、deepseek-harness）共用的进程层。
 // 血训（C-001/P-002）一条不少地带走：
 // ① 裸 spawn：execFile 异步路径与 node CLI agent 子进程组合必挂（零输出零退出）
 // ② stdout 32MB / stderr 1MB 上限（防事件流爆内存）

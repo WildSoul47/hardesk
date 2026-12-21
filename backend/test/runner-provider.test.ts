@@ -15,11 +15,16 @@ function project(duplicate = false, apiKeyEnv = 'TEST_RELAY_KEY') {
   dirs.push(repoRoot);
   vi.stubEnv('HARDESK_CREDENTIALS', path.join(repoRoot, 'credentials.json'));
   vi.stubEnv('TEST_RELAY_KEY', 'fixture-key');
+  vi.stubEnv('TEST_DEEPSEEK_KEY', 'fixture-deepseek-key');
   const provider = { baseURL: 'http://127.0.0.1:9001', apiKeyEnv, models: ['relay-model'] };
-  writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: {
-    relay: provider,
-    ...(duplicate ? { other: { ...provider, baseURL: 'http://127.0.0.1:9002' } } : {}),
-  } } } }));
+  writeFileSync(path.join(repoRoot, 'hardesk.json'), JSON.stringify({ harnesses: {
+    pi: { providers: {
+      relay: provider,
+      ...(duplicate ? { other: { ...provider, baseURL: 'http://127.0.0.1:9002' } } : {}),
+    } },
+    // 供应商没有内置缺省了：deepseek-harness 轨也要项目自己配（钥匙独立，env 断言才分得清谁发的）
+    'deepseek-harness': { providers: { relay: { baseURL: 'http://127.0.0.1:9001', apiKeyEnv: 'TEST_DEEPSEEK_KEY', models: ['relay-model'] } } },
+  } }));
   return repoRoot;
 }
 
@@ -184,16 +189,11 @@ describe('思考档位（2026-12-13）', () => {
     expect(exec).not.toHaveBeenCalled();
   });
 
-  it('模型没声明档位：任何 Pi 档位都放行，映射表给全档位；实例级供应商（三支柱）不按项目声明拦', async () => {
+  it('模型没声明档位：任何 Pi 档位都放行，映射表给全档位（实例级供应商已删——供应商只来自项目，声明了就按项目拦）', async () => {
     const bare = declared();
     const seen = capture();
     await runHarness({ cwd: bare, repoRoot: bare, profile: { ...profile, thinking: 'medium' }, planningOnly: true }, 'x');
     expect(seen[0]!.model).toEqual({ id: 'relay-model', reasoning: true, thinkingLevelMap: expect.objectContaining({ medium: 'medium', max: 'max' }) });
-    const strict = declared({ 'relay-model': ['low'] });
-    exec.mockClear();
-    await expect(runHarness({ cwd: strict, repoRoot: strict, planningOnly: true, provider: { name: 'inst', baseURL: 'http://127.0.0.1:9001', models: ['relay-model'], apiKeyEnv: 'TEST_RELAY_KEY' },
-      profile: { ...profile, thinking: 'medium' } }, 'x')).resolves.toMatchObject({ text: 'ok' });
-    expect(exec).toHaveBeenCalledOnce();
   });
 });
 

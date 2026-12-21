@@ -31,8 +31,6 @@ const workflowSlotsSchema = z.object({
   humanGates: z.array(z.string()).optional(),
 }).catchall(z.json());
 
-export const HARNESS_KEYS = ['pi', 'zcode'] as const;
-
 export const hardeskConfigSchema = z.object({
   baseBranch: z.string().optional(),
   /** 门禁命令。没写＝按 package.json 取缺省；写了（空数组也算）＝照写。元素须非空由 resolveChecks 查 */
@@ -51,9 +49,8 @@ export const hardeskConfigSchema = z.object({
   proposerDailyCap: z.number().optional(),
   proposerFuseRounds: z.number().optional(),
   proposerFuseFails: z.number().optional(),
-  harness: z.enum(HARNESS_KEYS, { error: (issue) => `字段只认 "pi" 或 "zcode"（收到 ${JSON.stringify(issue.input)}）` }).optional(),
-  /** 组织关系：规则在 relations.ts 的 parseRelations（报错带关系名） */
-  relations: z.array(z.json()).optional(),
+  // 组织关系不再住在 hardesk.json（2026-12-20 项目化）：搬去项目根的独立文件 relations.json，
+  // 形状见 shared/schemas/relations.ts（relationsFileSchema）；读写都走 relations.ts 的那对函数。
   /** 登记命令：只定型不校验——parseCommands 用同一份 schema 校验，消息里自带「hardesk.json commands」的位置 */
   commands: z.custom<z.output<typeof projectCommandsSchema>>(() => true).optional(),
   harnesses: z.record(z.string(), z.object({ providers: z.record(z.string(), providerNodeSchema).optional() }).catchall(z.json())).optional(),

@@ -1,13 +1,15 @@
 // Agent 卡注册表（军团化地基）测试：DDL 幂等 / 声明式同步 upsert+local 保留 /
-// 默认三卡种子幂等 / props JSON 往返 / HarnessAdapter DI 委托 / resolveCfg 落表（CLI 集成冒烟）。
+// 新项目空白起步（2026-12-20：不再种默认三卡）/ props JSON 往返 / HarnessAdapter DI 委托 / resolveCfg 落表（CLI 集成冒烟）。
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { and, eq, sql } from 'drizzle-orm';
-import { openDb, syncAgentCards, listAgents, getAgent, defaultAgentCards, type AgentCardDecl, type DB } from '../db.js';
+import { openDb, syncAgentCards, listAgents, getAgent, type AgentCardDecl, type DB } from '../db.js';
+import { seedAgentDecls } from '../harness/provider-config.js';
 import { createHarness } from '../harness/adapter.js';
+import { writeTestProject, testCards } from './project-fixture.js';
 import { shutdownPool } from '../db/pg.js';
 
 afterAll(async () => { await shutdownPool(); });
@@ -49,14 +51,14 @@ describe('agents 表 DDL 与同步', () => {
     await db.close();
   });
 
-  it('默认三卡：空表+无声明→种子一次；再跑幂等', async () => {
+  it('新项目空白起步：无内置默认卡——syncAgentCards(db, []) 后表 0 行；seedAgentDecls 无声明无卡返回 null', async () => {
     const { db } = await tmpDb();
-    await syncAgentCards(db, []);
-    const roles = (await listAgents(db)).map(a => a.role).sort();
-    expect(roles).toEqual(['implementer', 'planner', 'reviewer']);
-    expect((await getAgent(db, 'implementer'))?.model_ref).toBe(defaultAgentCards().find(c => c.slug === 'implementer')!.modelRef);
-    await syncAgentCards(db, []); // 第二拍：表非空→跳过
-    expect((await listAgents(db)).length).toBe(3);
+    await syncAgentCards(db, []); // 以前这里会种默认三卡；现在没有任何内置卡
+    expect(await listAgents(db)).toEqual([]);
+    await syncAgentCards(db, []); // 再拍：同样为空（不存在「表非空→跳过」的种子逻辑了）
+    expect((await listAgents(db)).length).toBe(0);
+    // 军团声明补种：库里也没有 declared 卡（新项目空白起步）→ null，不落任何默认卡
+    expect(await seedAgentDecls({}, db)).toBeNull();
     await db.close();
   });
 
@@ -99,15 +101,16 @@ describe('resolveCfg 声明式落表（CLI 集成冒烟）', () => {
   it('hardesk.json agents 段 → agent list 输出含声明卡', () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-cfg-test-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true }); // resolveCfg 只探 .git 存在性
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
+    // 供应商没有内置缺省：模型绑定校验要求卡用的模型在本项目某家供应商的列表里（夹具带测试供应商）
+    writeTestProject(repo, {
       agents: [{ slug: 'scout-01', name: '侦察员', role: 'scout', modelRef: 'glm-5.3-flash' }],
-    }));
+    });
     const tsxCli = path.resolve('node_modules', 'tsx', 'dist', 'cli.mjs');
     const entry = path.resolve('backend', 'cli.ts');
     const r = spawnSync(process.execPath, [tsxCli, entry, 'agent', 'list', '--repo', repo], { encoding: 'utf8', timeout: 60_000 });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('scout-01');
-    expect(r.stdout).not.toContain('planner'); // 声明了 agents 段=全自定义团队，不混入默认三卡（计划语义）
+    expect(r.stdout).not.toContain('planner'); // 声明了 agents 段=全自定义团队，不混入别的卡（计划语义）
     rmSync(repo, { recursive: true, force: true });
   }, 90_000);
 });
@@ -125,11 +128,11 @@ describe('卡生命周期（M12：declared 不再声明→删；local 永不动�
     await db.close();
   });
 
-  it('declared=[]（未声明 agents 段）不触发清仓——默认三卡存活', async () => {
+  it('declared=[]（未声明 agents 段）不触发清仓——已在表里的卡存活', async () => {
     const { db } = await tmpDb();
-    await syncAgentCards(db, []); // 种默认三卡
-    await syncAgentCards(db, []); // 第二拍：不删
-    expect((await listAgents(db)).length).toBe(3);
+    await syncAgentCards(db, testCards().slice(0, 2)); // 先声明两张（planner/implementer）
+    await syncAgentCards(db, []); // 未声明 agents 段=「回默认」不是「清仓」：什么都不删
+    expect((await listAgents(db)).length).toBe(2);
     await db.close();
   });
 });
