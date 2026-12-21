@@ -38,9 +38,9 @@ export interface RoleRunnerSet {
 }
 
 /** 可用的执行器：pi 与 DeepSeek Harness（dsh）。zcode 轨已退役（2026-12-20 删除）。 */
-export type HarnessKind = 'pi' | 'deepseek-harness';
+export type HarnessKind = 'pi' | 'dsh';
 
-const HARNESS_NAMES: readonly string[] = ['pi', 'deepseek-harness'];
+const HARNESS_NAMES: readonly string[] = ['pi', 'dsh'];
 
 function pickRun(runs: RoleRunnerSet, defaultKind: HarnessKind, profile: HarnessProfileSpec): RoleRun {
   const kind = profile.harness ?? defaultKind;
@@ -212,13 +212,13 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
     /** 手搭管线 Agent 节点（2026-12-04）：按节点的工作方式执行，最后一条消息是交付块。
      *  执行器没跑完（超时/供应商故障）交回引擎，由它停下等人（用户不要无限循环）；节点上配了运行上限的重试次数
      *  （limits.maxRetries）时，可重试的失败由 makePicker 先自动重跑那么多次，耗尽才回到这里。 */
-    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; access: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }> {
-      const { prompt, profile, cwd, access, mcp } = params;
+    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }> {
+      const { prompt, profile, cwd, tools, mcp } = params;
       try {
         const r = await run(prompt, {
           cwd,
-          timeoutMs: access === 'none' ? AGENT_NONE_TIMEOUT_MS : access === 'read' ? AGENT_READ_TIMEOUT_MS : IMPL_TIMEOUT_MS,
-          profile, bare: access === 'none', tools: access, mcp,
+          timeoutMs: tools === 'none' ? AGENT_NONE_TIMEOUT_MS : tools === 'read' ? AGENT_READ_TIMEOUT_MS : IMPL_TIMEOUT_MS,
+          profile, bare: tools === 'none', tools, mcp,
         });
         return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn };
       } catch (err) {
@@ -465,7 +465,7 @@ export interface Roles {
   planner(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; scoutBrief?: string; knowledgeBrief?: string; mcp?: McpRun }): Promise<PlannerResult>;
   scout(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; repoRoot: string }): Promise<{ brief: string; usage: { input: number; output: number }; halt?: string }>;
   /** 手搭管线 Agent 节点：执行一次，返回交付结果（deliver/ask/missing/failed 四种） */
-  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; access: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
+  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
   pm(params: { task: HarnessTaskSpec; profile: HarnessProfileSpec; knowledgeBrief?: string; workflows?: { file: string; name: string; description: string }[] }): Promise<{ decision: { action: 'pass' | 'split' | 'reject'; fit: 'routed' | 'novel'; reason: string; subtasks: { title: string; acceptanceCriteria: string }[]; workflow?: string }; usage: { input: number; output: number }; halt?: string }>;
   askCard(params: { question: string; context: string; profile: HarnessProfileSpec }): Promise<{ answer: string; usage: { input: number; output: number } }>;
   knowledgeDraft(params: { task: HarnessTaskSpec; material: string; profile: HarnessProfileSpec }): Promise<{ draft: { file: 'decisions' | 'pitfalls' | 'conventions' | ''; scope: 'project' | 'global' | 'agent'; title: string; body: string }; usage: { input: number; output: number } }>;

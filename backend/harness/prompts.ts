@@ -15,7 +15,7 @@ export interface HarnessProfileSpec {
   domain: string;
   modelRef: string;
   systemPrompt?: string; // Agent 卡 props.systemPrompt（军团化 M1）：卡主人设，前置注入
-  harness?: string; // 卡级执行器（'pi' | 'deepseek-harness'）；不写＝pi
+  harness?: string; // 卡级执行器（'pi' | 'dsh'）；不写＝pi
   thinking?: string; // 思考档位（2026-12-13）：这个 Agent 自己选的，如 'low'；没选＝执行器的缺省
   params?: Record<string, unknown>; // Slice 6a：模型参数，随 profile 带着传；目前没有执行器读它（规格第二步甲档接通）
   limits?: RunLimits; // 运行上限：预算（maxCredits）在 runner 里边跑边盯，重试（maxRetries）在 makePicker 里做
@@ -219,7 +219,7 @@ export function agentNodePrompt(args: {
   task: HarnessTaskSpec;
   nodeName: string;
   instruction: string;
-  access: 'none' | 'read' | 'write';
+  tools: 'none' | 'read' | 'write';
   systemPrompt?: string;
   outlets: string[];
   delivers: { name: string; kind: string }[];
@@ -241,10 +241,10 @@ export function agentNodePrompt(args: {
     none: '你没有任何工具，只能根据下面收到的产物作答。',
     read: '你可以读当前工作区里的文件，但不能修改任何文件。',
     write: '你在本任务的独立工作区里工作，可以读写文件、运行命令。做完不用自己提交，引擎会替你把改动提交，并留一份「本步改动」给下游。',
-  }[args.access];
+  }[args.tools];
   const deliverSpec = [
     `- 文档（doc）：{"name": "名称", "content": "正文"}`,
-    `- 文件（file）：{"name": "名称", "files": ["工作区内的相对路径"]}${args.access === 'write' ? '，路径必须真实存在' : ''}`,
+    `- 文件（file）：{"name": "名称", "files": ["工作区内的相对路径"]}${args.tools === 'write' ? '，路径必须真实存在' : ''}`,
     `- 命令输出（log）：{"name": "名称", "content": "文本"}`,
   ].join('\n');
   return `你是 Hardesk 流程里「${args.nodeName}」这一步的 Agent。上游把事情交到你这里；做完后你要明确交出产物，流程才会往下走。

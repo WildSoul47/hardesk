@@ -8,6 +8,8 @@ export interface ContractErrorExtra {
   errors?: string[];
   reason?: string;
   problems?: unknown;
+  /** 版本冲突时库里的当前版本号（Agent 库的保存） */
+  currentVersion?: number;
 }
 
 export class ContractError extends Error {

@@ -13,7 +13,7 @@ import { shutdownPool } from '../db/pg.js';
 afterAll(async () => { await shutdownPool(); });
 
 async function memDb(): Promise<DB> { return openDb(':memory:'); }
-// 有供应商的仓（夹具：pi 与 deepseek-harness 各一家测试供应商）；analyze 要求项目至少配了一家
+// 有供应商的仓（夹具：pi 与 dsh 各一家测试供应商）；analyze 要求项目至少配了一家
 const providerRepo = () => { const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-hr-')); writeTestProject(repo); return repo; };
 const clean = async (repo: string, db: DB) => { rmSync(repo, { recursive: true, force: true }); await db.close(); };
 const proposal = (analysis: string): HrAnalysisResult => ({

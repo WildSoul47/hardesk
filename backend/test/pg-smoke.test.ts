@@ -37,12 +37,13 @@ describe('PG 地基（批 0 冒烟）', () => {
       ORDER BY table_name`) as unknown as { table_name: string }[];
     expect(authTables.map(r => r.table_name)).toEqual(['account', 'session', 'user', 'verification']);
 
-    // 项目表建齐，包括手搭产物和 AR 建线会话；2026-12-20 项目化又各落一份 MCP 登记（mcp_server）与 AR 三支柱配置（ar_config）。
+    // 项目表建齐，包括手搭产物和 AR 建线会话；2026-12-20 项目化又各落一份 MCP 登记（mcp_server）与 AR 三支柱配置（ar_config）；
+    // 2026-12-21 Agent 库的版本快照（agent_versions）与归档状态（agent_archive）。
     const projTables = (await db.sql`
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = ${db.schema} ORDER BY table_name`) as unknown as { table_name: string }[];
     expect(projTables.map(r => r.table_name)).toEqual(
-      ['agents', 'ar_config', 'ar_sessions', 'artifacts', 'briefs', 'escalations', 'events', 'mcp_server', 'operations', 'profiles', 'proposals', 'settings', 'tasks']);
+      ['agent_archive', 'agent_versions', 'agents', 'ar_config', 'ar_sessions', 'artifacts', 'briefs', 'escalations', 'events', 'mcp_server', 'operations', 'profiles', 'proposals', 'settings', 'tasks']);
 
     // 幂等：重开不炸
     const again = await openPg(project);

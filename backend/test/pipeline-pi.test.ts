@@ -19,6 +19,8 @@ afterEach(() => { vi.unstubAllEnvs(); for (const t of tmps.splice(0)) rmSync(t, 
 afterAll(async () => { await shutdownPool(); });
 
 const N = (name: string, type: string, parameters: Record<string, unknown> = {}) => ({ name, type, typeVersion: 1, position: [0, 0], parameters });
+/** 可改工作区的内联 Agent：模型 m、内置工具集、行为档 implement（旧的 access:'write' 写法翻到 Agent 定义上） */
+const writerAgent = (extra: Record<string, unknown> = {}) => ({ type: 'inline', name: '写手', model: { id: 'm' }, harness: 'pi', mode: 'implement', tools: [{ type: 'builtin' }], ...extra });
 const DELIVER = (files: string[]) => ({ role: 'assistant', content: `\`\`\`hardesk-deliver\n{"summary": "写好了", "artifacts": [{"name": "成果", "files": [${files.map(f => JSON.stringify(f)).join(', ')}]}]}\n\`\`\`` });
 const toolCall = (file: string, content = `hello from ${file}\n`) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${file.replace(/\W/g, '')}`, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: file, content }) } }] });
 
@@ -115,7 +117,7 @@ describe('手搭管线 × 真实 Pi', () => {
       name: 'p',
       nodes: [
         N('进件', 'hardesk.station.intake'),
-        N('写手', 'hardesk.station.agent', { instruction: '在仓库根写 out.txt', modelRef: 'm', access: 'write', delivers: [{ name: '成果', kind: 'file' }] }),
+        N('写手', 'hardesk.station.agent', { instruction: '在仓库根写 out.txt', agent: writerAgent(), delivers: [{ name: '成果', kind: 'file' }] }),
         N('检查', 'hardesk.gate.script', { command: command.name, outputs: ['flow:通过', 'reject:失败'] }),
         N('合并', 'hardesk.gate.merge'),
         N('完成', 'hardesk.station.done'),
@@ -169,7 +171,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
     try {
       const repo = pilot(baseURL, [
         N('进件', 'hardesk.station.intake'),
-        N('写手', 'hardesk.station.agent', { instruction: '写两个文件再交付', modelRef: 'm', access: 'write', delivers: [{ name: '成果', kind: 'file' }], limits: { maxCredits: 1500 } }),
+        N('写手', 'hardesk.station.agent', { instruction: '写两个文件再交付', agent: writerAgent({ limits: { maxCredits: 1500 } }), delivers: [{ name: '成果', kind: 'file' }] }),
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');
@@ -204,7 +206,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
     try {
       const repo = pilot(baseURL, [
         N('进件', 'hardesk.station.intake'),
-        N('写手', 'hardesk.station.agent', { instruction: '写一个文件', modelRef: 'm', access: 'write', delivers: [{ name: '成果', kind: 'file' }], limits: { maxRetries: 2 } }),
+        N('写手', 'hardesk.station.agent', { instruction: '写一个文件', agent: writerAgent({ limits: { maxRetries: 2 } }), delivers: [{ name: '成果', kind: 'file' }] }),
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');
@@ -225,7 +227,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
     try {
       const repo = pilot(baseURL, [
         N('进件', 'hardesk.station.intake'),
-        N('写手', 'hardesk.station.agent', { instruction: '写一个文件', modelRef: 'm', access: 'write', delivers: [{ name: '成果', kind: 'file' }] }),
+        N('写手', 'hardesk.station.agent', { instruction: '写一个文件', agent: writerAgent(), delivers: [{ name: '成果', kind: 'file' }] }),
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');

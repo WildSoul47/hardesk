@@ -28,8 +28,10 @@ function repo(files: Record<string, unknown>): string {
 const N = (name: string, type: string, parameters: Record<string, unknown> = {}): WorkflowNode => ({ name, type, typeVersion: 1, position: [0, 0], parameters });
 const INTAKE = () => N('进件', 'hardesk.station.intake');
 const DONE = () => N('完成', 'hardesk.station.done');
+/** 一个不带工具的 Agent：交一份文档《<名>稿》（旧的平铺字段已归 Agent 定义：内联写法，行为档 ask＝只读不带工具） */
 const agent = (name: string, extra: Record<string, unknown> = {}) => N(name, 'hardesk.station.agent', {
-  instruction: `做 ${name}`, modelRef: 'm1', access: 'none', delivers: [{ name: `${name}稿`, kind: 'doc' }], ...extra,
+  instruction: `做 ${name}`, delivers: [{ name: `${name}稿`, kind: 'doc' }],
+  agent: { type: 'inline', name, model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] }, ...extra,
 });
 const to = (...names: string[]) => ({ main: names.map(node => [{ node, type: 'main', index: 0 }]) });
 const doc = (nodes: WorkflowNode[], connections: Record<string, unknown>) => ({ name: 'p', nodes, connections });
@@ -41,7 +43,7 @@ function fake(seen: AgentNodeArgs[]): EngineAdapter {
     prepareWorktree: async () => '/wt/task', taskDiff: async () => '', commitWorktree: async () => {},
     runSelfCheck: async () => ({ passed: true, detail: '绿' }), runRerun: async () => ({ passed: true, detail: '绿' }),
     unmergedChanges: async () => false, missingPaths: async () => [], stepBegin: async () => 'base', stepEnd: async () => null,
-    runAgentNode: async (a: AgentNodeArgs) => { seen.push(a); return ok(`${a.node.name}稿`); },
+    runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { seen.push(a); return ok(`${a.node.name}稿`); },
     runScript: async () => ({ passed: true, log: 'ok' }),
     runPlanner: async () => { throw new Error('不应走老开发线'); },
     runImplementer: async () => { throw new Error('不应走老开发线'); },

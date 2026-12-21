@@ -79,7 +79,7 @@ describe('checkProjectProviders（红：无文件/没配供应商/模型表空/�
     const conf = JSON.stringify({
       harnesses: {
         pi: { providers: { empty: { apiKeyEnv: 'K1', baseURL: 'http://127.0.0.1:9/v1', models: [] } } },
-        'deepseek-harness': { providers: { ds: { models: ['d1'] } } },
+        'dsh': { providers: { ds: { models: ['d1'] } } },
       },
     });
     const r = checkProjectProviders('/fake/repo', {
@@ -89,7 +89,7 @@ describe('checkProjectProviders（红：无文件/没配供应商/模型表空/�
     });
     expect(r.ok).toBe(false);
     expect(r.detail).toContain('pi/empty 的模型列表是空的');
-    expect(r.detail).toContain('deepseek-harness/ds 还没有钥匙');
+    expect(r.detail).toContain('dsh/ds 还没有钥匙');
     expect(r.detail).not.toContain('sk-x'); // 只判有没有，不回显钥匙
   });
 
@@ -97,7 +97,7 @@ describe('checkProjectProviders（红：无文件/没配供应商/模型表空/�
     const conf = JSON.stringify({
       harnesses: {
         pi: { providers: { test: { apiKeyEnv: 'K1', models: ['a', 'b'] } } },
-        'deepseek-harness': { providers: { ds: { apiKeyEnv: 'K2', models: ['d1'] } } },
+        'dsh': { providers: { ds: { apiKeyEnv: 'K2', models: ['d1'] } } },
       },
     });
     const r = checkProjectProviders('/fake/repo', {
@@ -108,7 +108,7 @@ describe('checkProjectProviders（红：无文件/没配供应商/模型表空/�
     expect(r.ok).toBe(true);
     expect(r.detail).toContain('模型供应商 2 家');
     expect(r.detail).toContain('pi/test（2 个模型）');
-    expect(r.detail).toContain('deepseek-harness/ds（1 个模型）');
+    expect(r.detail).toContain('dsh/ds（1 个模型）');
   });
 });
 

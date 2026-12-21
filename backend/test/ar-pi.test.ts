@@ -38,7 +38,8 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     const result = diagnose ? { message: `只读复诊：${role}` } : role === 'arbp'
       ? (answer ? { message: '按决定只交稿；请 CoE 补证据撰稿节点并接好线。' } : null)
       : role === 'coe' ? (answer ? { message: '根据决定加入证据稿件并接好线。', nodes: [
-        node('证据撰稿', 'hardesk.station.agent', 160, { instruction: '交付 SEO 证据稿，不发布。', modelRef: 'm', access: 'none', delivers: [{ name: '证据稿', kind: 'doc' }] }).value ],
+        node('证据撰稿', 'hardesk.station.agent', 160, { instruction: '交付 SEO 证据稿，不发布。', delivers: [{ name: '证据稿', kind: 'doc' }],
+          agent: { type: 'inline', name: '证据撰稿', model: { id: 'm' }, harness: 'pi', mode: 'ask', tools: [] } }).value ],
         wires: [{ from: '进件', index: 0, to: '证据撰稿' }, { from: '证据撰稿', index: 0, to: '完成' }],
       } : { message: '等待交付边界决定，附议 ARBP 的提问。', echoes: ['arbp:delivery'] })
       : role === 'services' ? { message: '不需要 CMS 权限。', changes: [node('完成', 'hardesk.station.done', 320)] } : null;

@@ -28,7 +28,7 @@ type TestProvider = { apiKeyEnv: string; baseURL: string; models: string[]; thin
 export function testHarnesses(): Record<string, { providers: Record<string, TestProvider> }> {
   return {
     pi: { providers: { test: { ...TEST_PROVIDER, thinking: { ...TEST_PROVIDER.thinking } } } },
-    'deepseek-harness': { providers: { test: { ...TEST_DEEPSEEK_PROVIDER } } },
+    'dsh': { providers: { test: { ...TEST_DEEPSEEK_PROVIDER } } },
   };
 }
 

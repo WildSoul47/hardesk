@@ -196,7 +196,7 @@ describe('harnessProbe：未保存 provider 先测后存', () => {
       const noUrl = await post(base, '/harness/probe', { harness: 'pi', provider: 'relay', apiKey: KEY });
       expect(noUrl.status).toBe(400);
       expect(noUrl.json.error).toContain('须同时提供 baseURL 与 apiKey');
-      const other = await post(base, '/harness/probe', { harness: 'deepseek-harness', provider: 'relay', baseURL: url, apiKey: KEY });
+      const other = await post(base, '/harness/probe', { harness: 'dsh', provider: 'relay', baseURL: url, apiKey: KEY });
       expect(other.status).toBe(400);
       expect(other.json.error).toContain('无 provider');
       expect(up.hits).toHaveLength(0); // 已存 key 绝不回落外发；缺项一律不发
@@ -274,7 +274,7 @@ describe('harnessProvidersSave：落库', () => {
           legacy: { apiKeyEnv: 'LEGACY_KEY', baseURL: DEAD, models: ['legacy-model'], note: 'keep-me' },
           relay: { apiKeyEnv: 'HARDESK_GLM_KEY', apiKey: 'plaintext-oops', baseURL: DEAD, models: ['relay-model'] },
         } },
-        'deepseek-harness': { providers: { deepseek: { models: ['deepseek-v4-pro'] } } },
+        'dsh': { providers: { deepseek: { models: ['deepseek-v4-pro'] } } },
       },
     };
     const { repo, dbPath } = tmpRepo(conf);
@@ -287,7 +287,7 @@ describe('harnessProvidersSave：落库', () => {
     expect(onDisk.harnesses.pi.providers.relay).toEqual({ baseURL: DEAD, models: ['relay-model'], apiKeyEnv: providerKeyRef(db.schema, 'relay') }); // 明文 apiKey 字段已清
     expect(onDisk.harnesses.pi.providers.zhipu).toEqual(conf.harnesses.pi.providers.zhipu); // 别人的改动原样
     expect(onDisk.harnesses.pi.providers.legacy).toEqual(conf.harnesses.pi.providers.legacy);
-    expect(onDisk.harnesses['deepseek-harness']).toEqual(conf.harnesses['deepseek-harness']);
+    expect(onDisk.harnesses['dsh']).toEqual(conf.harnesses['dsh']);
     expect(onDisk.agents).toEqual(conf.agents); // 已有声明不补种不改动
     expect(onDisk.baseBranch).toBe('main');
     expect(onDisk.checks).toEqual(['pnpm typecheck']);

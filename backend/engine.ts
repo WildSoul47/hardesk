@@ -25,6 +25,8 @@ import { evaluateMergeTier, changedFilesFromDiff, globMatch } from './risk.js';
 import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings } from './skills.js';
 import { readAgentMemory, appendAgentMemory } from './memory.js';
 import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, humanSpecOf, stepChangesName, type WorkflowDoc } from './workflow.js';
+import { resolveNodeAgent } from './workflow-project.js';
+import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, type AgentDefinition } from '../shared/schemas/agentDef.js';
 import { openMcpRun } from './mcp.js';
 import { readProjectCommands } from './config.js';
 import {
@@ -310,7 +312,8 @@ export interface EngineAdapter {
     diff: string;
   }): Promise<IntegrationVerdict>;
   /** 手搭管线（2026-12-04）：Agent 节点执行一次（可选）。引擎负责输入、核对交付、落产物和推进；适配器只跑执行器 */
-  runAgentNode?(args: AgentNodeArgs): Promise<AgentNodeRun>;
+  /** 跑一个 Agent 节点：agent 是解析好的那份定义（内联原样／引用读库／引用并覆盖已合并） */
+  runAgentNode?(args: AgentNodeArgs, agent: AgentDefinition): Promise<AgentNodeRun>;
   /** 手搭管线：在工作区里跑一条登记的命令 */
   runScript?(args: { command: { name: string; command: string; cwd?: string }; worktreePath: string }): Promise<{ passed: boolean; log: string }>;
   /** Agent 交付的文件里哪些路径在工作区不存在（缺省=不核对） */
@@ -380,6 +383,22 @@ export function harnessProfileOf(p: SlotSpec, overrides: Partial<HarnessProfileS
 /** 解析工位卡：agents 表优先（含 hardesk.json 声明），缺则代码默认卡兜底
  *  （声明式全自定义团队没种默认卡也能解析），再缺=配置错误抛人话。
  *  Slice 2.8：带 repoRoot 时富化——pinned 技能正文与模式档提示拼进 systemPrompt（hub SkillContextProvider 同款）。 */
+/** Agent 节点的运行档案：从解析出的 Agent 定义来——模型、推理强度、模型参数、执行器、运行上限 */
+export function agentProfileOf(nodeName: string, agent: AgentDefinition): HarnessProfileSpec {
+  return {
+    name: agent.name || nodeName, role: 'agent', domain: 'general', modelRef: agent.model.id, harness: agent.harness,
+    ...(agent.model.effort ? { thinking: agent.model.effort } : {}),
+    ...(agent.model.params && Object.keys(agent.model.params).length ? { params: agent.model.params } : {}),
+    ...(agent.limits && Object.keys(agent.limits).length ? { limits: agent.limits } : {}),
+  };
+}
+
+/** 行为档推出的工具预设怎么落到执行器上：没带内置工具集＝不带工具；plan／ask＝只读；auto／implement＝读写 */
+export function presetToolsOf(agent: AgentDefinition): 'none' | 'read' | 'write' {
+  if (builtinEntryOf(agent) === undefined) return 'none';
+  return agent.mode === 'plan' || agent.mode === 'ask' ? 'read' : 'write';
+}
+
 export async function resolveSlot(db: DbHandle, slug: string, repoRoot?: string): Promise<SlotSpec> {
   const enrich = (s: SlotSpec, a: AgentRow | undefined): SlotSpec => {
     if (!a || !repoRoot) return s;
@@ -1213,10 +1232,18 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
         }
         const now = (await getTask(db, taskId))!;
         if (now.status !== 'implementing') await transitionTask(db, taskId, 'implementing');
-        const spec = agentSpecOf(node);
+        // 站的是谁：内联原样、引用读库、引用并覆盖按字段整体替换。保存时查过；这里再解析一遍，防库里后来变了（归档、改版、删了）
+        const resolved = await resolveNodeAgent(db, cfg?.repoRoot ?? process.cwd(), node);
+        if (!resolved.ok) {
+          await holdForHuman(db, taskId, 'flow_broken', `「${node.name}」的 Agent 用不了：${resolved.problems.join('；')}`, { station: node.name, problems: resolved.problems });
+          result.awaitingHuman += 1;
+          return;
+        }
+        const agent = resolved.resolved.agent;
+        const writes = agentWritesWorkspace(agent);
         const { held } = await runAgentStep({
-          db, task: now, doc, workflow: ctx.file, node,
-          run: a => adapter.runAgentNode!(a),
+          db, task: now, doc, workflow: ctx.file, node, writesWorkspace: writes,
+          run: a => adapter.runAgentNode!(a, agent),
           missingFiles: adapter.missingPaths ? files => adapter.missingPaths!(taskId, files) : undefined,
           before: adapter.stepBegin ? () => adapter.stepBegin!(taskId) : undefined,
           afterDeliver: async (check, startedFrom) => {
@@ -1224,7 +1251,7 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
             for (const a of check.artifacts) {
               ids.push((await insertArtifact(db, { taskId, name: a.name, kind: a.kind, producer: node.name, content: a.content ?? null, files: a.files ?? null })).id);
             }
-            if (spec.access === 'write' && adapter.stepEnd) {
+            if (writes && adapter.stepEnd) {
               const diff = await adapter.stepEnd(taskId, startedFrom, `${task.title.slice(0, 60)}（${node.name}）`);
               if (diff) ids.push((await insertArtifact(db, { taskId, name: stepChangesName(node.name), kind: 'diff', producer: node.name, content: diff.slice(0, STEP_DIFF_MAX) })).id);
             }
@@ -1881,42 +1908,49 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       return { passed: r.passed, comments: r.comments, retryable: r.retryable };
     },
     // —— 手搭管线（2026-12-04）：Agent 节点与脚本节点 ——
-    async runAgentNode(args) {
+    async runAgentNode(args, agent) {
       const node = args.node;
       const spec = agentSpecOf(node);
       const task = (await getTask(db, args.taskId))!;
       const wtPath = taskWorktreePath(cfg, args.taskId);
-      // 可改工作区的节点必须有任务自己的工作区；读/不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
+      const writes = agentWritesWorkspace(agent);
+      const tools = presetToolsOf(agent);
+      // 可改工作区的节点必须有任务自己的工作区；只读／不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
       let cwd = cfg.repoRoot;
-      if (spec.access === 'write') {
+      if (writes) {
         const wt = await ensureTaskWorktree(cfg, args.taskId);
         await updateTask(db, args.taskId, { branch: wt.branch });
         cwd = wt.path;
       } else if (task.branch && existsSync(wtPath)) {
         cwd = wtPath;
       }
-      const bindings = normalizeBindings(spec.skills);
-      const memory = readAgentMemory(cfg.repoRoot, encodeURIComponent(`${args.workflow}/${node.name}`));
-      const systemPrompt = [spec.systemPrompt, pinnedSkillPrompt(skillsCache, bindings), memory ? `【这个节点的经验】\n${memory}` : ''].filter(Boolean).join('\n\n');
+      // 行为档推出的工具预设生效（auto／implement＝读写都开；plan／ask＝只读；没带内置工具集＝不带工具）。
+      // 逐工具的开关与审批、技能版本、模型参数透传、记忆挂载四样字段上都有、执行上还没接通（界面如实标、不拦保存）。
+      const bindings = agent.skills.filter(s => s.mode !== 'disabled' && s.mode !== 'auto').map(s => ({ identifier: s.id, mode: (s.mode ?? 'pinned') as 'pinned' }));
+      const systemPrompt = [agent.system, pinnedSkillPrompt(skillsCache, bindings), modePrompt(agent.mode)].filter(Boolean).join('\n\n');
       const prompt = agentNodePrompt({
         task: { id: args.taskId, title: args.title, acceptanceCriteria: args.acceptanceCriteria },
-        nodeName: node.name, systemPrompt, instruction: spec.instruction, access: spec.access,
+        nodeName: node.name, systemPrompt, instruction: spec.instruction, tools,
         outlets: args.outlets, delivers: spec.delivers, inputs: args.inputs, rework: args.rework,
         humanNotes: args.humanNotes, previous: args.previous, reminder: args.reminder,
       });
-      // MCP 只在不带工具时可用（合同已校验）；每次派发前复核选择/启用/核准（见 mcp.ts）
-      const mcp = spec.access === 'none' && spec.mcps.length
-        ? await openMcpRun(db, async () => spec.mcps, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: node.name, station: node.name, ...evidence }))
+      // MCP 只在不带内置工具时挂（执行现状，界面照实标了）；带了内置工具又选了 MCP：这次不挂，记一笔说明
+      const mcpIds = agentMcpServers(agent);
+      const mcp = tools === 'none' && mcpIds.length
+        ? await openMcpRun(db, async () => mcpIds, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }))
         : undefined;
+      if (tools !== 'none' && mcpIds.length) {
+        await insertEvent(db, args.taskId, 'node_result', { node: node.name, note: `MCP「${mcpIds.join('、')}」这次没有挂上：带内置工具时暂不能同时挂 MCP（未接通）` });
+      }
       const t0 = Date.now();
-      const r = await roles.agentNode({ prompt, profile: { name: node.name, role: 'agent', domain: 'general', modelRef: spec.modelRef, harness: 'pi', ...(spec.thinking ? { thinking: spec.thinking } : {}), ...(spec.limits ? { limits: spec.limits } : {}) }, cwd, access: spec.access, mcp });
+      const r = await roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools, mcp });
       const o = r.outcome;
-      await insertEvent(db, args.taskId, 'pi_spawn', { role: 'agent', station: node.name, ...r.spawn });
+      await insertEvent(db, args.taskId, 'pi_spawn', { role: 'agent', station: node.name, agent: agent.id, ...r.spawn });
       await rec(args.taskId, 'agent', r.usage, {
-        modelRef: spec.modelRef, durationMs: Date.now() - t0, ok: o.kind === 'deliver',
+        modelRef: agent.model.id, harness: agent.harness, agentId: agent.id, durationMs: Date.now() - t0, ok: o.kind === 'deliver',
         summary: o.kind === 'deliver' ? `${node.name}：${o.summary || o.artifacts.map(a => a.name).join('、')}`.slice(0, 1000)
           : o.kind === 'ask' ? `${node.name} 提问：${o.question.slice(0, 200)}` : `${node.name}：${o.kind === 'failed' ? o.reason.slice(0, 300) : o.kind}`,
-        extra: { station: node.name },
+        extra: { station: node.name, agent: agent.id },
       });
       return { outcome: o, usage: r.usage };
     },

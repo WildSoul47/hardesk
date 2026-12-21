@@ -17,7 +17,8 @@ const edgeList = (doc: { connections: Record<string, Record<string, ({ node: str
 const entry = () => ({ name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} });
 const terminal = () => ({ name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [400, 0], parameters: {} });
 const worker = (name: string) => ({ name, type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0],
-  parameters: { instruction: name, modelRef: 'm', access: 'none', delivers: [{ name, kind: 'doc' }] } });
+  parameters: { instruction: name, delivers: [{ name, kind: 'doc' }],
+    agent: { type: 'inline', name, model: { id: 'm' }, harness: 'pi', mode: 'ask', tools: [] } } });
 
 describe('AR 建线会话', () => {
   it('坏 JSON 只重试出错的支柱，扁平差量与旧格式一起合并', async () => {
@@ -396,7 +397,7 @@ describe('AR 建线会话', () => {
       ] : [
         // 真实模型（DeepSeek）实测的常见写法：先把「进件→完成」拆掉，再把进件接到新节点
         { op: 'wire', from: '进件', index: 0, to: null },
-        { op: 'node', value: { ...node('起草'), type: 'hardesk.station.agent', parameters: { instruction: '起草周报', modelRef: 'm', access: 'none', delivers: [{ name: '周报', kind: 'doc' }] } } },
+        { op: 'node', value: { ...node('起草'), type: 'hardesk.station.agent', parameters: { instruction: '起草周报', delivers: [{ name: '周报', kind: 'doc' }], agent: { type: 'inline', name: '起草', model: { id: 'm' }, harness: 'pi', mode: 'ask', tools: [] } } } },
         { op: 'wire', from: '进件', index: 0, to: '起草' },
         { op: 'wire', from: '起草', index: 0, to: '完成' },
       ] }) };
@@ -418,7 +419,8 @@ describe('AR 建线会话', () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-verify-'));
     const store = createArConfigStore(memoryArConfigPort({ draft: testPillars() }), repoRoot, envWithProviders(testProviders()));
     const agent = (name: string, extra: Record<string, unknown> = {}) => ({ op: 'node', value: { ...node(name), type: 'hardesk.station.agent',
-      parameters: { instruction: '起草', modelRef: 'm-arbp', access: 'none', delivers: [{ name: '周报', kind: 'doc' }], ...extra } } });
+      parameters: { instruction: '起草', delivers: [{ name: '周报', kind: 'doc' }],
+        agent: { type: 'inline', name, model: { id: 'm-arbp' }, harness: 'pi', mode: 'ask', tools: [], ...extra } } } });
     const cases: { name: string; output: unknown; ok: boolean; message: string | RegExp }[] = [
       { name: '先拆后接同一出口', ok: true, message: '补上起草节点。', output: { message: '补上起草节点。', changes: [
         { op: 'wire', from: '进件', index: 0, to: null }, agent('起草'),
@@ -428,8 +430,8 @@ describe('AR 建线会话', () => {
         nodes: Array.from({ length: 16 }, (_, i) => node(`节点${i}`)), wires: Array.from({ length: 15 }, (_, index) => ({ from: '进件', index, to: null })) } },
       { name: '脚本节点照收', ok: true, message: '跑命令。', output: { message: '跑命令。',
         changes: [{ op: 'node', value: { ...node('检查'), type: 'hardesk.gate.script', parameters: { command: 'build' } } }] } },
-      { name: '写入工作区照收', ok: true, message: '直接写文件。', output: { message: '直接写文件。', changes: [agent('撰稿', { access: 'write' })] } },
-      { name: '挂 MCP 照收', ok: true, message: '接只读工具。', output: { message: '接只读工具。', changes: [agent('撰稿', { mcps: ['audit'] })] } },
+      { name: '写入工作区照收', ok: true, message: '直接写文件。', output: { message: '直接写文件。', changes: [agent('撰稿', { mode: 'implement', tools: [{ type: 'builtin' }] })] } },
+      { name: '挂 MCP 照收', ok: true, message: '接只读工具。', output: { message: '接只读工具。', changes: [agent('撰稿', { tools: [{ type: 'mcp', server: 'audit' }] })] } },
       { name: '引擎不支持的节点类型', ok: false, message: /不支持的节点类型/, output: { message: '加个调研。', changes: [{ op: 'node', value: { ...node('调研'), type: 'hardesk.station.research' } }] } },
       { name: '不是约定的 JSON', ok: false, message: /输出不是约定的 JSON 形状/, output: '```json\n{}\n```' },
     ];
@@ -451,7 +453,8 @@ describe('AR 建线会话', () => {
       harnesses: { pi: { providers: { main: { apiKeyEnv: 'AR_TOOLS_TEST_KEY', baseURL: 'http://127.0.0.1:9', models: ['m'] } } } },
     }));
     const writer = { name: '撰稿', type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0],
-      parameters: { instruction: '写', modelRef: 'm', access: 'write', delivers: [{ name: '稿', kind: 'doc' }] } };
+      parameters: { instruction: '写', delivers: [{ name: '稿', kind: 'doc' }],
+        agent: { type: 'inline', name: '撰稿', model: { id: 'm' }, harness: 'pi', mode: 'implement', tools: [{ type: 'builtin' }] } } };
     const script = { name: '构建', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0],
       parameters: { command: 'build', outputs: ['flow:通过', 'reject:失败'] } };
     const wired = (extra: unknown[]) => ({ name: 'tools', nodes: [entry(), writer, ...extra, terminal()],

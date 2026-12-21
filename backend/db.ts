@@ -379,14 +379,14 @@ export async function recordOp(
   taskId: string | null,
   stage: string,
   usage: { input: number; output: number },
-  opts: { modelRef?: string; durationMs?: number; ok?: boolean; summary?: string; score?: number; skills?: string[]; harness?: string; extra?: Record<string, unknown> } = {},
+  opts: { modelRef?: string; durationMs?: number; ok?: boolean; summary?: string; score?: number; skills?: string[]; harness?: string; agentId?: string; extra?: Record<string, unknown> } = {},
 ): Promise<void> {
   const op = db.t.operations;
   await db.d.insert(op).values({
     task_id: taskId, stage, model_ref: opts.modelRef ?? null, input_tokens: usage.input, output_tokens: usage.output,
     duration_ms: opts.durationMs ?? null, ok: opts.ok === undefined ? null : opts.ok ? 1 : 0,
     score: opts.score === undefined ? null : Math.max(1, Math.min(5, opts.score)),
-    harness: opts.harness ?? null, summary: opts.summary?.slice(0, 2000) ?? null, created_at: new Date().toISOString(),
+    harness: opts.harness ?? null, agent_id: opts.agentId ?? null, summary: opts.summary?.slice(0, 2000) ?? null, created_at: new Date().toISOString(),
   });
   await insertEvent(db, taskId ?? 'legion', 'cost', {
     stage, usage,

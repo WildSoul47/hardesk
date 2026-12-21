@@ -259,12 +259,14 @@ export async function runAgentStep(args: {
   run: (a: AgentNodeArgs) => Promise<AgentNodeRun>;
   /** 文件类产物里哪些路径在工作区里不存在（缺省=不核对） */
   missingFiles?: (files: string[]) => Promise<string[]>;
+  /** 这个节点的 Agent 改不改工作区（调用方按解析出的 Agent 定义算：带了内置工具集且行为档是 auto／implement） */
+  writesWorkspace: boolean;
   /** 可改工作区的节点：开跑前记下当前提交（用来截取「本步改动」） */
   before?: () => Promise<string | null>;
   /** 交齐后由调用方落产物、提交改动；返回要作为返工证据带下去的产物 id */
   afterDeliver: (check: Extract<DeliverCheck, { ok: true }>, startedFrom: string | null) => Promise<number[]>;
 }): Promise<{ held: boolean }> {
-  const { db, task, doc, workflow, node, run, missingFiles, before, afterDeliver } = args;
+  const { db, task, doc, workflow, node, run, missingFiles, before, afterDeliver, writesWorkspace } = args;
   const taskId = task.id;
   const spec = agentSpecOf(node);
   const outlets = outletsOf(doc, node);
@@ -285,7 +287,7 @@ export async function runAgentStep(args: {
   const humanNotes = await pendingHumanNotes(db, taskId, node.name);
   const previous: NodeInput[] = [];
   if (rework) for (const d of spec.delivers) { const a = await latestArtifact(db, taskId, d.name); if (a) previous.push(toInput(a)); }
-  const startedFrom = spec.access === 'write' && before ? await before() : null;
+  const startedFrom = writesWorkspace && before ? await before() : null;
   let reminder: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder });

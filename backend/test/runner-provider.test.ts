@@ -22,8 +22,8 @@ function project(duplicate = false, apiKeyEnv = 'TEST_RELAY_KEY') {
       relay: provider,
       ...(duplicate ? { other: { ...provider, baseURL: 'http://127.0.0.1:9002' } } : {}),
     } },
-    // 供应商没有内置缺省了：deepseek-harness 轨也要项目自己配（钥匙独立，env 断言才分得清谁发的）
-    'deepseek-harness': { providers: { relay: { baseURL: 'http://127.0.0.1:9001', apiKeyEnv: 'TEST_DEEPSEEK_KEY', models: ['relay-model'] } } },
+    // 供应商没有内置缺省了：dsh 轨也要项目自己配（钥匙独立，env 断言才分得清谁发的）
+    'dsh': { providers: { relay: { baseURL: 'http://127.0.0.1:9001', apiKeyEnv: 'TEST_DEEPSEEK_KEY', models: ['relay-model'] } } },
   } }));
   return repoRoot;
 }
@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe('Pi planningOnly', () => {
   it.each([
-    { profile: { ...profile, harness: 'deepseek-harness' } },
+    { profile: { ...profile, harness: 'dsh' } },
     { profile: { ...profile, harness: 'unknown' } },
     { tools: 'read' as const },
     { tools: 'write' as const },
@@ -217,7 +217,7 @@ describe('Pi 使用项目设置', () => {
     expect(exec).toHaveBeenCalledOnce();
   });
 
-  it.each(['pi', 'deepseek-harness'] as const)('%s drops only protected inherited variables and keeps provider keys', async (harness) => {
+  it.each(['pi', 'dsh'] as const)('%s drops only protected inherited variables and keeps provider keys', async (harness) => {
     const cwd = project();
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-deepseek-key');
     vi.stubEnv('TEST_PROVIDER_PASSWORD', 'fixture-provider-password');

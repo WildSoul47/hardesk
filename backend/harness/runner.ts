@@ -14,7 +14,7 @@ import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, readProjectHarnessCon
 import { isThinkingLevel, thinkingLevelMap, type ThinkingLevel } from '../thinking.js';
 
 /** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile */
-function spawnVector(harnessName: 'pi' | 'deepseek-harness', args: string[]): { cmd: string; args: string[] } {
+function spawnVector(harnessName: 'pi' | 'dsh', args: string[]): { cmd: string; args: string[] } {
   const spec = HARNESS_SPECS[harnessName];
   const bin = harnessBinary(spec);
   if (!bin) throw new Error(harnessName === 'pi' ? 'Pi CLI 未安装——npm install @earendil-works/pi-coding-agent' : 'DeepSeek Harness 未安装——npm install @deepseek-ai/dsh');
@@ -156,8 +156,8 @@ export async function runHarness(opts: RunOpts, prompt: string): Promise<RunResu
     throw new Error('planningOnly 仅支持 Pi，tools 须为 none 或省略，不接受 mcp 或 attachFiles');
   }
   if (harness === 'pi') return runPi(opts, prompt);
-  if (harness === 'deepseek-harness') return runDeepSeek(opts, prompt);
-  throw new Error(`未知 harness「${harness}」——可用：pi, deepseek-harness`);
+  if (harness === 'dsh') return runDeepSeek(opts, prompt);
+  throw new Error(`未知 harness「${harness}」——可用：pi, dsh`);
 }
 
 // —— Pi Coding Agent ———
@@ -479,9 +479,9 @@ export function turnUsageOf(ev: any): { input: number; output: number } | null {
 // —— DeepSeek Harness ———
 
 async function runDeepSeek(opts: RunOpts, prompt: string): Promise<RunResult> {
-  // 供应商同样只来自项目 hardesk.json（harnesses.deepseek-harness.providers），按模型名找；没有内置缺省。
+  // 供应商同样只来自项目 hardesk.json（harnesses.dsh.providers），按模型名找；没有内置缺省。
   // API key 必须通过 env 传（credentials.json 优先，env 兜底——设置页配的 key 真到 CLI）。
-  const { providers } = readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'deepseek-harness');
+  const { providers } = readProjectHarnessConfig(opts.repoRoot ?? opts.cwd, 'dsh');
   const model = opts.profile.modelRef;
   const configError = (message: string) => Object.assign(new Error(message), { code: 'PI_CONFIG' });
   if (Object.keys(providers).length === 0) {
@@ -500,7 +500,7 @@ async function runDeepSeek(opts: RunOpts, prompt: string): Promise<RunResult> {
   const args: string[] = ['--profile', 'headless', prompt];
 
   try {
-    const vec = spawnVector('deepseek-harness', args);
+    const vec = spawnVector('dsh', args);
     const r = await execTracked(vec.cmd, vec.args, {
       cwd: opts.cwd,
       timeout: opts.timeoutMs ?? RUN_TIMEOUT_MS,

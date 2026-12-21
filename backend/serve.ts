@@ -36,6 +36,8 @@ import { createHarness, type HarnessAdapter } from './harness/adapter.js';
 import { resolveCfg } from './config.js';
 import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
+import { archiveLibraryAgent, getLibraryAgent, listAgentVersions, listLibraryAgents, saveLibraryAgent } from './agents-library.js';
+import { agentIdSchema, agentSaveBody } from '../shared/schemas/agentDefinition.js';
 import { dbError, type DbHandle } from './db/pg.js';
 import { ContractError } from './contract-error.js';
 import { createArConfigStore, pgArConfigPort, type ArConfigStore } from './ar-config.js';
@@ -396,6 +398,23 @@ function projectApp(ctx: ProjectCtx, identity: Identity): Hono<ProjectEnv> {
   // —— 编制面（2026-11-05 Slice 1）：hardesk.json 读/写（写后校验+军团卡同步+ctx 刷新）——读取与写入都是管理权 ——
   h.get('/config', authed('manage'), c => jres(c, 200, { config: readHardeskConfig(ctx.cfg.repoRoot), warnings: ctx.legion?.warnings ?? [] }));
   h.put('/config', authed('manage'), configBody, async c => jres(c, 200, await saveHardeskConfig({ target: ctx, db: ctx.db, next: c.req.valid('json'), actor: c.get('viewer').id, via: 'api-config' })));
+
+  // —— Agent 库（2026-12-21 甲档）：带版本的 Agent——人与 Agent 直接读写文件的对外合同，与 tRPC 同名 procedure
+  //    （agentsList / agentsGet / agentsSave / agentsArchive / agentsVersions）共用 backend/agents-library.ts ——
+  //    GET /agents=清单（坏文件单列在 broken 里）；GET /agents/:id=读一份；GET /agents/:id/versions=版本历史（每版完整快照）；
+  //    PUT /agents/:id=保存（body=补丁＋可选 expectedVersion；新建=第 1 版，更新=内容真变了才 +1）；
+  //    POST /agents/:id/archive=归档（幂等；归档后只读）。定义落项目根 agents/<id>.json。
+  const agentIdParam = zValidator('param', z.object({ id: agentIdSchema }));
+  const agentBody = zValidator('json', agentSaveBody, badBody);
+  const library = () => ({ repoRoot: ctx.cfg.repoRoot, db: ctx.db });
+  h.get('/agents', authed('read'), async c => jres(c, 200, await listLibraryAgents(library().repoRoot, library().db)));
+  h.get('/agents/:id/versions', authed('read'), agentIdParam, async c => jres(c, 200, await listAgentVersions(ctx.db, c.req.valid('param').id)));
+  h.get('/agents/:id', authed('read'), agentIdParam, async c => jres(c, 200, await getLibraryAgent(library().repoRoot, ctx.db, c.req.valid('param').id)));
+  h.put('/agents/:id', authed('manage'), agentIdParam, agentBody, async c => {
+    const body = c.req.valid('json');
+    return jres(c, 200, await saveLibraryAgent({ ...library(), patch: { ...body.agent, id: c.req.valid('param').id }, expectedVersion: body.expectedVersion, actor: c.get('viewer').id, via: 'api-agents' }));
+  });
+  h.post('/agents/:id/archive', authed('manage'), agentIdParam, async c => jres(c, 200, await archiveLibraryAgent({ ...library(), id: c.req.valid('param').id, actor: c.get('viewer').id, via: 'api-agents' })));
   return h;
 }
 

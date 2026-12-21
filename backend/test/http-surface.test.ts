@@ -3,7 +3,7 @@
 //   ② 跨站写入被拒（非 GET 一律 same-site 校验；GET 不卡；无 Origin 的 curl/CLI 不受影响）；
 //   ③ 错误码到 HTTP 状态的映射（tRPC 的码表 + 保留 REST 的服务层状态码；两个面对同一份错误回同一句人话）。
 // 另收留从原 REST 用例挪来的断言：坏 JSON / 超限请求体 / no-store 响应头 / 兜底 404 的人话；
-// 以及「REST 只留 7 条」的机器守卫：64 条删掉的路由逐条打过去必须 404。
+// 以及「REST 只留 12 条」的机器守卫：63 条删掉的路由逐条打过去必须 404。
 // 业务断言不在这里——那部分已迁到 createCaller（见各 *.test.ts）。
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Server } from 'node:http';
@@ -32,7 +32,7 @@ function tmpRepo(): string {
   const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-http-surface-'));
   dirs.push(repo);
   mkdirSync(path.join(repo, '.git'), { recursive: true });
-  writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({ agents: [] }, null, 2));
+  writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({ agents: [], harnesses: { pi: { providers: { local: { baseURL: 'https://example.test/v1', apiKeyEnv: 'LIB_TEST_KEY', models: ['m'] } } } } }, null, 2));
   mkdirSync(path.join(repo, 'workflows'), { recursive: true });
   writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(doc('dev')));
   return repo;
@@ -301,8 +301,8 @@ describe('HTTP 层③：错误码到 HTTP 状态的映射', () => {
   });
 });
 
-describe('REST 只留 7 条（机器守卫）', () => {
-  it('留下的都在：认证代理 1 + 文件合同 6（多项目命名空间与单仓各走一遍）', async () => {
+describe('REST 只留 12 条（机器守卫）', () => {
+  it('留下的都在：认证代理 1 + 文件合同 6 + Agent 库 5（多项目命名空间与单仓各走一遍）', async () => {
     const namespaced = await boot({ registry: [{ name: 'alpha', repoRoot: tmpRepo() }] });
     const single = await boot({});
     for (const [base, prefix] of [[namespaced.base, '/api/p/alpha'], [single.base, '/api']] as const) {
@@ -311,18 +311,27 @@ describe('REST 只留 7 条（机器守卫）', () => {
       expect((await call(base, 'PUT', `${prefix}/workflow`, { role: 'admin', body: JSON.stringify(doc('dev', '改已有')) })).status, prefix).toBe(200);
       expect((await call(base, 'POST', `${prefix}/workflow/validate`, { role: 'admin', body: JSON.stringify(doc('dev')) })).status, prefix).toBe(200);
       expect((await call(base, 'GET', `${prefix}/config`, { role: 'admin' })).status, prefix).toBe(200);
+      // Agent 库（2026-12-21 甲档）：清单、保存、读、版本历史、归档
+      expect((await call(base, 'GET', `${prefix}/agents`, { role: 'admin' })).status, prefix).toBe(200);
+      {
+        const put = await call(base, 'PUT', `${prefix}/agents/lib-writer`, { role: 'admin', body: JSON.stringify({ agent: { name: '库里的撰稿', harness: 'pi', mode: 'plan', model: { id: 'm' } } }) });
+        expect(put.status, `${prefix} ${JSON.stringify(await json(put))}`).toBe(200);
+      }
+      expect((await call(base, 'GET', `${prefix}/agents/lib-writer`, { role: 'admin' })).status, prefix).toBe(200);
+      expect((await call(base, 'GET', `${prefix}/agents/lib-writer/versions`, { role: 'admin' })).status, prefix).toBe(200);
+      expect((await call(base, 'POST', `${prefix}/agents/lib-writer/archive`, { role: 'admin' })).status, prefix).toBe(200);
       expect((await call(base, 'PUT', `${prefix}/config`, { role: 'admin', body: JSON.stringify({ agents: [] }) })).status, prefix).toBe(200);
       // 认证代理：只认登录登出两个端点，其余 /api/auth/* 一律 404
       expect((await call(base, 'POST', '/api/auth/sign-up/email', { body: '{}' })).status, prefix).toBe(404);
     }
   });
 
-  it('删掉的 64 条逐条 404：项目子应用 44 + 实例级 15 + 身份管理 5', async () => {
+  it('删掉的 63 条逐条 404：项目子应用 43 + 实例级 15 + 身份管理 5', async () => {
     const multi = await boot({ registry: [{ name: 'alpha', repoRoot: tmpRepo() }] });
     const single = await boot({});
     const x = encodeURIComponent('x');
     const projectRoutes: [string, string][] = [
-      ['GET', '/board'], ['GET', '/agents'], ['GET', '/legion'], ['GET', '/ports'], ['GET', '/proposals'], ['GET', '/proposer'],
+      ['GET', '/board'], ['GET', '/legion'], ['GET', '/ports'], ['GET', '/proposals'], ['GET', '/proposer'],
       ['POST', '/proposer/pause'], ['POST', '/proposer/resume'], ['POST', '/loop/stop'], ['GET', '/ops/insights'], ['POST', '/hr/analyze'],
       ['GET', '/hr/proposals'], ['POST', `/hr/proposal/1/resolve`], ['GET', '/briefs'], ['POST', `/briefs/1/resolve`], ['POST', `/abandon/${x}`],
       ['POST', `/archive/${x}`], ['POST', '/harness/probe'], ['POST', '/harness/providers'], ['PUT', '/harness/key'], ['DELETE', '/harness/key'],
@@ -340,12 +349,12 @@ describe('REST 只留 7 条（机器守卫）', () => {
     const identityRoutes: [string, string][] = [
       ['GET', '/api/identity/me'], ['GET', '/api/identity/members'], ['PUT', '/api/identity/members'], ['POST', '/api/identity/invite'], ['POST', '/api/identity/accept'],
     ];
-    // 计数守卫：三份清单与盘点对得上（REST 原 71 条 = 保留 7 + 删除 64）
-    expect(projectRoutes.length).toBe(44);
+    // 计数守卫：三份清单与盘点对得上（REST 原 71 条 = 保留 12 + 删除 63；Agent 库的 GET /agents 是 2026-12-21 新留的）
+    expect(projectRoutes.length).toBe(43);
     expect(instanceRoutes.length).toBe(15);
     expect(identityRoutes.length).toBe(5);
-    expect(projectRoutes.length + instanceRoutes.length + identityRoutes.length).toBe(64);
-    // 多项目模式下：命名空间里的 44 条逐条 404（人话带归一后的路径）；裸路径一概落到「多项目模式」提示
+    expect(projectRoutes.length + instanceRoutes.length + identityRoutes.length).toBe(63);
+    // 多项目模式下：命名空间里的 43 条逐条 404（人话带归一后的路径）；裸路径一概落到「多项目模式」提示
     for (const [method, p] of projectRoutes) {
       const res = await call(multi.base, method, `/api/p/alpha${p}`, { role: 'admin', body: method === 'GET' ? undefined : '{}' });
       expect(res.status, `${method} /api/p/alpha${p}`).toBe(404);
@@ -354,7 +363,7 @@ describe('REST 只留 7 条（机器守卫）', () => {
       expect(bare.status, `${method} /api${p}`).toBe(404);
       expect((await json(bare)).error, `${method} /api${p}`).toContain('/api/p/');
     }
-    // 单仓模式下：项目子应用的 44 条、实例级 15 条、身份 5 条，挂在 /api 下一律 404
+    // 单仓模式下：项目子应用的 43 条、实例级 15 条、身份 5 条，挂在 /api 下一律 404
     for (const [method, p] of [...projectRoutes.map(([m, p]) => [m, `/api${p}`] as [string, string]), ...instanceRoutes, ...identityRoutes]) {
       const res = await call(single.base, method, p, { role: 'admin', body: method === 'GET' || method === 'DELETE' ? undefined : '{}' });
       expect(res.status, `${method} ${p}`).toBe(404);

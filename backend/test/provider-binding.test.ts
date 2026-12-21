@@ -85,9 +85,9 @@ describe('runner：供应商只来自项目，配置不对就报人话（PI_CONF
     expect(exec).not.toHaveBeenCalled();
   });
 
-  it('deepseek-harness 没配供应商 → 同款人话，带执行器定语', async () => {
+  it('dsh 没配供应商 → 同款人话，带执行器定语', async () => {
     const repoRoot = plainRepo({ pi: { providers: { relay: { apiKeyEnv: TEST_KEY_ENV, baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.4'] } } } });
-    await expect(runHarness({ cwd: repoRoot, repoRoot, profile: { ...profile, harness: 'deepseek-harness' } }, '测试'))
+    await expect(runHarness({ cwd: repoRoot, repoRoot, profile: { ...profile, harness: 'dsh' } }, '测试'))
       .rejects.toMatchObject({
         code: 'PI_CONFIG',
         message: expect.stringContaining('本项目还没有给 DeepSeek Harness 配任何模型供应商'),
@@ -145,10 +145,10 @@ describe('resolveCfg：卡声明的 modelRef 必须恰好落在一家项目供�
 // CLI `harness` 命令（2026-12-20）：全局切换开关（use/clear）随 zcode 轨删除，只剩 status 只读清单。
 // 子进程真跑 tsx cli——启动要几秒，且走的是仓库自己的 CLI 入口（与单测不同源，值得端到端钉一次）。
 describe('CLI harness 命令：只认 status；use/clear 拒绝并给新用法', () => {
-  it('status 列出注册表里的 pi 与 deepseek-harness（本仓都装了）；use 拒绝带用法', { timeout: 120_000 }, async () => {
+  it('status 列出注册表里的 pi 与 dsh（本仓都装了）；use 拒绝带用法', { timeout: 120_000 }, async () => {
     const status = await spawnReal(['harness', 'status']);
     expect(status.stdout).toContain('pi（Pi Coding Agent）');
-    expect(status.stdout).toContain('deepseek-harness（DeepSeek Harness）');
+    expect(status.stdout).toContain('dsh（DeepSeek Harness）');
     expect(status.stdout).toContain('已安装');
     const use = await spawnReal(['harness', 'use', 'pi']).then(
       r => ({ ...r, code: 0 }), (e: { code?: number; stderr: string }) => ({ stdout: '', stderr: e.stderr, code: e.code ?? 1 }));

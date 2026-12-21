@@ -8,6 +8,7 @@ import { THINKING_LEVELS, checkAgentThinking, parseModelLevels, parseProviderThi
 import { resolveHarnessConfig, type ProviderConfig } from '../harness/registry.js';
 import { collectProjectIssues } from '../workflow-project.js';
 import { AGENT_NODE, agentSpecOf, type WorkflowDoc } from '../workflow.js';
+import type { AgentInline } from '../../shared/schemas/agentDef.js';
 import { pillarSet } from '../ar-config.js';
 import { eq } from 'drizzle-orm';
 import { ROLE_TEMPLATES } from '../hr.js';
@@ -69,14 +70,15 @@ describe('档位声明', () => {
   });
 });
 
-const nodeDoc = (thinking: unknown): WorkflowDoc => ({
+const nodeDoc = (effort: unknown): WorkflowDoc => ({
   name: '线', nodes: [{ name: '写手', type: AGENT_NODE, typeVersion: 1, position: [0, 0],
-    parameters: { instruction: '写', modelRef: 'glm-5.4', access: 'write', delivers: [{ name: '稿', kind: 'doc' }], ...(thinking !== undefined ? { thinking } : {}) } }],
+    parameters: { instruction: '写', delivers: [{ name: '稿', kind: 'doc' }], agent: { type: 'inline', name: '写手',
+      model: { id: 'glm-5.4', ...(effort !== undefined ? { effort } : {}) }, harness: 'pi', mode: 'implement', tools: [{ type: 'builtin' }] } } }],
   connections: {},
 } as unknown as WorkflowDoc);
 
 describe('Agent 自己选档位', () => {
-  it('手搭管线 Agent 节点：节点参数带 thinking，保存前的项目检查按模型声明拦', async () => {
+  it('手搭管线 Agent 节点：内联 Agent 带推理强度（effort），保存前的项目检查按模型声明拦', async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-thinking-'));
     dirs.push(repoRoot);
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
@@ -86,14 +88,14 @@ describe('Agent 自己选档位', () => {
     const key = schemaKeyOfPath(path.join(repoRoot, '.hardesk', 'state.db'));
     const { db } = await resolveCfg(repoRoot);
     try {
-      expect(agentSpecOf(nodeDoc('low').nodes[0]!).thinking).toBe('low');
-      expect(agentSpecOf(nodeDoc(undefined).nodes[0]!).thinking).toBeUndefined();
+      expect((agentSpecOf(nodeDoc('low').nodes[0]!).agent as AgentInline).model.effort).toBe('low');
+      expect((agentSpecOf(nodeDoc(undefined).nodes[0]!).agent as AgentInline).model.effort).toBeUndefined();
       expect(await collectProjectIssues(repoRoot, db, nodeDoc('low'))).toEqual([]);
       expect(await collectProjectIssues(repoRoot, db, nodeDoc(undefined))).toEqual([]);
       const bad = await collectProjectIssues(repoRoot, db, nodeDoc('medium'));
       expect(bad).toHaveLength(1);
       expect(bad[0]).toContain('写手');
-      expect(bad[0]).toContain('思考强度');
+      expect(bad[0]).toContain('推理强度');
     } finally {
       try { await dropPg(key); } catch { /* 清理尽力而为 */ }
     }

@@ -8,7 +8,7 @@
 //   还带结构化位置（where）：画布据此标红与定位，不解析消息文字。
 // 约束同 shared/schemas/common.ts：只依赖 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { TASK_SHEET_ARTIFACT } from './intake.js';
-import { limitsOf, limitsProblems, type RunLimits } from './limits.js';
+import { agentWritesWorkspace, builtinEntryOf, readAgentRef, type AgentReference } from './agentDef.js';
 
 /** 一条校验问题的结构化位置：哪一项有值，画布就标哪一项 */
 export interface WorkflowIssueWhere {
@@ -171,13 +171,12 @@ function outletIssues(node: WorkflowNode, i: number): WorkflowIssue[] {
   return issues;
 }
 
-// —— 手搭管线（2026-12-04）：Agent／脚本／人工三类节点的参数合同 ——————————————————————————————
-// 节点就是 Agent：模型、提示词、技能、MCP 都写在节点上，没有「卡」这一层。
+// —— 手搭管线（2026-12-04 起；2026-12-21 按 Agent 定义规格改写）：Agent／脚本／人工三类节点的参数合同 ————
+// Agent 节点由四样东西组成：Agent（站谁——内联、引用库里的某份、或引用并覆盖，见 agentDef.ts）、本步任务
+// （instruction）、收发产物（receives／delivers／materials）、出口（outputs）。模型、提示词、技能、MCP、运行上限
+// 都归 Agent 定义，不写在节点上。
 // 产物交接强制显式：节点声明自己交付什么（delivers），下游点名要接收什么（receives）；名称全流程唯一。
 
-/** Agent 的工作方式：不带工具（只凭收到的产物思考，可用 MCP）／只读（能读工作区文件）／可改工作区 */
-export type AgentAccess = 'none' | 'read' | 'write';
-export const AGENT_ACCESS: readonly AgentAccess[] = ['none', 'read', 'write'];
 export const DELIVER_KINDS = ['doc', 'file', 'log'] as const;
 export type DeliverKind = (typeof DELIVER_KINDS)[number];
 export const ARTIFACT_KINDS = [...DELIVER_KINDS, 'diff'] as const;
@@ -187,19 +186,30 @@ export interface DeliverSpec { name: string; kind: ArtifactKind }
 export const DEFAULT_LOOP_CAP = 3;
 export const HUMAN_NOTE_DEFAULT = '验收意见';
 
-type SkillPick = string | { identifier: string; mode?: 'pinned' | 'auto' | 'disabled' };
+/** Agent 节点的参数读出来的样子。agent 读不出＝null，问题在 agentProblems（人话，不带路径——调用方加） */
 export interface AgentNodeSpec {
-  modelRef: string;
-  thinking?: string; // 思考档位（2026-12-13）：这个节点自己选的；没选＝执行器缺省
-  systemPrompt: string;
-  skills: SkillPick[];
-  mcps: string[];
+  agent: AgentReference | null;
+  agentProblems: string[];
   instruction: string;
-  access: AgentAccess;
   receives: string[]; // 接收的产物：由流程里的节点（或进件的任务单）交付，名称全流程唯一
   materials: string[]; // 需要的进件材料：提单时附带，名称由提单人定，这里自由填写
   delivers: { name: string; kind: DeliverKind }[];
-  limits?: RunLimits; // 运行上限（parameters.limits）：一次调用的预算与自动重试次数，见 limits.ts
+}
+
+/** 旧的平铺写法留在节点参数里的键：这些都已经归 Agent 定义，读到就指路 */
+const OLD_FLAT_KEYS = ['modelRef', 'thinking', 'systemPrompt', 'access', 'mcps', 'skills', 'limits', 'harness'];
+
+/** 这个节点的 Agent 会不会改工作区（决定要不要多交一份「本步改动」）。内联的看它自己的定义；
+ *  引用库里的那份在这里读不到定义——先按「可能会」算，保存时的项目级检查再按真实定义纠正下游的接收。 */
+function agentWritesInNode(node: WorkflowNode): boolean {
+  const ref = readAgentRef(((node.parameters ?? {}) as Record<string, unknown>).agent).ref;
+  if (!ref) return false;
+  return ref.type === 'inline' ? agentWritesWorkspace(ref) : true;
+}
+
+/** 不带内置工具集的 Agent 读不了文件类产物。引用库里的那份在这里读不到定义——按「读得了」算，项目级检查再纠正 */
+function agentReadsFiles(ref: AgentReference): boolean {
+  return ref.type === 'inline' ? builtinEntryOf(ref) !== undefined : true;
 }
 
 /** 可改工作区的 Agent 完成后，引擎自动留一份这一步的代码改动给下游（名称带节点名，天然唯一） */
@@ -218,7 +228,7 @@ export function deliverablesOf(node: WorkflowNode, connected = true): DeliverSpe
     const own = (Array.isArray(p.delivers) ? p.delivers : [])
       .filter(d => d && typeof d === 'object' && text((d as Record<string, unknown>).name))
       .map(d => ({ name: text((d as Record<string, unknown>).name)!, kind: (d as Record<string, unknown>).kind as ArtifactKind }));
-    return (p.access === undefined || p.access === 'write') ? [...own, { name: stepChangesName(node.name), kind: 'diff' }] : own;
+    return agentWritesInNode(node) ? [...own, { name: stepChangesName(node.name), kind: 'diff' }] : own;
   }
   if (node.type === SCRIPT_NODE) return [{ name: scriptSpecOf(node).logName, kind: 'log' }];
   if (node.type === HUMAN_NODE) {
@@ -228,23 +238,18 @@ export function deliverablesOf(node: WorkflowNode, connected = true): DeliverSpe
   return [];
 }
 
-/** Agent 节点参数的规范化读取（引擎与保存检查共用；缺省：可改工作区、空技能、空 MCP） */
+/** Agent 节点参数的规范化读取（引擎、保存检查、画布共用）：agent 三种写法读不出＝null＋agentProblems 指路 */
 export function agentSpecOf(node: WorkflowNode): AgentNodeSpec {
   const p = (node.parameters ?? {}) as Record<string, unknown>;
-  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-  const limits = limitsOf(p);
+  const { ref, problems } = readAgentRef(p.agent);
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string');
   return {
-    modelRef: text(p.modelRef) ?? '',
-    ...(text(p.thinking) ? { thinking: text(p.thinking)! } : {}),
-    systemPrompt: typeof p.systemPrompt === 'string' ? p.systemPrompt : '',
-    skills: list(p.skills) as SkillPick[],
-    mcps: list(p.mcps).filter((x): x is string => typeof x === 'string'),
+    agent: ref,
+    agentProblems: problems,
     instruction: typeof p.instruction === 'string' ? p.instruction : '',
-    access: p.access === 'none' || p.access === 'read' ? p.access : 'write',
-    receives: list(p.receives).filter((x): x is string => typeof x === 'string'),
-    materials: list(p.materials).filter((x): x is string => typeof x === 'string'),
+    receives: strings(p.receives),
+    materials: strings(p.materials),
     delivers: deliverablesOf(node).filter((d): d is { name: string; kind: DeliverKind } => d.kind !== 'diff'),
-    ...(limits ? { limits } : {}),
   };
 }
 
@@ -310,7 +315,7 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
       if (!from) add(n, `${where}「${name}」没有节点交付——先让上游在「交付的产物」里声明它`);
       else if (from === n) add(n, `${where}「${name}」是本节点自己交付的，不能在这里选`);
       else if (noTools && from.type === AGENT_NODE && agentSpecOf(from).delivers.some(d => d.name === name && d.kind === 'file')) {
-        add(n, `${where}「${name}」是文件类产物，不带工具的 Agent 读不了——把工作方式改成只读/可改工作区，或不选它`);
+        add(n, `${where}「${name}」是文件类产物，不带工具的 Agent 读不了——给这个节点的 Agent 带上内置工具集，或不选它`);
       }
     });
   };
@@ -318,14 +323,11 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
     const p = (n.parameters ?? {}) as Record<string, unknown>;
     const at = atOf(n);
     if (n.type === AGENT_NODE) {
+      const spec = agentSpecOf(n);
       if (!text(p.instruction)) add(n, `${at} 还没写本步任务（parameters.instruction）`);
-      if (!text(p.modelRef)) add(n, `${at} 的 Agent 还没选模型（parameters.modelRef）`);
-      if (p.harness !== undefined && p.harness !== 'pi') add(n, `${at}.parameters.harness 本阶段只支持 pi`);
-      if (p.access !== undefined && !(AGENT_ACCESS as readonly string[]).includes(p.access as string)) {
-        add(n, `${at}.parameters.access 只能是 none（不带工具）、read（只读）或 write（可改工作区）`);
-      }
-      // 运行上限（规则与人话见 limits.ts，与卡上那一份是同一份）
-      if (p.limits !== undefined) for (const problem of limitsProblems(p.limits)) add(n, `${at}.parameters.limits ${problem}`);
+      for (const problem of spec.agentProblems) add(n, `${at} ${problem}`);
+      const stale = OLD_FLAT_KEYS.filter(key => p[key] !== undefined);
+      if (stale.length) add(n, `${at} 还留着旧的平铺字段（${stale.join('、')}）：模型、提示词、技能、MCP、运行上限都归 Agent 定义——写进 parameters.agent`);
       if (!Array.isArray(p.delivers) || p.delivers.length === 0) {
         add(n, `${at} 还没声明要交付的产物（parameters.delivers 至少一项：名称＋类型 doc/file/log）`);
       }
@@ -334,10 +336,7 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
         if (!d || typeof d !== 'object' || !text((d as Record<string, unknown>).name)) add(n, `${at}.parameters.delivers[${k}] 缺名称`);
         else if (!(DELIVER_KINDS as readonly string[]).includes(kind as string)) add(n, `${at}.parameters.delivers[${k}]「${text((d as Record<string, unknown>).name)}」的类型只能是 doc（文档）、file（文件）或 log（命令输出）`);
       });
-      if (Array.isArray(p.mcps) && p.mcps.length && agentSpecOf(n).access !== 'none') {
-        add(n, `${at} 选了 MCP，但 MCP 只在「不带工具」时可用——把 access 改成 none，或去掉 mcps`);
-      }
-      checkPicks(n, p.receives, 'receives', agentSpecOf(n).access === 'none');
+      checkPicks(n, p.receives, 'receives', spec.agent ? !agentReadsFiles(spec.agent) : false);
       if (p.materials !== undefined && !Array.isArray(p.materials)) add(n, `${at}.parameters.materials 须为材料名数组`);
       const matSeen = new Set<string>();
       (Array.isArray(p.materials) ? p.materials : []).forEach((x, k) => {

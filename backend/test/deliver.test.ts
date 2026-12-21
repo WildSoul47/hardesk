@@ -34,7 +34,7 @@ describe('Agent 节点交付块解析', () => {
 describe('Agent 节点提示词', () => {
   const base = {
     task: { id: 't1', title: '为 PS5 适配 Ubuntu', acceptanceCriteria: '能启动' },
-    nodeName: '内核', instruction: '完成驱动适配', access: 'none' as const, outlets: ['通过', '打回'],
+    nodeName: '内核', instruction: '完成驱动适配', tools: 'none' as const, outlets: ['通过', '打回'],
     delivers: [{ name: '内核接口说明', kind: 'doc' }], inputs: [{ name: '启动验收规格', kind: 'doc', producer: '产品规格', version: 2, content: '三项都要能验证' }],
   };
 

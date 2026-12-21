@@ -1,4 +1,4 @@
-// 军团卡编辑产道（2026-11-13 动机案固化，a848d23）：PM 卡 harness deepseek-harness→pi 当年由
+// 军团卡编辑产道（2026-11-13 动机案固化，a848d23）：PM 卡 harness dsh→pi 当年由
 // 坞长手改 hardesk.json 完成——本单把这条路收进平台产道：军团页编辑 → PUT /api/config →
 // 落盘 + PG 卡表同步 + events 留痕（谁/何时/改了什么）+ 卡级字段免重启（resolveSlot 每拍现读 DB）。
 // 断言全走纯函数/config 读回 + 真 serve 口，不 spawn 任何 harness（C-001）。
@@ -20,7 +20,7 @@ import type { AppRouter } from '../trpc/router.js';
 // 动机案还原（a848d23 前):PM 卡 deepseek 轨 + plan 模式（DS key 未贴前初审降级空转的处境）。
 // 没有内置供应商：卡的 modelRef 必须绑定到本项目（卡级执行器下）某家供应商的模型列表——
 // PM 卡两轨都要有模型可绑（glm-5.4 同时挂在两家测试供应商下，deepseek→pi 一键切换才过得了全链校验）。
-const PM_CARD: AgentCardDecl = { slug: 'pm', name: '项目经理', role: 'pm', modelRef: 'glm-5.4', harness: 'deepseek-harness', mode: 'plan' };
+const PM_CARD: AgentCardDecl = { slug: 'pm', name: '项目经理', role: 'pm', modelRef: 'glm-5.4', harness: 'dsh', mode: 'plan' };
 const PLANNER_CARD: AgentCardDecl = { slug: 'planner', name: '规划者', role: 'planner', modelRef: 'glm-5.3-flash' };
 const BASE_CONF = {
   pm: 'pm',
@@ -29,7 +29,7 @@ const BASE_CONF = {
   harnesses: {
     pi: { providers: { test: TEST_PROVIDER } },
     // PM 卡的用例模型（glm-5.4 / glm-5.3-flash）在两轨供应商里都挂上：deepseek→pi 切换与 modelRef 热改都要过绑定校验
-    'deepseek-harness': { providers: { test: { ...TEST_DEEPSEEK_PROVIDER, models: ['glm-5.4', 'glm-5.3-flash'] } } },
+    'dsh': { providers: { test: { ...TEST_DEEPSEEK_PROVIDER, models: ['glm-5.4', 'glm-5.3-flash'] } } },
   },
 };
 
@@ -89,11 +89,11 @@ afterAll(async () => {
 });
 
 describe('军团卡编辑产道（REST PUT /api/config）', () => {
-  it('2026-11-13 案：PM 卡 deepseek-harness→pi 一键切换——落盘/卡表/留痕/免重启四处一致', async () => {
+  it('2026-11-13 案：PM 卡 dsh→pi 一键切换——落盘/卡表/留痕/免重启四处一致', async () => {
     const { repo, db } = await setup();
     const { base } = await bootServe(repo, db);
     // 切换前：工位现读到 deepseek 轨
-    expect((await resolveSlot(db, 'pm', repo)).harness).toBe('deepseek-harness');
+    expect((await resolveSlot(db, 'pm', repo)).harness).toBe('dsh');
 
     const conf = await getConfig(base);
     conf.agents = conf.agents.map((a: any) => (a.slug === 'pm' ? { ...a, harness: 'pi' } : a));
@@ -117,7 +117,7 @@ describe('军团卡编辑产道（REST PUT /api/config）', () => {
     expect(evs[0].created_at).toBeTruthy();
     const payload = JSON.parse(evs[0].payload);
     expect(payload.actor).toBe('test-operator'); // injected test session
-    expect(payload.changes).toContainEqual({ slug: 'pm', field: 'harness', from: 'deepseek-harness', to: 'pi' });
+    expect(payload.changes).toContainEqual({ slug: 'pm', field: 'harness', from: 'dsh', to: 'pi' });
   });
 
   it('卡级 harness 拼写错（deepseek_harness）：PUT 400 人话 + 文件回滚 + 零留痕', async () => {
@@ -199,6 +199,6 @@ describe('三写路径同产道（不旁路）', () => {
     expect(evs).toHaveLength(1);
     const payload = JSON.parse(evs[0].payload);
     expect(payload.via).toBe('hr-approve');
-    expect(payload.changes).toContainEqual({ slug: 'pm', field: 'harness', from: 'deepseek-harness', to: 'pi' });
+    expect(payload.changes).toContainEqual({ slug: 'pm', field: 'harness', from: 'dsh', to: 'pi' });
   });
 });

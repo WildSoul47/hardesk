@@ -80,11 +80,12 @@ describe('守卫②：后端的 /api 路由只在 serve.ts，且只有保留的 
     expect(found.sort()).toEqual(['backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/p/${name}']);
   });
 
-  it('文件合同子应用只有 6 条：工作流 4 + hardesk.json 2', () => {
+  it('文件合同子应用只有 11 条：工作流 4 + hardesk.json 2 + Agent 库 5', () => {
     const serve = code(path.join(root, 'backend', 'serve.ts'));
     const routes = [...serve.matchAll(/\bh\.(get|post|put|delete|patch)\(\s*'([^']+)'/g)].map(m => `${m[1]} ${m[2]}`);
     expect(routes.sort()).toEqual([
-      'get /config', 'get /workflow', 'get /workflows', 'post /workflow/validate', 'put /config', 'put /workflow',
+      'get /agents', 'get /agents/:id', 'get /agents/:id/versions', 'get /config', 'get /workflow', 'get /workflows',
+      'post /agents/:id/archive', 'post /workflow/validate', 'put /agents/:id', 'put /config', 'put /workflow',
     ]);
   });
 });

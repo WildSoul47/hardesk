@@ -7,6 +7,7 @@ import { tasksProcedures } from './routers/tasks.js';
 import { settingsProcedures } from './routers/settings.js';
 import { identityProcedures } from './routers/identity.js';
 import { arProcedures } from './routers/ar.js';
+import { agentsProcedures } from './routers/agents.js';
 
 export type { TrpcDeps, JudgeActor, FailData } from './base.js';
 export { FailCause, fail } from './base.js';
@@ -19,6 +20,7 @@ export function buildAppRouter(deps: TrpcDeps) {
     ...settingsProcedures(core),
     ...identityProcedures(core),
     ...arProcedures(core),
+    ...agentsProcedures(core),
   });
 }
 

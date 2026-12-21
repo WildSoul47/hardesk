@@ -158,13 +158,15 @@ it('requires the structural contract, exactly one intake, and existing project r
     }));
     vi.stubEnv('AR_HTTP_TEST_KEY', 'fixture-key');
     const writer = { name: 'Writer', type: 'hardesk.station.agent', typeVersion: 1, position: [200, 0] as [number, number],
-      parameters: { instruction: 'Write', modelRef: 'm', access: 'write' as const, delivers: [{ name: 'Draft', kind: 'doc' as const }] } };
+      parameters: { instruction: 'Write', delivers: [{ name: 'Draft', kind: 'doc' as const }],
+        agent: { type: 'inline', name: 'Writer', model: { id: 'm' }, harness: 'pi', mode: 'implement', tools: [{ type: 'builtin' }] } } };
     const build = { name: 'Build', type: 'hardesk.gate.script', typeVersion: 1, position: [300, 0] as [number, number],
       parameters: { command: 'ar-smoke-build', outputs: ['flow:Pass', 'reject:Fail'] } };
     expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, writer, build] })).toEqual([]);
     expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, writer, { ...build, parameters: { ...build.parameters, command: 'still-unregistered' } }] }))
       .toEqual([expect.stringContaining('still-unregistered')]);
-    const mcpAgent = { ...writer, parameters: { ...writer.parameters, access: 'none', mcps: ['ghost-ar-mcp'] } };
+    // MCP 与内置工具不再互斥，但引用的 MCP 须已登记并启用：未登记的引用照旧拦
+    const mcpAgent = { ...writer, parameters: { ...writer.parameters, agent: { ...(writer.parameters as { agent: Record<string, unknown> }).agent, tools: [{ type: 'mcp', server: 'ghost-ar-mcp' }] } } };
     expect(await workflowRuntimeIssues(root, opts.db, { ...starter, nodes: [...starter.nodes, mcpAgent] }))
       .toEqual([expect.stringContaining('ghost-ar-mcp')]);
   } finally {

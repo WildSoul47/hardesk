@@ -21,7 +21,7 @@ export interface HarnessConfig {
 }
 
 export interface HarnessSpec {
-  name: string;            // 'pi' | 'deepseek-harness' | 将来更多
+  name: string;            // 'pi' | 'dsh' | 将来更多
   displayName: string;     // 人读名
   installCmd: string;      // 安装命令（doctor 用）
   binaryName: string;      // node_modules/.bin/ 下的命令名
@@ -35,8 +35,8 @@ export const HARNESS_SPECS: Record<string, HarnessSpec> = {
     installCmd: 'npm install @earendil-works/pi-coding-agent',
     binaryName: 'pi',
   },
-  'deepseek-harness': {
-    name: 'deepseek-harness',
+  'dsh': {
+    name: 'dsh',
     displayName: 'DeepSeek Harness',
     installCmd: 'npm install @deepseek-ai/dsh',
     binaryName: 'dsh',
@@ -77,7 +77,7 @@ export function readProjectHarnessConfig(repoRoot: string, harnessName: string):
 /** harness 的 JS 入口（node 直跑——Windows 下 execFile 禁 spawn .cmd，JS 入口跨平台零坑） */
 const HARNESS_BIN_SCRIPTS: Record<string, string> = {
   pi: 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js',
-  'deepseek-harness': 'node_modules/@deepseek-ai/dsh/lib/bin.js',
+  'dsh': 'node_modules/@deepseek-ai/dsh/lib/bin.js',
 };
 
 /**

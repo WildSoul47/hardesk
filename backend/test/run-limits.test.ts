@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { limitsOf, limitsProblems, limitsProblemsOf, readLimits } from '../../shared/schemas/limits.js';
 import { agentPropsSchema, runLimitsSchema } from '../../shared/schemas/agent.js';
-import { AGENT_NODE, agentSpecOf, validateWorkflowDoc, type WorkflowDoc } from '../workflow.js';
+import { AGENT_NODE, agentSpecOf, collectWorkflowIssues, type WorkflowDoc } from '../workflow.js';
+import type { AgentInline } from '../../shared/schemas/agentDef.js';
 import { isRetryableRunError, retryableRunError } from '../harness/retry.js';
 import { makeRoles, type RoleRunnerSet } from '../harness/roles.js';
 import { harnessProfileOf, resolveSlot } from '../engine.js';
@@ -70,26 +71,23 @@ describe('运行上限的规则（limits.ts，不依赖 zod）', () => {
 const nodeDoc = (limits: unknown): WorkflowDoc => ({
   name: '线',
   nodes: [{ name: '写手', type: AGENT_NODE, typeVersion: 1, position: [0, 0],
-    parameters: { instruction: '写', modelRef: 'glm-5.4', access: 'none', delivers: [{ name: '稿', kind: 'doc' }], ...(limits === undefined ? {} : { limits }) } }],
+    parameters: { instruction: '写', delivers: [{ name: '稿', kind: 'doc' }], agent: { type: 'inline', name: '写手',
+      model: { id: 'glm-5.4' }, harness: 'pi', mode: 'ask', ...(limits === undefined ? {} : { limits }) } } }],
   connections: {},
 } as unknown as WorkflowDoc);
 
-describe('手搭管线的 Agent 节点：parameters.limits', () => {
-  it('读得出；不写＝不带；写坏了保存前拦下并点名到那一项', () => {
-    expect(agentSpecOf(nodeDoc({ maxCredits: 1000, maxRetries: 2 }).nodes[0]!).limits).toEqual({ maxCredits: 1000, maxRetries: 2 });
-    expect(agentSpecOf(nodeDoc(undefined).nodes[0]!).limits).toBeUndefined();
-    expect(agentSpecOf(nodeDoc({ maxCredits: 0 }).nodes[0]!).limits).toBeUndefined(); // 坏值不带着假上限往下走
-    const bad = validateWorkflowDoc(nodeDoc({ maxCredits: 0, maxRetries: 20 }));
-    expect(bad.ok).toBe(false);
-    if (!bad.ok) {
-      expect(bad.issues.map(i => i.message)).toEqual([
-        'nodes[0]（写手）.parameters.limits maxCredits 须为大于 0 的整数',
-        'nodes[0]（写手）.parameters.limits maxRetries 须为 0–10 的整数',
-      ]);
-      expect(bad.issues.map(i => i.where)).toEqual([{ node: '写手' }, { node: '写手' }]);
-    }
-    expect(validateWorkflowDoc(nodeDoc('lots')).ok).toBe(false);
-    expect(validateWorkflowDoc(nodeDoc({ maxCredits: 1000 })).ok).toBe(true);
+describe('手搭管线的 Agent 节点：limits 归 Agent 定义（parameters.agent.limits）', () => {
+  it('读得出；不写＝不带；写坏了点名到那一项（不带着假上限往下走，也不静默丢弃）', () => {
+    const limitsOfNode = (limits: unknown) => (agentSpecOf(nodeDoc(limits).nodes[0]!).agent as AgentInline).limits;
+    expect(limitsOfNode({ maxCredits: 1000, maxRetries: 2 })).toEqual({ maxCredits: 1000, maxRetries: 2 });
+    expect(limitsOfNode(undefined)).toEqual({});
+    // 写坏：Agent 读不出（ref 为 null），人话点名到那一项；流程合同把它报在节点上
+    const broken = agentSpecOf(nodeDoc({ maxCredits: 0 }).nodes[0]!);
+    expect(broken.agent).toBeNull();
+    expect(broken.agentProblems).toEqual(['parameters.agent.limits maxCredits 须为大于 0 的整数']);
+    expect(agentSpecOf(nodeDoc('lots').nodes[0]!).agentProblems).toEqual(['parameters.agent.limits 须为对象 { maxCredits?, maxRetries? }']);
+    expect(collectWorkflowIssues(nodeDoc({ maxCredits: 0 }))).toEqual([expect.stringContaining('parameters.agent.limits maxCredits 须为大于 0 的整数')]);
+    expect(collectWorkflowIssues(nodeDoc({ maxCredits: 1000 }))).toEqual([]);
   });
 });
 
@@ -153,7 +151,7 @@ describe('自动重试（limits.maxRetries）', () => {
     return { roles: makeRoles(runs, 'pi'), seen, calls: () => calls };
   }
   const run = (roles: ReturnType<typeof makeRoles>, limits?: { maxCredits?: number; maxRetries?: number }) =>
-    roles.agentNode({ prompt: '写', cwd: tmpdir(), access: 'none', profile: { name: '写手', role: 'agent', domain: 'general', modelRef: 'm', ...(limits ? { limits } : {}) } });
+    roles.agentNode({ prompt: '写', cwd: tmpdir(), tools: 'none', profile: { name: '写手', role: 'agent', domain: 'general', modelRef: 'm', ...(limits ? { limits } : {}) } });
 
   it('不写＝不自动重试：没跑完一次就交回（现有行为不变）', async () => {
     const f = flaky(9, () => stop('模型调用未完成'));
