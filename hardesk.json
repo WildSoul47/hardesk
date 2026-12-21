@@ -58,7 +58,7 @@
       "modelRef": "glm-5.4",
       "description": "旗舰提出者：读愿景产需求，YAGNI 铁律",
       "props": null,
-      "harness": "deepseek-harness"
+      "harness": "pi"
     },
     {
       "slug": "gatekeeper",
@@ -67,7 +67,7 @@
       "modelRef": "glm-5.4",
       "description": "旗舰评审：四审把关，宁毙勿放",
       "props": null,
-      "harness": "deepseek-harness"
+      "harness": "pi"
     },
     {
       "slug": "designer",
@@ -100,7 +100,7 @@
       "skills": [],
       "mode": "plan",
       "props": null,
-      "harness": "deepseek-harness"
+      "harness": "pi"
     },
     {
       "slug": "integrator",
@@ -146,18 +146,6 @@
               "max"
             ]
           }
-        }
-      }
-    },
-    "deepseek-harness": {
-      "providers": {
-        "deepseek": {
-          "apiKeyEnv": "DEEPSEEK_API_KEY",
-          "baseURL": "https://api.deepseek.com",
-          "models": [
-            "deepseek-flash",
-            "deepseek-v4-pro"
-          ]
         }
       }
     }
