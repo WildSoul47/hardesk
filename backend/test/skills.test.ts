@@ -5,9 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { eq } from 'drizzle-orm';
-import { openDb, DB, syncAgentCards } from '../db.js';
-import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings, validateBindings, invalidateSkillsCache } from '../skills.js';
-import { resolveSlot } from '../engine.js';
+import { openDb, DB } from '../db.js';
+import { loadSkills, pinnedSkillPrompt, modePrompt, normalizeBindings, invalidateSkillsCache } from '../skills.js';
 import { encodeToolName, decodeToolName, normalizeToolParameters } from '../tools/codec.js';
 import { callerOf, createTestServer } from './serve-fixture.js';
 import { testHarnesses } from './project-fixture.js';
@@ -68,91 +67,16 @@ describe('技能解析（Anthropic 格式 + hub 兜底规则）', () => {
   });
 });
 
-describe('卡片注入与入口校验', () => {
-  it('resolveSlot 带 repoRoot：pinned 正文+模式档进 systemPrompt，mode/skills 透传', async () => {
-    invalidateSkillsCache();
-    const db: DB = await openDb(':memory:');
-    const repo = repoWithSkills();
-    await syncAgentCards(db, [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3', skills: ['tdd-red-green'], mode: 'implement' }]);
-    const slot = await resolveSlot(db, 'impl-x', repo);
-    expect(slot.systemPrompt).toContain('## 技能：TDD 红绿');
-    expect(slot.systemPrompt).toContain('【行为模式：implement】');
-    expect(slot.mode).toBe('implement');
-    expect(slot.skills).toEqual([{ identifier: 'tdd-red-green', mode: 'pinned' }]);
-    const bare = await resolveSlot(db, 'impl-x'); // 不带 repoRoot=零变化（纯 db 用法兼容）
-    expect(bare.systemPrompt).toBeUndefined();
-  });
-
-  it('validateBindings：未知 identifier 与坏 mode 报人话；mode 枚举在 resolveCfg 把关', async () => {
-    const repo = repoWithSkills();
-    const problems = validateBindings(repo, [
-      { slug: 'impl-x', bindings: ['ghost-skill'] },
-      { slug: 'pm-x', bindings: [{ identifier: 'tdd-red-green', mode: 'sometimes' as never }] },
-    ]);
-    expect(problems.some(p => p.includes('未知技能「ghost-skill」'))).toBe(true);
-    expect(problems.some(p => p.includes('mode 只认 pinned/auto/disabled'))).toBe(true);
-    // resolveCfg 全链：坏 mode 拒、好绑定过（卡的 modelRef 须在本项目供应商列表里——夹具供应商 + 它的模型）
-    const { resolveCfg } = await import('../config.js');
-    const confWith = (mode: string) => JSON.stringify({
-      harnesses: testHarnesses(),
-      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3-flash', skills: ['tdd-red-green'], mode }],
-    });
-    writeFileSync(path.join(repo, 'hardesk.json'), confWith('maybe'));
-    invalidateSkillsCache(repo);
-    await expect(resolveCfg(repo)).rejects.toThrow(/mode 只认/);
-    writeFileSync(path.join(repo, 'hardesk.json'), confWith('implement'));
-    invalidateSkillsCache(repo);
-    const r = await resolveCfg(repo);
-    const ag = r.db.t.agents;
-    const rows = await r.db.d.select({ skills: ag.skills }).from(ag).where(eq(ag.slug, 'impl-x'));
-    expect(rows[0]).toBeTruthy();
-    await r.db.close();
-  });
-
-  it('旧桥配置和技能不阻启动、不再生效，也不改写旧配置', async () => {
-    const repo = repoWithSkills();
-    const cfgFile = path.join(repo, 'hardesk.json');
-    mkdirSync(path.join(repo, 'SKILLS', 'plane-tools'));
-    writeFileSync(path.join(repo, 'SKILLS', 'plane-tools', 'SKILL.md'), '# 旧 Plane 操作\n\n不再注入。');
-    const raw = JSON.stringify({
-      bridge: { enabled: true },
-      harnesses: testHarnesses(), // 没有内置供应商：卡 modelRef 的绑定校验要求项目自己带供应商
-      agents: [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3-flash',
-        skills: ['plane-tools', { identifier: 'plane-signoff', mode: 'auto' }, 'tdd-red-green'], mcps: ['plane', 'dbx'] }],
-    });
-    writeFileSync(cfgFile, raw);
-    const { resolveCfg } = await import('../config.js');
-    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('配置启动不应访问网络'));
-    try {
-      const r = await resolveCfg(repo);
-      try {
-        expect(fetch).not.toHaveBeenCalled();
-        const slot = await resolveSlot(r.db, 'impl-x', repo);
-        expect(slot.skills).toEqual([{ identifier: 'tdd-red-green', mode: 'pinned' }]);
-        expect(slot.systemPrompt).not.toContain('旧 Plane 操作');
-        expect(slot.systemPrompt).not.toContain('可用 MCP 工具');
-        expect(loadSkills(repo).map(s => s.identifier)).not.toContain('plane-tools');
-        const { getAgent } = await import('../db.js');
-        expect((await getAgent(r.db, 'impl-x'))?.mcps).toEqual(['plane', 'dbx']);
-        expect(readFileSync(cfgFile, 'utf8')).toBe(raw);
-      } finally {
-        await r.db.close();
-      }
-    } finally {
-      fetch.mockRestore();
-    }
-  });
-
-  it('tRPC skills：列表+绑定+军团技能池', async () => {
+describe('tRPC skills（2026-12-21 卡绑定退役）：列表+池', () => {
+  it('列表=项目技能库；绑定段恒空（卡层退役），池=全部已知技能', async () => {
     invalidateSkillsCache();
     const repo = repoWithSkills();
     const db: DB = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'impl-x', name: '实现X', role: 'implementer', modelRef: 'glm-5.3', skills: ['tdd-red-green'] }]);
     const s = await boot({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1 }, overrides: {} });
     const r = await callerOf(s).skills();
     expect(r.skills.map((s: any) => s.identifier)).toContain('tdd-red-green');
-    expect(r.bindings).toEqual([{ card: 'impl-x', identifier: 'tdd-red-green', mode: 'pinned' }]);
-    expect(r.pool).toEqual(['tdd-red-green']);
+    expect(r.bindings).toEqual([]);
+    expect(r.pool).toContain('tdd-red-green');
   });
 });
 

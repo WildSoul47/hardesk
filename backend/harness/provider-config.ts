@@ -12,7 +12,7 @@ import path from 'node:path';
 import type { ZodError } from 'zod';
 import { formatZodError } from '../../shared/schemas/format.js';
 import { API_KEY_RE, MAX_KEY_LEN, providerBaseURLSchema, providerInputSchema, providerModelsSchema, providerNameSchema, providerSaveBodySchema } from '../../shared/schemas/provider.js';
-import { insertEvent, listAgents, type AgentCardDecl, type AgentRow, type DB } from '../db.js';
+import { insertEvent, type DB } from '../db.js';
 import { writeHardeskConfig, type WriteConfigResult } from '../config-write.js';
 import { credentialsPath, deleteKey, keySource, maskKey, resolveKey, setKey, vaultIntact } from '../credentials.js';
 import { readProjectHarnessConfig, type ProviderConfig } from './registry.js';
@@ -115,29 +115,6 @@ export function ambiguousModels(models: string[], providers: Record<string, Prov
   return out;
 }
 
-/** DB 卡行 → 声明形状（camelCase；空 props/mcps/skills 与缺省 mode/status 不写——与前端 saveAgentCard 的写法同款） */
-export function toDeclaredCard(row: AgentRow): AgentCardDecl {
-  return {
-    slug: row.slug, name: row.name, role: row.role, modelRef: row.model_ref, harness: row.harness,
-    ...(row.description ? { description: row.description } : {}),
-    ...(row.props && Object.keys(row.props).length ? { props: row.props } : {}),
-    ...(row.mcps && row.mcps.length ? { mcps: row.mcps } : {}),
-    ...(row.skills && row.skills.length ? { skills: row.skills } : {}),
-    ...(row.mode ? { mode: row.mode } : {}),
-    ...(row.status && row.status !== 'active' ? { status: row.status } : {}),
-  };
-}
-
-/** 军团声明补种（首跑可操作性，2026-12-01）：hardesk.json 无 agents 声明（缺/空）时，军团卡编辑产道
- *  （GET /api/config → agents[slug] → PUT）找不到卡=改不了配置。这里把库里现卡按声明形状写回文件——
- *  只取 source='declared' 的行（local 手插试验卡永不进声明：一旦写入，syncAgentCards 会把它改判成 declared），
- *  modelRef 等原样照搬（不换模型）。已有声明=原样不动；库里也没有卡（新项目空白起步）=返回 null，不再落任何默认卡。 */
-export async function seedAgentDecls(conf: Record<string, unknown>, db: DB): Promise<AgentCardDecl[] | null> {
-  if (Array.isArray(conf.agents) && conf.agents.length > 0) return null; // 已有声明：不碰
-  const declared = (await listAgents(db)).filter(a => a.source === 'declared').map(toDeclaredCard);
-  return declared.length > 0 ? declared : null;
-}
-
 /**
  * 落库主体：校验（零副作用）→ 写配置（writeHardeskConfig）→ 写 key（vault）→ 留痕。
  * 任一步失败：恢复配置和本次凭据引用，再抛 ProviderInputError（400 入参 / 409 键引用占用或 vault 坏档 / 500 落盘失败）。
@@ -219,10 +196,7 @@ export async function savePiProvider(opts: {
   const { apiKey: _stripped, ...rest } = (existing ?? {}) as Record<string, unknown>; // 条目永不带明文 key（手滑写进配置的一并清掉）
   const thinkingOut = Object.keys(thinking.thinking).length ? thinking.thinking : undefined;
   const providers = { ...fileProviders, [input.name]: { ...rest, baseURL: input.baseURL, models: models.models, apiKeyEnv, thinking: thinkingOut } };
-  let next: Record<string, unknown> = { ...conf, harnesses: { ...harnesses, pi: { ...pi, providers } } };
-  // 军团声明补种：无 agents 声明的仓（首跑）顺手把库里的现卡声明写进文件——军团卡编辑产道才有的放矢
-  const seeded = await seedAgentDecls(conf, db);
-  if (seeded) next = { ...next, agents: seeded };
+  const next: Record<string, unknown> = { ...conf, harnesses: { ...harnesses, pi: { ...pi, providers } } };
   const restoreConfig = () => {
     try {
       if (backup !== null) writeFileSync(cfgPath, backup, 'utf8');

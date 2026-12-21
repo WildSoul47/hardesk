@@ -1,21 +1,21 @@
-// tRPC 任务动作面（批 2 从 router.ts 拆出；12 个既有 procedure 逐字保留 + 1 个新增 addMaterials）。
+// tRPC 任务动作面（批 2 从 router.ts 拆出）。
+// 2026-12-21：拆解/novel 裁决随 PM 工位退役；ask 改问 Agent 库里的某份 Agent（agentId 必填）。
 import { eq } from 'drizzle-orm';
-import { t, bad, fail, type TrpcCore } from '../base.js';
+import { t, bad, contract, fail, type TrpcCore } from '../base.js';
 import { byIdInput } from '../../../shared/schemas/common.js';
 import {
-  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, resolveDecomposeInput, resolveNovelInput, addMaterialsInput,
+  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, addMaterialsInput,
 } from '../../../shared/schemas/tasks.js';
 import {
-  TaskRow, TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
+  TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
   insertEvent, setSetting, insertBrief, openUrgentBriefs, resolveBrief, autoResolveBriefs, recordOp, taskCounts,
 } from '../../db.js';
 import {
-  createTask, resolveSlot, harnessProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff, resolveDecompose, resolveNovel,
+  createTask, agentProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff,
   transitionTask, recordHumanDecision, listWorkflowFiles,
-  type DecomposeDraftSubtask, type NovelDisposition,
 } from '../../engine.js';
-import { askContextFor } from '../../report.js';
-import type { HarnessAdapter } from '../../harness/adapter.js';
+import { resolveAgentVersion } from '../../agents-library.js';
+import { projectSummary } from '../../report.js';
 import { MergeInProgressError } from '../../merge-lock.js';
 import { revertMerge } from '../../worktree.js';
 import { shouldDowngradeAutoMerge } from '../../risk.js';
@@ -26,28 +26,26 @@ export function tasksProcedures(core: TrpcCore) {
   const { open, judgeOf } = core;
   return {
     // —— 变更面（任务动作）————————————————————————————————————
-    /** 选卡直接问（M12 泛化）：{q, slug?}——slug 缺省=PM 卡；问谁带谁的上下文。
-     *  权限=file（花模型钱的成员级动作）。 */
+    /** 问一份库里的 Agent（2026-12-21）：{q, agentId}——agentId 必填（Agent 库的 id）；
+     *  按那份 Agent 的定义（模型/人设/执行器）跑，上下文=通用的项目/任务摘要。权限=file（花模型钱的成员级动作）。 */
     ask: t.procedure
       .input(askInput)
       .mutation(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'file', input.project);
         const question = input.q.trim();
         if (!question) bad('body 缺 q');
-        const slug = (input.slug ?? '').trim() || proj.policy?.pm;
-        if (!slug) bad('body 缺 slug 且未声明 PM 卡（hardesk.json 加 { "pm": "<slug>" }）');
-        let slot;
-        try {
-          slot = await resolveSlot(proj.db, slug, proj.cfg.repoRoot); // Slice 2.8：pinned 技能正文+模式档随问注入
-        } catch (err) {
-          bad(String((err as Error)?.message ?? err));
-        }
-        const profile = harnessProfileOf(slot);
-        const ask = proj.overrides?.ask ?? ((q: Parameters<HarnessAdapter['askCard']>[0]) => proj.roles.askCard(q));
-        const t0 = Date.now();
-        const r = await ask({ question, context: await askContextFor(proj.db, slug, proj.policy?.workflow), profile });
-        if (r.usage) await recordOp(proj.db, null, 'ask', r.usage, { modelRef: slot.modelRef, durationMs: Date.now() - t0, ok: true, summary: question.slice(0, 200) }); // Slice 2.8：ask 也进台账（fake 注入无 usage 则跳过）
-        return { answer: r.answer };
+        const agentId = (input.agentId ?? '').trim();
+        if (!agentId) bad('body 缺 agentId（问哪份 Agent 必须点名）');
+        return contract(async () => {
+          // 库里没有那份 Agent=ContractError 404 人话（与 REST /agents 同一折算）
+          const agent = await resolveAgentVersion(proj.db, proj.cfg.repoRoot, agentId);
+          const profile = agentProfileOf(agent.name || agentId, agent);
+          const ask = proj.overrides?.ask ?? ((q: Parameters<typeof proj.roles.askCard>[0]) => proj.roles.askCard(q));
+          const t0 = Date.now();
+          const r = await ask({ question, context: await projectSummary(proj.db), profile });
+          if (r.usage) await recordOp(proj.db, null, 'ask', r.usage, { modelRef: agent.model.id, agentId: agent.id, durationMs: Date.now() - t0, ok: true, summary: question.slice(0, 200) }); // ask 也进台账（fake 注入无 usage 则跳过）
+          return { answer: r.answer };
+        });
       }),
     /** 直进件（M12：tell 管线退役后 web 进件唯一通道）：标题+硬验收标准，人写人负责。权限=file（成员提单）。 */
     fileTask: t.procedure
@@ -57,12 +55,13 @@ export function tasksProcedures(core: TrpcCore) {
         const title = input.title.trim();
         const acceptanceCriteria = input.acceptanceCriteria.trim();
         if (!title || !acceptanceCriteria) bad('body 缺 title 或 acceptanceCriteria（验收标准必须写硬：可验证、带命令、划边界）');
-        // 手搭管线：点名走哪条流程（缺省=老开发线）
+        // 手搭管线：点名走哪条流程（必填）
         const workflow = (input.workflow ?? '').trim();
-        if (workflow && !listWorkflowFiles(proj.cfg.repoRoot).some(w => w.file === workflow)) bad(`流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
+        if (!workflow) bad('body 缺 workflow（提单要选一条流程）');
+        if (!listWorkflowFiles(proj.cfg.repoRoot).some(w => w.file === workflow)) bad(`流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
         const materials = parseIntakeMaterials(input.materials);
         if (!materials.ok) bad(materials.error);
-        const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), undefined, workflow || null, materials.materials);
+        const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials);
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 补交材料（批 2 新 procedure，取代已删 REST POST /tasks/:id/materials）：任务因缺进件材料停下时补上；
@@ -112,7 +111,7 @@ export function tasksProcedures(core: TrpcCore) {
     mergeRetry: t.procedure
       .input(byIdInput)
       .mutation(async ({ ctx, input }) => {
-        // 「重试合并」：合并失败升级单环境处置后重跑（≠ resume 定向重做）——取代已删 REST /retry-merge/:id
+        // 「重试合并」：合并失败停下的单环境处置后重跑（≠ resume 定向重做）——取代已删 REST /retry-merge/:id
         const { proj, viewer } = await open(ctx.viewer, 'approve', input.project);
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
@@ -131,7 +130,7 @@ export function tasksProcedures(core: TrpcCore) {
         const id = await fullId(proj.db, input.id);
         if (!id) bad(`找不到任务 ${input.id}`);
         try {
-          // 「继续」：老开发线的单回施工节点；停在通用节点上的留在原节点（见 resumeTask）
+          // 「继续」：停在通用节点上的留在原节点（见 resumeTask）；升级位沿传递出口继续走
           const task = await resumeTask(proj.db, proj.cfg.repoRoot, id, input.note ?? '', judgeOf(viewer, proj));
           return { resumed: task.id, station: task.station ?? null };
         } catch (err) {
@@ -168,7 +167,7 @@ export function tasksProcedures(core: TrpcCore) {
           await insertEvent(proj.db, task.id, 'transition_note', { from: 'merged', to: 'merged', note: `已回滚合并 ${task.merge_commit.slice(0, 12)} → revert ${sha.slice(0, 12)}`, actor: judgeOf(viewer, proj) });
           const { merged, reverted } = await taskCounts(proj.db);
           if (shouldDowngradeAutoMerge(merged, reverted)) {
-            // Slice 2.8：熔断留数字（镜像 proposerPausedReason）+ urgent 战报（human-waiting 卡自动提案）
+            // Slice 2.8：熔断留数字 + urgent 战报（human-waiting 卡自动提案）
             const pct = merged > 0 ? Math.round((reverted / merged) * 100) : 0;
             const why = `回滚率 ${pct}%（已合 ${merged} 单、回滚 ${reverted} 单，阈值 ≥5 单且 ≥20%）`;
             await setSetting(proj.db, 'autoMergeDisabled', '1');
@@ -185,7 +184,7 @@ export function tasksProcedures(core: TrpcCore) {
           bad(String((err as Error).message ?? err));
         }
       }),
-    /** 废单出口（首跑事故修刀 2026-11-10）：任何非终态皆可废弃——待签口毙提案的正确动词。
+    /** 废单出口（首跑事故修刀 2026-11-10）：任何非终态皆可废弃——待签口毙单的正确动词。
      *  权限=manage（批 7）：废弃留管理权，不随审批权放行。 */
     abandon: t.procedure
       .input(idNoteInput)
@@ -227,42 +226,6 @@ export function tasksProcedures(core: TrpcCore) {
         try {
           const b = await resolveBrief(proj.db, input.id, input.action, input.note ? input.note.slice(0, 500) : undefined);
           return { brief: b, openUrgent: await openUrgentBriefs(proj.db) };
-        } catch (err) {
-          bad(String((err as Error).message ?? err));
-        }
-      }),
-    /** 拆解裁决（两段化第二段）：approve/reject + 可选改稿；放行→本地建子单（Plane 回灌轨已随桥退役）。
-     *  权限=approve（批 7：裁决拆解=项目审批人）。 */
-    resolveDecompose: t.procedure
-      .input(resolveDecomposeInput)
-      .mutation(async ({ ctx, input }) => {
-        const { proj, viewer } = await open(ctx.viewer, 'approve', input.project);
-        const id = await fullId(proj.db, input.id);
-        if (!id) bad(`找不到任务 ${input.id}`);
-        let subtasks: DecomposeDraftSubtask[] | undefined;
-        if (input.subtasks) {
-          subtasks = input.subtasks.map(st => ({ title: st.title, acceptanceCriteria: st.acceptanceCriteria }));
-        }
-        try {
-          return await resolveDecompose(proj.db, id, input.action, subtasks, proj.cfg.repoRoot, judgeOf(viewer, proj));
-        } catch (err) {
-          bad(String((err as Error).message ?? err));
-        }
-      }),
-    /** 阵列分诊 novel 人审处置（2026-11-17）：强行路由（带 workflow）/起草新阵列/废弃。
-     *  权限=manage（批 7 保守）：route 换管线/discard 废损/assemble 立编排官单——三处置皆有配置面副作用
-     *  或损益不可逆，不随单一「审批」权放行（无同级化正当性时从严）。 */
-    resolveNovel: t.procedure
-      .input(resolveNovelInput)
-      .mutation(async ({ ctx, input }) => {
-        const { proj, viewer } = await open(ctx.viewer, 'manage', input.project);
-        const id = await fullId(proj.db, input.id);
-        if (!id) bad(`找不到任务 ${input.id}`);
-        const disposition: NovelDisposition = input.kind === 'route'
-          ? { kind: 'route', workflow: (input.workflow ?? '').trim() || bad("kind='route' 需带 workflow（清单内管线名）") }
-          : { kind: input.kind };
-        try {
-          return await resolveNovel(proj.db, id, disposition, proj.cfg.repoRoot, judgeOf(viewer, proj));
         } catch (err) {
           bad(String((err as Error).message ?? err));
         }

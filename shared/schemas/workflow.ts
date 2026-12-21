@@ -52,19 +52,11 @@ export interface WorkflowDoc {
 /** 合法类型表（与 SCHEMA.md 同步；渲染与校验共用） */
 export const NODE_TYPES = {
   'hardesk.station.intake': { kind: 'station' },
-  'hardesk.station.pm': { kind: 'station' },
-  'hardesk.station.planner': { kind: 'station' },
-  'hardesk.station.scout': { kind: 'station' },
-  'hardesk.station.implementer': { kind: 'station' },
-  'hardesk.station.reviewer': { kind: 'station' },
-  'hardesk.station.designer': { kind: 'station' },
-  'hardesk.station.integrator': { kind: 'station' },
   'hardesk.station.done': { kind: 'station' },
   'hardesk.station.escalated': { kind: 'station' },
   // 手搭管线（2026-12-04）：一个节点一个独立的 Agent；脚本=跑一条登记的命令；人工=真正停住等人签字
   'hardesk.station.agent': { kind: 'station' },
   'hardesk.gate.script': { kind: 'gate' },
-  'hardesk.gate.decompose': { kind: 'gate' },
   'hardesk.gate.selfcheck': { kind: 'gate' },
   'hardesk.gate.rerun': { kind: 'gate' },
   'hardesk.gate.merge': { kind: 'gate' },
@@ -84,16 +76,12 @@ export type EdgeKind = (typeof EDGE_KINDS)[number];
  *  字面量元组声明——画布用它派生自己认的边类型。 */
 export const WIRED_KINDS = ['flow', 'reject', 'approve', 'trigger'] as const satisfies readonly EdgeKind[];
 const WIRED_LIST = WIRED_KINDS.join('|');
-/** 引擎按下标 1 走驳回的工位类型：驳回出口只许是它们的第 2 个出口 */
-const REJECT_STATIONS = new Set(['hardesk.station.reviewer', 'hardesk.station.designer']);
 /** 驳回出口可以出现在任意下标的节点：Agent 节点由 Agent 交付时选出口，脚本节点固定「通过／失败」，人工节点固定「通过／打回」 */
 const REJECT_ANY_STATION = new Set([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
-/** 审批边的合法终点：签字只发生在人审闸或人审节点 */
-const APPROVE_TARGETS = new Set(['hardesk.gate.decompose', 'hardesk.human']);
+/** 审批边的合法终点：签字只发生在人工节点 */
+const APPROVE_TARGETS = new Set(['hardesk.human']);
 const INTAKE = 'hardesk.station.intake';
 const STICKY = 'hardesk.note.sticky';
-const MERGE_GATE = 'hardesk.gate.merge';
-const INTEGRATOR = 'hardesk.station.integrator';
 const HOW_TO_WRITE = `写成 "<kind>:<中文名字>"，如 "flow:通过"、"reject:打回"（kind ∈ ${WIRED_LIST}）`;
 
 export interface OutletInfo {
@@ -149,10 +137,8 @@ function outletIssues(node: WorkflowNode, i: number): WorkflowIssue[] {
       add(`${where} 不是可用的出口类型——${HOW_TO_WRITE}`);
     } else if (kind === 'trigger') {
       add(`${where}：触发类型只属于进件（入口免声明），别的工位请用 flow|reject|approve`);
-    } else if (kind === 'reject' && !(REJECT_STATIONS.has(node.type) && k === 1) && !REJECT_ANY_STATION.has(node.type)) {
-      add(`${where} 用了驳回类型，但驳回出口只许是评审/设计评审的第 2 个出口，或出现在 Agent/脚本/人工节点上（引擎只认这些）`);
-    } else if (REJECT_STATIONS.has(node.type) && k === 1 && kind !== 'reject') {
-      add(`${where}：评审/设计评审的第 2 个出口必须是驳回（引擎按下标 1 走驳回）——写成 "reject:<中文名字>"`);
+    } else if (kind === 'reject' && !REJECT_ANY_STATION.has(node.type)) {
+      add(`${where} 用了驳回类型，但驳回出口只许出现在 Agent／脚本／人工节点上（引擎只认这些）`);
     }
   });
   // Agent 节点由 Agent 交付时按出口名选路（没起名的按类型缺省：传递=完成、驳回=打回）——
@@ -527,23 +513,15 @@ function collectIssues(raw: unknown): WorkflowIssue[] {
             return;
           }
           if (cc.node === src) {
-            atEdge(`${where}.node 自环（「${src}」→自己）：工位不得连回自己，冲突恢复走整合工位中转`, src);
+            atEdge(`${where}.node 自环（「${src}」→自己）：节点不得连回自己`, src);
             return;
           }
           if (typeOf.get(cc.node) === INTAKE) {
             atEdge(`${where}.node 指向进件「${String(cc.node)}」不合法：进件是唯一入口（entryStation 恰 1 个无入边 intake），任何边不得指回进件`, cc.node);
             return;
           }
-          if (typeOf.get(src) === MERGE_GATE && oi === 0 && typeOf.get(cc.node) !== 'hardesk.station.done') {
-            atEdge(`${where} 合并闸出口 0 只能指向完成工位：合并成功后任务已结束，不再启动 Agent`);
-            return;
-          }
-          if (typeOf.get(src) === MERGE_GATE && oi >= 1 && typeOf.get(cc.node) !== INTEGRATOR) {
-            atEdge(`${where} 合并闸出口 ≥1 是冲突恢复边，必须指向整合工位（hardesk.station.integrator），收到「${String(cc.node)}」——先落 integrator 节点再连线`, cc.node);
-            return;
-          }
           if (kind === 'approve' && !APPROVE_TARGETS.has(typeOf.get(cc.node) ?? '')) {
-            atEdge(`${where} 指向「${String(cc.node)}」，审批边只能指向人审闸（拆解闸）或人审节点`, cc.node);
+            atEdge(`${where} 指向「${String(cc.node)}」，审批边只能指向人工节点`, cc.node);
           }
           if (cc.type !== undefined && cc.type !== 'main') atEdge(`${where}.type 非法——当前仅 "main"`);
           if (cc.index !== undefined && (!Number.isInteger(cc.index) || (cc.index as number) < 0)) atEdge(`${where}.index 须为 ≥0 整数`);

@@ -29,7 +29,7 @@ it('real Pi sees only Hardesk tools and sends a tool result back to the model', 
       relay: { baseURL, apiKeyEnv: 'TEST_RELAY_KEY', models: ['relay-model'] },
     } } } }));
     const result = await runHarness({ cwd: repoRoot, bare: true, timeoutMs: 15_000,
-      profile: { name: 'Planner', role: 'planner', domain: 'general', modelRef: 'relay-model' },
+      profile: { name: 'Planner', modelRef: 'relay-model' },
       mcp: { tools: [{ name: 'hardesk_mcp_1', label: 'read_report', description: 'Read report', parameters: { type: 'object', additionalProperties: false } }],
         async call(name, args) { calls.push({ name, args }); return 'SAMPLE REPORT'; } },
     }, 'Read the sample report before answering.');

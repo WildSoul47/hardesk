@@ -109,35 +109,38 @@ describe('resolveCfg：卡声明的 modelRef 必须恰好落在一家项目供�
     for (const key of cleanup.splice(0)) { try { await dropPg(key); } catch { /* 清理尽力而为 */ } }
   });
 
-  it('卡模型不在任何供应商 → 人话点名卡与模型，指路项目设置', { timeout: 60_000 }, async () => {
+  it('Agent 模型不在任何供应商 → 人话点名 Agent 与模型，指路项目设置（2026-12-21 走 Agent 库保存闸）', { timeout: 60_000 }, async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-prov-bind-cfg-'));
     dirs.push(repoRoot);
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
-    writeTestProject(repoRoot, { agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-9.9' }] });
-    await expect(resolveIn(repoRoot)).rejects.toThrow(
-      /agents\.pm\.modelRef「glm-9\.9」不在本项目任何供应商的模型列表里——到项目设置的「模型」分区/);
+    writeTestProject(repoRoot);
+    const { saveLibraryAgent } = await import('../agents-library.js');
+    const { openDb } = await import('../db.js');
+    const db = await openDb(':memory:');
+    await expect(saveLibraryAgent({ repoRoot, db, patch: { id: 'writer', name: '写手', harness: 'pi', mode: 'implement', model: { id: 'glm-9.9' } }, actor: 't', via: 'test' })).rejects.toThrow(
+      /模型「glm-9\.9」没有绑定供应商——到项目设置的「模型」分区/);
   });
 
-  it('卡模型同时配置在两家供应商 → 人话点名两家', { timeout: 60_000 }, async () => {
+  it('Agent 模型同时配置在两家供应商 → 人话点名两家', { timeout: 60_000 }, async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-prov-bind-cfg2-'));
     dirs.push(repoRoot);
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
     writeTestProject(repoRoot, {
       harnesses: { pi: { providers: { test: { ...TEST_PROVIDER }, extra: { apiKeyEnv: TEST_KEY_ENV, baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.4'] } } } },
     });
-    await expect(resolveIn(repoRoot)).rejects.toThrow(
-      /agents\.implementer\.modelRef「glm-5\.4」同时配置在多个供应商：test、extra——每个模型只能属于一家供应商/);
+    const { saveLibraryAgent } = await import('../agents-library.js');
+    const { openDb } = await import('../db.js');
+    const db = await openDb(':memory:');
+    await expect(saveLibraryAgent({ repoRoot, db, patch: { id: 'writer', name: '写手', harness: 'pi', mode: 'implement', model: { id: 'glm-5.4' } }, actor: 't', via: 'test' })).rejects.toThrow(
+      /同时配置在多个供应商（test、extra）——留一个，执行器才知道走哪家/);
   });
 
-  it('恰好一家供应商有这个模型 → 放行，卡表照声明同步', { timeout: 60_000 }, async () => {
+  it('恰好一家供应商有这个模型 → 放行（resolveCfg 无卡校验照常起）', { timeout: 60_000 }, async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-prov-bind-ok-'));
     dirs.push(repoRoot);
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
-    writeTestProject(repoRoot); // 三张基础卡，模型都在 test 供应商里
+    writeTestProject(repoRoot);
     const cfg = await resolveIn(repoRoot);
-    expect(cfg.db.t.agents).toBeTruthy();
-    const cards = await cfg.db.d.select({ slug: cfg.db.t.agents.slug }).from(cfg.db.t.agents);
-    expect(cards.map(c => c.slug).sort()).toEqual(['implementer', 'planner', 'reviewer']);
     await cfg.db.close();
   });
 });

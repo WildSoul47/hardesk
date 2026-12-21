@@ -24,10 +24,10 @@ import { createAdaptorServer } from '@hono/node-server';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { buildAppRouter } from './trpc/router.js';
-import { and, desc, eq, gte, like, sql } from 'drizzle-orm';
+import { desc, gte, like, sql } from 'drizzle-orm';
 import { putConfigInput, workflowDocInput } from '../shared/schemas/settings.js';
 import { workflowShape } from '../shared/schemas/board.js';
-import { DB, listTasks, listEvents, listAgents, getSetting, openUrgentBriefs, taskCounts, TaskRow } from './db.js';
+import { DB, listTasks, listEvents, getSetting, openUrgentBriefs, taskCounts, TaskRow } from './db.js';
 import { foldGateStatus, TickPolicy } from './engine.js';
 import { mergeLeases } from './merge-lock.js';
 import { RepoConfig } from './worktree.js';
@@ -177,62 +177,38 @@ export async function fullId(db: DbHandle, short: string): Promise<string | null
   return row?.id ?? null;
 }
 
-/** 板面行（批 4 tRPC 起给类型；批 5 REST 收口后只有 tRPC 一个面；字段与 boardJson 字面量编译期对齐） */
+/** 板面行（批 4 tRPC 起给类型；批 5 REST 收口后只有 tRPC 一个面；字段与 boardJson 字面量编译期对齐）。
+ *  2026-12-21：parent/escalation/skills/integration（拆解父单、升级单、工位技能、整合判定书）随老开发线退役。 */
 export interface BoardTask {
-  skills: string[];
   id: string;
   title: string;
   status: string;
-  parent: string | null;
   branch: string | null;
   retries: number;
-  gates: ReturnType<typeof foldGateStatus>; // 门禁聚合（含动态 design_review 第四闸）
-  escalation: string[];
+  gates: ReturnType<typeof foldGateStatus>; // 门禁聚合（self_check / rerun）
   workflow: string | null;
   station: string | null;
-  integration?: { strategy: string; intents: { base: string; branch: string }; safety: string; verification: string; resolution?: string } | null; // 最近一份整合判定书（integration_verdict）
   archivedAt: string | null;
   updatedAt: string;
   /** 合并瞬态（2026-11-13 案）：任务级合并租约活着→ { since }（存活秒数锚点）；不在合并→ null。
-   *  不新增 TASK_STATUS——TRANSITIONS/bridge/白名单零涟漪；服务端租约为单一稳定源，30s+ 全程不闪。 */
+   *  不新增 TASK_STATUS——TRANSITIONS/白名单零涟漪；服务端租约为单一稳定源，30s+ 全程不闪。 */
   merging: { since: string } | null;
 }
 
 export async function boardJson(db: DbHandle, includeArchived = false): Promise<BoardTask[]> {
   const tasks = (await listTasks(db, false)).filter(t => includeArchived || !t.archived_at); // Slice 2.8：归档正交——默认不显，?archived=1 全见
-  const { escalations: es, events: ev } = db.t;
-  const esc = await db.d.select({ task_id: es.task_id, severity: es.severity }).from(es).where(eq(es.status, 'open'));
   const merging = await mergeLeases(db); // 活租约（含 CLI 独立进程持有的）：瞬态信号同源
-  const skillsOf = async (taskId: string): Promise<string[]> => { // Slice 3.5：任务最近一次带技能的工位（显形徽章）
-    const evs = await db.d.select({ payload: ev.payload }).from(ev)
-      .where(and(eq(ev.task_id, taskId), eq(ev.kind, 'cost'))).orderBy(desc(ev.id)).limit(20);
-    for (const e of evs) { try { const p = JSON.parse(e.payload); if (Array.isArray(p.skills) && p.skills.length > 0) return p.skills; } catch { /* 跳过 */ } }
-    return [];
-  };
-  const integrationOf = async (taskId: string) => { // 整合判定书取最近一份（无则 null；板面一行一签不堆历史）
-    const [rs] = await db.d.select({ payload: ev.payload }).from(ev)
-      .where(and(eq(ev.task_id, taskId), eq(ev.kind, 'integration_verdict'))).orderBy(desc(ev.id)).limit(1);
-    if (!rs) return null;
-    try {
-      const p = JSON.parse(rs.payload);
-      return { strategy: String(p.strategy ?? ''), intents: { base: String(p.intents?.base ?? ''), branch: String(p.intents?.branch ?? '') }, safety: String(p.safety ?? ''), verification: String(p.verification ?? ''), ...(p.resolution ? { resolution: String(p.resolution) } : {}) };
-    } catch { return null; }
-  };
   const out = [];
   for (const t of tasks) {
     out.push({
-      skills: await skillsOf(t.id),
       id: t.id,
       title: t.title,
       status: t.status,
-      parent: t.parent_task_id ?? null,
       branch: t.branch,
       retries: t.retries,
       gates: foldGateStatus(await listEvents(db, t.id)),
-      escalation: esc.filter(x => x.task_id === t.id).map(x => x.severity),
-      workflow: t.workflow ?? null, // Slice 3a：PM 选定的管线（板面可见路由结果）
-      station: t.station ?? null, // Slice 3a：图上工位（执行位置）
-      integration: await integrationOf(t.id), // 最近一份整合判定书（有冲突恢复史的板面可见）
+      workflow: t.workflow ?? null, // Slice 3a：任务点名的管线（板面可见）
+      station: t.station ?? null, // Slice 3a：图上节点（执行位置）
       archivedAt: t.archived_at ?? null,
       updatedAt: t.updated_at,
       merging: merging.get(t.id) ? { since: merging.get(t.id)!.since } : null, // 合并瞬态：服务端租约锚点
@@ -252,9 +228,6 @@ export interface StatsJson {
   rejects: number;
   autoOff: boolean;
   autoMerge: boolean;
-  agentCards: number;
-  /** 老开发线各工位的绑定：custom＝hardesk.json 的 workflow 段声明了，default＝缺省链。给机器判别的值，人话由界面翻译 */
-  workflow: 'custom' | 'default';
   heartbeat: string | null;
   loopRunning: boolean;
   openUrgent: number;
@@ -283,8 +256,6 @@ export async function statsJson(db: DbHandle, policy?: TickPolicy, cfg?: RepoCon
   return {
     merged, autoMerged, signed: merged - autoMerged, reverted, awaiting, escalated, rejects,
     autoOff, autoMerge: Boolean(policy?.autoMerge) && !autoOff,
-    agentCards: (await listAgents(db)).length,
-    workflow: policy?.workflow ? 'custom' : 'default',
     ...await readLoopStatus(db),
     openUrgent,
     ops24h: ops!.c, tokens24h: { input: ops!.i, output: ops!.o }, lastOpAt: lastOp,
@@ -309,7 +280,7 @@ export interface DigestJson {
   report: PmReport;
 }
 
-export async function digestJson(db: DbHandle, pmSlug?: string): Promise<DigestJson> {
+export async function digestJson(db: DbHandle): Promise<DigestJson> {
   const day = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 10);
   const recent = (await listTasks(db, false)).filter(t => t.updated_at >= day);
   const auto: TaskRow[] = [];
@@ -321,7 +292,7 @@ export async function digestJson(db: DbHandle, pmSlug?: string): Promise<DigestJ
     merged24h: { auto: auto.length, signed: recent.filter(t => t.status === 'merged').length - auto.length },
     autoTitles: auto.map(t => ({ id: t.id, title: t.title })),
     awaiting: (await listTasks(db, false)).filter(t => t.status === 'awaiting_merge' || t.status === 'awaiting_human').map(t => ({ id: t.id, title: t.title })),
-    report: await pmReport(db, pmSlug),
+    report: await pmReport(db),
   };
 }
 

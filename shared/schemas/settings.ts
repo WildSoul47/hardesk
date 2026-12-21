@@ -24,11 +24,6 @@ export const harnessProvidersSaveInput = z.object({
   ...P,
   body: z.custom<z.input<typeof providerSaveBodySchema>>(() => true, { error: () => 'body 缺失' }),
 });
-export const hrResolveInput = z.object({
-  ...P,
-  id: z.number().int().nonnegative(),
-  action: z.enum(['approve', 'reject'], { message: 'action 只认 approve/reject' }),
-});
 // —— MCP 写操作：新建 / 修改在入口真校验（规则在 shared/schemas/mcp.ts，服务层用同一份再查一遍，文案相同、入口多带位置）；
 //    核实工具的整句文案不变，所以入口只取类型，由 approveMcpTool 校验 ——
 export const mcpCreateInput = z.object({ ...P, body: mcpCreateBodySchema });

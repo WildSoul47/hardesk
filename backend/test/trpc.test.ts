@@ -3,7 +3,7 @@
 // 断言镜像 serve.test.ts 的内存库种子数字（8 张种子卡）。变更面走引擎单测+REST 轨，这里不重复。
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
-import { openDb, syncAgentCards, DB } from '../db.js';
+import { openDb, DB } from '../db.js';
 import { createTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
 import { patchTask } from './db-fixture.js';
@@ -15,18 +15,12 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const N_CARDS = 8; // 种子卡数（人话断言口径：agents===8 / stats.agentCards===8）
-
 async function memOpts(over: any = {}) {
   const db: DB = await openDb(':memory:');
-  const declared = Array.from({ length: N_CARDS }, (_, i) => ({
-    slug: `agent-${i + 1}`, name: `卡${i + 1}`, role: 'implementer', modelRef: 'glm-5.3-flash',
-  }));
-  await syncAgentCards(db, declared);
   return {
     db,
     cfg: { repoRoot: '/nonexistent', baseBranch: 'master', checks: [] },
-    policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, pm: 'agent-1' as never },
+    policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 },
     overrides: {},
     ...over,
   };
@@ -47,33 +41,29 @@ afterAll(async () => {
 });
 
 describe('tRPC 查询面冒烟', () => {
-  it('stats：镜像 REST 口径（agentCards=8、merged=0、projectName 兜底目录名）', async () => {
+  it('stats：镜像口径（merged=0、projectName 兜底目录名；卡表计数随卡层退役）', async () => {
     const opts = await memOpts();
     const c = await boot(opts);
     const stats = await c.stats.query();
-    expect(stats.agentCards).toBe(N_CARDS);
     expect(stats.merged).toBe(0);
     expect(stats.projectName).toBe('nonexistent'); // path.basename('/nonexistent')
+    expect(stats).not.toHaveProperty('agentCards');
   });
 
-  it('board：任务形状齐（gates 三闸 + 父子挂接）', async () => {
+  it('board：任务形状齐（gates + 执行位置；父子挂接随 PM 拆单退役）', async () => {
     const opts = await memOpts();
-    const parent = await createTask(opts.db, '父单', '验收');
-    await patchTask(opts.db, parent.id, { status: 'blocked' });
-    await createTask(opts.db, '子单', '验收A', parent.id);
+    const t = await createTask(opts.db, '示例', '验收');
+    await patchTask(opts.db, t.id, { status: 'implementing', station: '干活' });
     const c = await boot(opts);
     const board = await c.board.query();
-    expect(board).toHaveLength(2);
-    expect(board.some((t: any) => t.parent === parent.id)).toBe(true);
+    expect(board).toHaveLength(1);
     expect(board[0].gates).toHaveProperty('self_check');
+    expect(board[0]).toMatchObject({ station: '干活' });
   });
 
-  it('agents：8 张种子卡全量；projects 单仓=空清单', async () => {
+  it('projects 单仓=空清单', async () => {
     const opts = await memOpts();
     const c = await boot(opts);
-    const agents = await c.agents.query();
-    expect(agents).toHaveLength(N_CARDS);
-    expect(agents.map((a: any) => a.slug)).toContain('agent-1');
     const projects = await c.projects.query();
     expect(projects).toEqual([]);
   });
@@ -82,7 +72,7 @@ describe('tRPC 查询面冒烟', () => {
     const opts = await memOpts();
     const c = await boot(opts);
     const ok = await c.stats.query({ project: 'default' });
-    expect(ok.agentCards).toBe(N_CARDS);
+    expect(ok.projectName).toBe('nonexistent');
     await expect(c.stats.query({ project: 'no-such' })).rejects.toThrow(/无此项目 no-such/);
   });
 
@@ -90,17 +80,15 @@ describe('tRPC 查询面冒烟', () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
     await patchTask(opts.db, legacy.id, { external_ref: 'plane:legacy-i1' }); // 存量行：来源指针留库溯源
-    await patchTask(opts.db, legacy.id, { status: 'blocked' });
-    await createTask(opts.db, '本地子单', '验收A', legacy.id);
+    await patchTask(opts.db, legacy.id, { status: 'implementing' });
     const c = await boot(opts);
     const board = await c.board.query();
-    expect(board).toHaveLength(2);
+    expect(board).toHaveLength(1);
     for (const row of board as any[]) {
       expect(row).not.toHaveProperty('project');
       expect(row).not.toHaveProperty('external_ref');
     }
     expect(JSON.stringify(board)).not.toContain('plane:');
-    expect((board as any[]).some((t: any) => t.parent === legacy.id)).toBe(true);
     const stats = await c.stats.query();
     expect(stats).not.toHaveProperty('bridgeLastTick');
     expect(stats.projectName).toBe('nonexistent'); // path.basename('/nonexistent')
@@ -128,7 +116,7 @@ describe('tRPC 变更面：工作流保存守卫（批 D，与 REST 同源 serve
       name: 'dev',
       nodes: [
         { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-        { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: {} },
+        { name: '施工', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: { agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] }, instruction: '干', delivers: [{ name: '施工稿', kind: 'doc' }] } },
         { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
       ],
       connections: {
@@ -136,9 +124,10 @@ describe('tRPC 变更面：工作流保存守卫（批 D，与 REST 同源 serve
         施工: { main: [[{ node: '完成', type: 'main', index: 0 }]] },
       },
     };
+    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({ harnesses: { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['m1'] } } } } }));
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(devDoc));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const t = await createTask(opts.db, '在途单', '验收');
+    const t = await createTask(opts.db, '在途单', '验收', 'dev'); // 守卫按任务点名流程对账（不再缺省 dev）
     await patchTask(opts.db, t.id, { status: 'implementing', station: '施工' });
     const c = await boot(opts);
     const removed = {

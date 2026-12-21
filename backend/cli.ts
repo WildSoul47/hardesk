@@ -1,42 +1,40 @@
-// hardesk CLI：init / add / tasks / tick / start / watchdog / ask / merge / resume / revert / stats / digest
+// hardesk CLI：init / add / tasks / tick / start / stop / watchdog / ask / merge / retry-merge / resume / abandon / archive / revert / stats / digest / doctor / serve
 // 用法示例：
-//   pnpm hardesk init --repo /path/to/repo          # 种档案（幂等）
-//   pnpm hardesk add --repo . --title "..." --accept "..."
+//   pnpm hardesk init --repo /path/to/repo          # 看一眼配置（幂等）
+//   pnpm hardesk add --repo . --workflow dev --title "..." --accept "..."
 //   pnpm hardesk start --repo .                     # 常驻自转（默认 120s 一拍，每拍写心跳）
 //   pnpm hardesk watchdog --repo . [--grace-ms 360000]  # 被动探活：心跳超时+有活单→detached 重拉 start
-//   pnpm hardesk tasks --repo .                     # 看板（状态+三闸+升级）
-//   pnpm hardesk ask "…" --agent reviewer --repo .  # 选卡直接问（缺省 PM；问谁带谁的上下文）
+//   pnpm hardesk tasks --repo .                     # 看板（状态+闸）
+//   pnpm hardesk ask "…" --agent <id> --repo .      # 问 Agent 库里的某份 Agent（只读不施工）
 //   pnpm hardesk merge --repo . <taskId>            # 人审签字：git 闭环合并
-//   pnpm hardesk resume --repo . <taskId> --note "..."   # 升级单打回定向重做
-//   pnpm hardesk harness status --repo .            # 执行器清单（装没装；执行器在每张卡上指定）
+//   pnpm hardesk resume --repo . <taskId> --note "..."   # 停下的单定向继续
+//   pnpm hardesk harness status --repo .            # 执行器清单（装没装；执行器在每份 Agent 定义上指定）
 //   pnpm hardesk doctor --repo .                    # 三查体检（pi 入口 / 模型供应商 / 目标仓）
-//   pnpm hardesk agent list --repo .                # Agent 卡看板（hardesk.json 声明的卡；新项目空白起步）
-//   pnpm hardesk agent show <slug> --repo .         # 单卡全貌（含 props/mcps/skills）
 import '../shared/schemas/locale.js'; // Zod 内置报错用中文（全局设置，入口引一次）
 import path from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { execFileSync, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createInterface, emitKeypressEvents } from 'node:readline';
+import { emitKeypressEvents } from 'node:readline';
 import { createInterface as createPrompter } from 'node:readline/promises';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { makeIdentity } from './auth.js';
 import { dbError } from './db/pg.js';
-import { listTasks, listEvents, listProfiles, setSetting, insertEvent, insertBrief, listAgents, getAgent, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES, getTask, taskCounts } from './db.js';
+import { listTasks, listEvents, setSetting, insertEvent, insertBrief, DB, TaskRow, getSetting, openDb, TERMINAL_STATUSES, getTask, taskCounts } from './db.js';
 import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
-import { createTask, engineTick, mergeAndCloseAsync, retryTaskMerge, realAdapter, transitionTask, syncStation, TickPolicy, TickTimeoutError, DEFAULT_WORKFLOW_SLOTS, resolveSlot, harnessProfileOf, WorkflowSlots } from './engine.js';
+import { createTask, engineTick, listWorkflowFiles, mergeAndCloseAsync, retryTaskMerge, realAdapter, resumeTask, transitionTask, TickTimeoutError } from './engine.js';
+import { listLibraryAgents, resolveAgentVersion } from './agents-library.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
-import { createHarness } from './harness/adapter.js';
-import { pmReport, statsOverviewLine, legionRoster, tasksBoardLines, askContextFor } from './report.js';
+import { pmReport, statsOverviewLine, tasksBoardLines, projectSummary } from './report.js';
 import { startServe, fullId as fullIdOf } from './serve.js';
 import { addWorkspace, listWorkspaces, removeWorkspace } from './workspace.js';
-import { parseKnowledge, appendKnowledge, searchKnowledge } from './knowledge.js';
+import { parseKnowledge, searchKnowledge } from './knowledge.js';
 import { loadLedger, snapshotListeners, classifyPort, safeKillPort, executeKillPid } from './ports.js';
-import { listProposals, proposerStatus, proposerPause, proposerResume } from './db.js';
 import { runDoctorChecks, renderDoctorLine, exitCodeFor } from './doctor.js';
 import { HARNESS_SPECS, harnessBinary } from './harness/registry.js';
 import { shouldDowngradeAutoMerge } from './risk.js';
+import { agentProfileOf } from './engine.js';
 
 import { resolveCfg } from './config.js';
 
@@ -87,7 +85,7 @@ function hiddenPassword(prompt: string): Promise<string> {
 }
 
 async function printTasks(db: DB): Promise<void> {
-  const lines = await tasksBoardLines(db); // 纯函数渲染：根单原序+子单缩进归堆，cli 只负责打印
+  const lines = await tasksBoardLines(db); // 纯函数渲染，cli 只负责打印
   if (lines.length === 0) console.log('（空）hardesk add 喂第一单');
   for (const line of lines) console.log(line);
 }
@@ -98,7 +96,7 @@ let longRunning = false;
 async function main(): Promise<void> {
   const cmd = process.argv[2];
   if (!cmd) {
-    console.log('hardesk —— 用法: init | add | tasks | tick | start | stop | watchdog | agent | ask | harness | ports | proposals | proposer | knowledge | workspace | auth bootstrap | merge | retry-merge | resume | abandon | archive | revert | stats | digest | doctor | serve');
+    console.log('hardesk —— 用法: init | add | tasks | tick | start | stop | watchdog | ask | harness | ports | knowledge | workspace | auth bootstrap | merge | retry-merge | resume | abandon | archive | revert | stats | digest | doctor | serve');
     process.exit(0);
   }
   if (cmd === 'auth') {
@@ -119,28 +117,33 @@ async function main(): Promise<void> {
   }
   if (cmd === 'init') {
     const { cfg, db, dbPath, policy } = await resolveCfg(arg('repo'));
-    const wf = policy.workflow ?? DEFAULT_WORKFLOW_SLOTS;
     console.log(`坞位根: ${worktreeRoot(cfg)}`);
     console.log(`状态库: ${dbPath}`);
     console.log(`门禁: ${cfg.checks.join(' && ')}`);
-    const slots = (await Promise.all([wf.planner, wf.implementer, wf.reviewer].map(async s => `${s}(${(await resolveSlot(db, s)).modelRef})`))).join(' → ');
-    console.log(`工作流: ${slots}${wf.humanGates?.length ? ` 人闸=${wf.humanGates.join('/')}` : ''}`);
-    const cards = await listAgents(db);
-    if (cards.length === 0) console.log('（Agent 卡空）');
-    for (const a of cards) console.log(`  卡 ${a.slug.padEnd(14)} ${a.role.padEnd(12)} ${a.model_ref} [${a.status}]`);
+    console.log(`自动合并: ${policy.autoMerge ? '开（低风险单 T0 直合）' : '关（全部人签）'}`);
+    const wf = listWorkflowFiles(cfg.repoRoot);
+    if (wf.length === 0) console.log('（流程空）workflows/ 里还没有管线——在画布上建一条，提单要点名它');
+    for (const w of wf) console.log(`  流程 ${w.file.padEnd(16)} ${w.name}${w.broken ? '（不合法，待修）' : ''}`);
+    const lib = await listLibraryAgents(cfg.repoRoot, db);
+    if (lib.agents.length === 0) console.log('（Agent 库空）agents/ 目录里还没有 Agent 定义');
+    for (const a of lib.agents) console.log(`  Agent ${a.id.padEnd(16)} ${a.name.padEnd(12)} ${a.model.id} [v${a.version}]`);
+    for (const b of lib.broken) console.log(`  ⚠ ${b.file}：${b.error}`);
     return;
   }
   if (cmd === 'add') {
-    const { db } = await resolveCfg(arg('repo'));
+    const { db, cfg } = await resolveCfg(arg('repo'));
     const title = arg('title');
     const accept = arg('accept');
+    const workflow = arg('workflow');
     if (!title || !accept) throw new Error('--title 与 --accept 必填（验收标准=规格闸）');
+    if (!workflow) throw new Error('--workflow 必填（提单要选一条流程；hardesk init 看清单）');
+    if (!listWorkflowFiles(cfg.repoRoot).some(w => w.file === workflow)) throw new Error(`流程「${workflow}」不存在或不可用（hardesk init 看清单；画布上建好并保存）`);
     // --material "名称=文本"（可重复）：提单时附带的材料，各成一份产物；只认第一个等号
     const given = process.argv.flatMap((a, i) => a === '--material' && process.argv[i + 1] ? [process.argv[i + 1]] : []);
     const materials = parseIntakeMaterials(given.map(m => { const k = m.indexOf('='); return k > 0 ? { name: m.slice(0, k), content: m.slice(k + 1) } : null; }));
     if (!materials.ok) throw new Error(materials.error);
-    const t = await createTask(db, title, accept, undefined, null, materials.materials);
-    console.log(`已进件 ${t.id.slice(0, 8)}：${t.title}`);
+    const t = await createTask(db, title, accept, workflow, materials.materials);
+    console.log(`已进件 ${t.id.slice(0, 8)}：${t.title}（流程 ${workflow}）`);
     return;
   }
   if (cmd === 'tasks') {
@@ -148,66 +151,11 @@ async function main(): Promise<void> {
     await printTasks(db);
     return;
   }
-  if (cmd === 'profiles') {
-    const { db } = await resolveCfg(arg('repo'));
-    for (const p of await listProfiles(db)) console.log(`${p.role.padEnd(11)} ${p.name} @ ${p.harness}/${p.model_ref} (${p.status})`);
-    return;
-  }
-  if (cmd === 'agent') {
-    // Agent 卡注册表（只读）：事实源=hardesk.json agents 段+默认三卡（resolveCfg 已同步落表）
-    const { db } = await resolveCfg(arg('repo'));
-    const sub = positionalArg(3) ?? 'list';
-    if (sub === 'list') {
-      const cards = await listAgents(db);
-      if (cards.length === 0) console.log('（空）hardesk.json 声明 agents，或清库后重跑任一命令自动种默认三卡');
-      for (const a of cards) {
-        console.log(`${a.slug.padEnd(14)} ${a.role.padEnd(12)} ${a.model_ref.padEnd(16)} ${a.harness.padEnd(5)} ${a.source.padEnd(9)} ${a.status.padEnd(8)} ${a.name}`);
-      }
-    } else if (sub === 'show') {
-      const slug = positionalArg(4);
-      const a = slug ? await getAgent(db, slug) : undefined;
-      if (!a) throw new Error(`无此 Agent 卡：${slug ?? '（缺 slug 参数）'}`);
-      console.log(JSON.stringify(a, null, 2));
-    } else {
-      throw new Error('用法: hardesk agent [list | show <slug>]');
-    }
-    return;
-  }
-  if (cmd === 'proposals') {
-    // 提案案底（M10）：轮次/裁决/理由——自主循环的可审计记录
-    const { db } = await resolveCfg(arg('repo'));
-    const list = await listProposals(db, 30);
-    if (list.length === 0) console.log('（空）无提案——backlog 空且双卡声明时引擎自提');
-    for (const p of list) {
-      console.log(`R${String(p.round).padStart(3)} [${p.verdict === 'pass' ? '过' : '毙'}] ${p.title.slice(0, 40)}——${String(p.reason ?? '').slice(0, 50)}`);
-    }
-    return;
-  }
-  if (cmd === 'proposer') {
-    // 自主循环开关（M10d/e）：status/pause/resume——逻辑走 db.ts 共用函数（serve 同源）
-    const { db } = await resolveCfg(arg('repo'));
-    const sub = positionalArg(3) ?? 'status';
-    if (sub === 'status') {
-      const st = await proposerStatus(db);
-      console.log(`自主提案：${st.paused ? `已暂停——${st.reason ?? '手动'}` : '运行中'}`);
-      console.log(`连毙轮数 ${st.dryRounds}｜自主任务连败 ${st.failedTasks}｜今日提案 ${st.todayCount}`);
-      if (!st.paused) console.log('（熔断条件：连毙轮/连败 达 hardesk.json 的 proposerFuseRounds/Fails，默认 3/3）');
-    } else if (sub === 'pause') {
-      await proposerPause(db);
-      console.log('已暂停自主提案（人工单不受影响；hardesk proposer resume 恢复）');
-    } else if (sub === 'resume') {
-      const base = await proposerResume(db);
-      console.log(`已恢复自主提案（熔断基线重置到 R${base}——从此轮起重新计连毙/连败）`);
-    } else {
-      throw new Error('用法: hardesk proposer [status | pause | resume]');
-    }
-    return;
-  }
   if (cmd === 'harness') {
     // 执行器清单（只读）：注册表里每个执行器装没装。全局切换开关已随 zcode 轨删除（2026-12-20）——
-    // 卡上写哪个执行器就用哪个，不写就是 pi。
+    // Agent 定义上写哪个执行器就用哪个，不写就是 pi。
     const sub = positionalArg(3) ?? 'status';
-    if (sub !== 'status') throw new Error('用法: hardesk harness [status]（执行器在每张卡上指定，没有全局切换）');
+    if (sub !== 'status') throw new Error('用法: hardesk harness [status]（执行器在每份 Agent 定义上指定，没有全局切换）');
     for (const [name, spec] of Object.entries(HARNESS_SPECS)) {
       const installed = Boolean(harnessBinary(spec));
       console.log(`${name}（${spec.displayName}）：${installed ? '已安装' : `未安装——${spec.installCmd}`}`);
@@ -252,14 +200,14 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === 'knowledge') {
-    // 项目知识库（M8）：KNOWLEDGE/ 三文件——list/show/search/draft（PM 起草→人确认落盘）
-    const { cfg, db, policy } = await resolveCfg(arg('repo'));
+    // 项目知识库（M8）：KNOWLEDGE/ 三文件——list/show/search（draft 随 PM 工位退役）
+    const { cfg } = await resolveCfg(arg('repo'));
     const sub = positionalArg(3) ?? 'list';
     const load = () => parseKnowledge(cfg.repoRoot);
     if (sub === 'list') {
       const file = arg('file');
       const entries = load().filter(e => !file || e.file === file);
-      if (entries.length === 0) console.log('（空）KNOWLEDGE/ 无条目——手编三文件或 knowledge draft --task <id>');
+      if (entries.length === 0) console.log('（空）KNOWLEDGE/ 无条目——手编三文件');
       for (const e of entries) console.log(`${e.id}  ${e.date}  [${e.file}]  ${e.title}`);
     } else if (sub === 'show') {
       const id = positionalArg(4);
@@ -272,31 +220,8 @@ async function main(): Promise<void> {
       const hits = searchKnowledge(load(), q);
       if (hits.length === 0) console.log('（无命中）');
       for (const e of hits) console.log(`${e.id}  ${e.title}`);
-    } else if (sub === 'draft') {
-      const taskId = await fullId(db, String(arg('task') ?? positionalArg(4) ?? ''));
-      if (!taskId) throw new Error('用法: hardesk knowledge draft --task <taskId>');
-      if (!policy?.pm) throw new Error('未声明 PM 卡：hardesk.json 加 { "pm": "<slug>" }');
-      const task = await getTask(db, taskId);
-      if (!task) throw new Error(`找不到任务 ${taskId}`);
-      const material = (await listEvents(db, taskId))
-        .filter(e => e.kind === 'cost' || e.kind === 'gate_result' || e.kind === 'state_change')
-        .slice(-20)
-        .map(e => `[${e.kind}] ${String(JSON.stringify(e.payload)).slice(0, 300)}`)
-        .join('\n');
-      const slot = await resolveSlot(db, policy.pm);
-      const profile = harnessProfileOf(slot);
-      console.log('PM 起草中（读任务事件与评审意见）…');
-      const r = await createHarness(undefined, { repoRoot: cfg.repoRoot }).knowledgeDraft({ task: { id: task.id, title: task.title, acceptanceCriteria: task.acceptance_criteria }, material, profile });
-      if (!r.draft.file) throw new Error('PM 判定本单无新知识值得入库（如不认同可手编 KNOWLEDGE/）');
-      console.log(`\n起草（${r.draft.file}）：${r.draft.title}\n---\n${r.draft.body}\n---\n落盘到 KNOWLEDGE/${r.draft.file}.md？（y/N）`);
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const ok = await new Promise<boolean>(res => rl.question('> ', a => { res(a.trim().toLowerCase() === 'y'); }));
-      rl.close();
-      if (!ok) { console.log('已取消（未落盘）'); return; }
-      const id = appendKnowledge(cfg.repoRoot, r.draft.file, { title: r.draft.title, body: r.draft.body });
-      console.log(`已入库 ${id}（KNOWLEDGE/${r.draft.file}.md——记得 git 提交走评审）`);
     } else {
-      throw new Error('用法: hardesk knowledge [list | show <id> | search <q> | draft --task <id>]');
+      throw new Error('用法: hardesk knowledge [list | show <id> | search <q>]');
     }
     return;
   }
@@ -407,7 +332,7 @@ async function main(): Promise<void> {
         const next = await resolveCfg(cfg.repoRoot);
         const r = await engineTick(db, realAdapter(next), next.policy, { repoRoot: cfg.repoRoot });
         for (const l of r.log) console.log(`[tick] ${l}`);
-        const rep = await pmReport(db, next.policy.pm);
+        const rep = await pmReport(db);
         if (rep.hasAlerts) console.log(`[汇报] ${rep.render().split('\n').slice(0, 6).join('\n[汇报] ')}`);
       } catch (err) {
         if (err instanceof TickTimeoutError) {
@@ -467,7 +392,7 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === 'retry-merge') {
-    // 瞬态合并失败重跑（2026-11-13 案收口）：合并失败升级单环境处置后重跑合并（≠ resume 定向重做）
+    // 瞬态合并失败重跑（2026-11-13 案收口）：合并失败停下的单环境处置后重跑合并（≠ resume 定向重做）
     const id = positionalArg(3);
     if (!id) throw new Error('用法: hardesk retry-merge <taskId>');
     const { cfg, db } = await resolveCfg(arg('repo'));
@@ -479,9 +404,9 @@ async function main(): Promise<void> {
     const id = positionalArg(3);
     if (!id) throw new Error('用法: hardesk resume <taskId> --note "定向意见"');
     const { db, cfg } = await resolveCfg(arg('repo'));
-    const task = await transitionTask(db, await fullId(db, id), 'implementing', arg('note') ?? '人工打回重做');
-    await syncStation(db, cfg.repoRoot, task.id, 'implementer'); // Slice 3a：打回后工位归位施工节点
-    console.log(`已打回重做 ${task.id.slice(0, 8)}（带意见，反馈线生效）`);
+    // 「继续」：停在通用节点上的留在原节点（说明交给它）；闸/终点原地重跑；升级位沿传递出口走
+    const task = await resumeTask(db, cfg.repoRoot, await fullId(db, id), arg('note') ?? '');
+    console.log(`已继续 ${task.id.slice(0, 8)}（${task.station ? `回到「${task.station}」` : '按流程入口起走'}）`);
     return;
   }
   if (cmd === 'abandon') {
@@ -492,7 +417,7 @@ async function main(): Promise<void> {
     const full = await fullId(db, id);
     const note = arg('note') ?? '人工废弃';
     const task = await transitionTask(db, full, 'abandoned', note);
-    console.log(`已废弃 ${task.id.slice(0, 8)}（${note}）——军团不再处理，战报已闭环`);
+    console.log(`已废弃 ${task.id.slice(0, 8)}（${note}）——不再处理，战报已闭环`);
     return;
   }
   if (cmd === 'archive') {
@@ -534,31 +459,31 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === 'stats') {
-    const { db, policy } = await resolveCfg(arg('repo')); // policy.workflow：军团化工作流绑定（未声明=默认链）
+    const { db, policy } = await resolveCfg(arg('repo'));
     // 战况六项与 serve 的战况卡同一口径（db.taskCounts）
     const { merged, autoMerged, reverted, awaiting, escalated, rejects } = await taskCounts(db);
     const autoOff = (await getSetting(db, 'autoMergeDisabled')) === '1';
-    console.log(await statsOverviewLine(db, { merged, autoMerged, reverted, awaiting, escalated, rejects }, { autoOff, wf: policy.workflow })); // 总览行吸收军团：卡数+绑定链，其余区块不动
+    console.log(await statsOverviewLine(db, { merged, autoMerged, reverted, awaiting, escalated, rejects }, { autoOff }));
     return;
   }
   if (cmd === 'ask') {
-    // 选卡直接问（M12 泛化）：--agent <slug> 点名任一卡（缺省 PM）；问谁带谁的上下文，只读不施工
+    // 问 Agent 库里的某份 Agent（2026-12-21）：--agent <id> 点名（必填）；只读不施工，上下文=项目/任务摘要
     const question = positionalArg(3);
-    if (!question) throw new Error('用法: hardesk ask "问题" [--agent <slug>]（缺省问 PM）');
-    const { cfg, db, policy } = await resolveCfg(arg('repo'));
-    const slug = arg('agent') ?? policy.pm;
-    if (!slug) throw new Error('未指定卡且未声明 PM 卡：hardesk ask "…" --agent <slug>，或 hardesk.json 加 { "pm": "<slug>" }');
-    const slot = await resolveSlot(db, slug);
-    const profile = harnessProfileOf(slot);
-    const r = await createHarness(undefined, { repoRoot: cfg.repoRoot }).askCard({ question, context: await askContextFor(db, slug, policy.workflow), profile });
-    console.log(`—— ${slot.name}（${slot.role}）答 ——`);
+    if (!question) throw new Error('用法: hardesk ask "问题" --agent <id>');
+    const agentId = arg('agent');
+    if (!agentId) throw new Error('未指定 Agent：hardesk ask "…" --agent <id>（agents/ 目录里的 id）');
+    const { cfg, db } = await resolveCfg(arg('repo'));
+    const agent = await resolveAgentVersion(db, cfg.repoRoot, agentId);
+    const profile = agentProfileOf(agent.name || agentId, agent);
+    const { createHarness } = await import('./harness/adapter.js');
+    const r = await createHarness(undefined, { repoRoot: cfg.repoRoot }).askCard({ question, context: await projectSummary(db), profile });
+    console.log(`—— ${agent.name || agentId}（${agent.model.id}）答 ——`);
     console.log(r.answer);
     return;
   }
   if (cmd === 'digest') {
-    const { db, policy } = await resolveCfg(arg('repo'));
-    const rep = await pmReport(db, policy.pm);
-    console.log('—— hardesk 日报（M4：PM 署名）——');
+    const { db } = await resolveCfg(arg('repo'));
+    console.log('—— hardesk 日报（M4）——');
     const day = new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 10);
     const recent = (await listTasks(db, false)).filter(t => t.updated_at >= day);
     const auto: TaskRow[] = [];
@@ -567,17 +492,12 @@ async function main(): Promise<void> {
       if ((await listEvents(db, t.id)).some(e => e.kind === 'state_change' && String((e.payload as any).auto) === 'true')) auto.push(t);
     }
     const signed = recent.filter(t => t.status === 'merged').length - auto.length;
-    console.log(`近24h：合入 ${auto.length + signed}（自动 ${auto.length} + 签字 ${signed}）｜父单聚合含内`);
-    const pr = db.t.proposals;
-    const propTotal = (await db.d.select({ c: sql<number>`count(*)::int` }).from(pr))[0]!.c;
-    const propPass = (await db.d.select({ c: sql<number>`count(*)::int` }).from(pr).where(eq(pr.verdict, 'pass')))[0]!.c;
-    console.log(`自主提案：累计 ${propTotal}（过 ${propPass} / 毙 ${propTotal - propPass}）——hardesk proposals 看案底`);
+    console.log(`近24h：合入 ${auto.length + signed}（自动 ${auto.length} + 签字 ${signed}）`);
     for (const t of auto) console.log(`  [自动] ${t.id.slice(0, 8)} ${t.title.slice(0, 40)}`);
     for (const t of (await listTasks(db, false)).filter(t => t.status === 'awaiting_merge')) console.log(`  [待签] ${t.id.slice(0, 8)} ${t.title.slice(0, 40)}`);
     for (const t of (await listTasks(db, false)).filter(t => t.status === 'awaiting_human')) console.log(`  [等人] ${t.id.slice(0, 8)} ${t.title.slice(0, 40)}`);
-    console.log(rep.render()); // 异常摘要（升级/待签/熔断）复用同一份
-    console.log('');
-    console.log(await legionRoster(db, policy.workflow)); // 军团阵容段（卡表+工作流绑定，未声明=默认链；追加式不影响其余段落）
+    const rep = await pmReport(db);
+    console.log(rep.render()); // 异常摘要（待签/等人/熔断/心跳）复用同一份
     return;
   }
   if (cmd === 'doctor') {

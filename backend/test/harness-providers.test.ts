@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { asc, eq } from 'drizzle-orm';
-import { openDb, syncAgentCards, listAgents, insertEvent, type DB } from '../db.js';
+import { openDb, insertEvent, type DB } from '../db.js';
 import { dropPg, schemaKeyOfPath, shutdownPool } from '../db/pg.js';
 import { makeIdentity, type Identity, type Viewer } from '../auth.js';
 import { createHardeskServer, type ServeOpts } from '../serve.js';
@@ -267,10 +267,9 @@ describe('harnessProvidersSave：落库', () => {
   it('保留既有 provider 改动与其他配置键；重存手滑带明文 apiKey 的条目时一并清掉，旧引用的 key 不动', async () => {
     const conf = {
       baseBranch: 'main', checks: ['pnpm typecheck'], customTop: { keep: true },
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
       harnesses: {
         pi: { providers: {
-          zhipu: { models: ['glm-5.3-flash'] }, // planner 声明的模型得真的在项目供应商里（无内置缺省）
+          zhipu: { models: ['glm-5.3-flash'] },
           legacy: { apiKeyEnv: 'LEGACY_KEY', baseURL: DEAD, models: ['legacy-model'], note: 'keep-me' },
           relay: { apiKeyEnv: 'HARDESK_GLM_KEY', apiKey: 'plaintext-oops', baseURL: DEAD, models: ['relay-model'] },
         } },
@@ -288,7 +287,7 @@ describe('harnessProvidersSave：落库', () => {
     expect(onDisk.harnesses.pi.providers.zhipu).toEqual(conf.harnesses.pi.providers.zhipu); // 别人的改动原样
     expect(onDisk.harnesses.pi.providers.legacy).toEqual(conf.harnesses.pi.providers.legacy);
     expect(onDisk.harnesses['dsh']).toEqual(conf.harnesses['dsh']);
-    expect(onDisk.agents).toEqual(conf.agents); // 已有声明不补种不改动
+    expect(onDisk.agents).toBeUndefined(); // 已有声明不补种不改动（2026-12-21 卡层退役：文件里没有 agents 段）
     expect(onDisk.baseBranch).toBe('main');
     expect(onDisk.checks).toEqual(['pnpm typecheck']);
     expect(onDisk.customTop).toEqual({ keep: true });
@@ -307,41 +306,15 @@ describe('harnessProvidersSave：落库', () => {
     expect(JSON.parse(readFileSync(confPath(repo), 'utf8')).harnesses.pi.providers['relay.v2'].models).toEqual(['relay-a', 'relay-b']);
   });
 
-  it('首跑仓（无 hardesk.json）：不再种默认卡——存完供应商文件里没有 agents 段、卡表空白；自己声明一张卡即可走通 PUT 全链', async () => {
+  it('首跑仓（无 hardesk.json）：存完供应商文件里没有 agents 段（2026-12-21 卡层退役，无补种）', async () => {
     const { repo, dbPath } = tmpRepo(); // 无配置文件
     expect(existsSync(confPath(repo))).toBe(false);
     const { base, db } = await boot(repo, dbPath);
     const r = await post(base, '/harness/providers', { name: 'relay', baseURL: DEAD, models: ['relay-model'], apiKey: KEY });
     expect(r.status).toBe(200);
     const onDisk = JSON.parse(readFileSync(confPath(repo), 'utf8'));
-    expect(onDisk.agents).toBeUndefined(); // 新项目空白起步：库里没卡=没有默认三卡可种（seedAgentDecls 返回 null）
-    expect(await listAgents(db)).toEqual([]); // 卡表同步：一样空白
+    expect(onDisk.agents).toBeUndefined(); // 新项目空白起步：不再种默认卡、不再补种声明
     expect(onDisk.harnesses.pi.providers.relay.apiKeyEnv).toBe(providerKeyRef(db.schema, 'relay'));
-    // 军团卡编辑产道从此有的放矢：GET /api/config → 自己补一张卡（模型用刚存的供应商列表里的）→ PUT 全链校验通过
-    const conf = (await getJson(base, '/config')).config;
-    const put = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...conf, agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'relay-model' }] }) });
-    expect(put.status).toBe(200);
-    expect((await listAgents(db)).map(a => a.slug)).toEqual(['planner']); // 卡表跟着声明走
-  });
-
-  it('有文件无 agents 声明：按库里现卡原样写回（不换模型）；local 手插卡不进声明也不被动', async () => {
-    const custom = { slug: 'planner', name: '自定义规划', role: 'planner', modelRef: 'custom-xyz', description: '我的规划卡', mode: 'plan' as const };
-    // 补种走 writeHardeskConfig→resolveCfg 全链：库里现卡的模型必须在项目自己的供应商列表里（内置缺省厂商已删）
-    const { repo, dbPath } = tmpRepo({ baseBranch: 'develop',
-      harnesses: { pi: { providers: { seed: { apiKeyEnv: 'LEGACY_KEY', baseURL: DEAD, models: ['custom-xyz', 'glm-5.3-flash'] } } } } });
-    const { base, db } = await boot(repo, dbPath);
-    await syncAgentCards(db, [custom, { slug: 'experimental', name: '试验', role: 'reviewer', modelRef: 'glm-5.3-flash' }]);
-    await db.d.update(db.t.agents).set({ source: 'local' }).where(eq(db.t.agents.slug, 'experimental'));
-    const r = await post(base, '/harness/providers', { name: 'relay', baseURL: DEAD, models: ['relay-model'], apiKey: KEY });
-    expect(r.status).toBe(200);
-    const onDisk = JSON.parse(readFileSync(confPath(repo), 'utf8'));
-    expect(onDisk.agents).toEqual([{ slug: 'planner', name: '自定义规划', role: 'planner', modelRef: 'custom-xyz', harness: 'pi', description: '我的规划卡', mode: 'plan' }]); // 现卡原样（modelRef 不被换成默认）；local 卡不进声明
-    expect(onDisk.baseBranch).toBe('develop');
-    expect(onDisk.harnesses.pi.providers.seed).toEqual({ apiKeyEnv: 'LEGACY_KEY', baseURL: DEAD, models: ['custom-xyz', 'glm-5.3-flash'] }); // 别人的 provider 原样
-    const exp = (await listAgents(db)).find(a => a.slug === 'experimental');
-    expect(exp?.source).toBe('local'); // 仍是 local（进了声明就会被改判 declared）
-    expect((await listAgents(db)).find(a => a.slug === 'planner')!.model_ref).toBe('custom-xyz');
   });
 });
 
@@ -385,17 +358,15 @@ describe('思考档位声明（2026-12-13）', () => {
     expect(JSON.parse(readFileSync(confPath(repo), 'utf8')).harnesses.pi.providers.relay.thinking).toEqual({ 'relay-model': ['low'] });
   });
 
-  it('已有卡片的档位不在模型声明里：连带任何写配置的动作都被入口校验拦下（400 回滚）', async () => {
-    // 卡的模型得先在项目供应商里（先过 modelRef 闸），档位越界才会轮到 thinking 闸
+  it('供应商的档位声明引用了不在模型表里的模型：连带任何写配置的动作都被入口校验拦下（400 回滚）', async () => {
     const raw = JSON.stringify({
-      agents: [{ slug: 'writer', name: '写手', role: 'implementer', modelRef: 'glm-5.4', props: { thinking: 'medium' } }],
-      harnesses: { pi: { providers: { zhipu: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: DEAD, models: ['glm-5.4'], thinking: { 'glm-5.4': ['low', 'high', 'max'] } } } } },
+      harnesses: { pi: { providers: { zhipu: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: DEAD, models: ['glm-5.4'], thinking: { 'glm-5.4': ['low', 'high', 'max'], ghost: ['low'] } } } } },
     }, null, 2);
     const { repo, dbPath } = tmpRepo(raw);
     const { base } = await boot(repo, dbPath);
     const r = await post(base, '/harness/providers', { ...body, models: ['relay-model'] });
     expect(r.status).toBe(400);
-    expect(r.json.error).toContain('agents.writer.props.thinking');
+    expect(r.json.error).toContain('harnesses.pi.providers.zhipu');
     expect(readFileSync(confPath(repo), 'utf8')).toBe(raw);
   });
 });
@@ -526,14 +497,16 @@ describe('校验与回滚', () => {
     expect(JSON.parse(readFileSync(confPath(bare.repo), 'utf8')).harnesses.pi.providers.relay.models).toEqual(['glm-5.3-flash']);
   });
 
-  it('writeHardeskConfig 全链校验不过（坏 agents 声明）→ 400，文件原字节回滚，vault 未写', async () => {
-    const raw = JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: '' }] }, null, 2); // resolveCfg 拒：modelRef 须非空
+  it('writeHardeskConfig 全链校验不过（relations.json 端点不在库里）→ 400，文件原字节回滚，vault 未写', async () => {
+    const raw = JSON.stringify({ harnesses: { pi: { providers: { zhipu: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: DEAD, models: ['glm-5.3-flash'] } } } } }, null, 2);
     const { repo, dbPath } = tmpRepo(raw);
-    const { base, db } = await boot(repo, dbPath); // 单仓起服不走 resolveCfg：坏档照样起得来，PUT 内才炸
+    // resolveCfg 拒：关系声明的端点既不是库 id 也不是特殊节点（单仓起服不走 resolveCfg：坏档照样起得来，PUT 内才炸）
+    writeFileSync(path.join(repo, 'relations.json'), JSON.stringify([{ type: 'reports_to', from: 'ghost', to: 'human' }]));
+    const { base, db } = await boot(repo, dbPath);
     const r = await post(base, '/harness/providers', { name: 'relay', baseURL: DEAD, models: ['relay-model'], apiKey: KEY });
     expect(r.status).toBe(400);
     expect(r.json.error).toContain('配置校验未过，已回滚未落盘');
-    expect(r.json.error).toContain('modelRef');
+    expect(r.json.error).toContain('ghost');
     expect(readFileSync(confPath(repo), 'utf8')).toBe(raw); // 坏档原样（不认账=不替用户改文件）
     expect(readVault()).toEqual({ HARDESK_GLM_KEY: SENTINEL });
     expect(await providerEvents(db)).toHaveLength(0);
@@ -562,9 +535,8 @@ describe('校验与回滚', () => {
   });
 
   it('留痕失败 → 500，配置与 vault 双回滚', async () => {
-    // 已有 agents 声明（模型在项目供应商里，先过全链校验）：writeHardeskConfig 不留 agent 痕，首个 insertEvent 即本路由留痕
+    // 已有可过全链校验的配置：writeHardeskConfig 不再落卡留痕（2026-12-21 卡层退役），首个 insertEvent 即本路由留痕
     const raw = JSON.stringify({
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
       harnesses: { pi: { providers: { seed: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: DEAD, models: ['glm-5.3-flash'] } } } },
     }, null, 2);
     const { repo, dbPath } = tmpRepo(raw);

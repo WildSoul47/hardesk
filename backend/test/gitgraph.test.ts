@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { openDb, syncAgentCards, DB } from '../db.js';
+import { openDb, DB } from '../db.js';
 import { parseGitLogRaw, buildGitGraph } from '../serve.js';
 import { shutdownPool } from '../db/pg.js';
 
@@ -53,7 +53,6 @@ describe('合线图数据源', () => {
 
   it('buildGitGraph：夹具仓两个任务——merge 与分支提交都映射到 taskId，tasks 表齐', async () => {
     const db: DB = await openDb(':memory:');
-    await syncAgentCards(db, []);
     const repo = await fixtureRepo(db);
     try {
       const g = await buildGitGraph(repo, db, 100);

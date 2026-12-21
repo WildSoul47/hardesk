@@ -4,41 +4,36 @@
 // 批 6：全部读写走 Drizzle 查询构造器（本文件不再有手写 SQL）。行类型由表定义推导（backend/db/project-schema.ts，
 // 属性名=列名），读出的行与原先 SELECT * 逐一同形；JSON 文本列（事件载荷、卡片的 props/mcps/skills、产物 files）
 // 仍在访问函数里解析。各函数只依赖句柄的 d（构造器）与 t（表对象）——根句柄与事务句柄都能传（见 pg.ts 的 DbHandle）。
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, notInArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, notInArray, sql, type SQL } from 'drizzle-orm';
+import { z, type ZodType } from 'zod';
 import { openPg, schemaKeyOfPath, type DbHandle, type PgDb } from './db/pg.js';
-import type { ZodType } from 'zod';
-import { agentPropsSchema, artifactFilesSchema, stringListSchema, type AgentProps } from '../shared/schemas/agent.js';
 import { eventPayloadSchema } from '../shared/schemas/event.js';
-import { storedSkillBindings, type SkillBinding } from '../shared/schemas/skills.js';
-import type { AgentMode, AgentSource, AgentStatus, BriefPriority, BriefStatus, BriefType, ProfileRole, ProfileStatus, ProjectSchema, TaskStatus } from './db/project-schema.js';
+import type { BriefPriority, BriefStatus, BriefType, ProjectSchema, TaskStatus } from './db/project-schema.js';
 import { TASK_SHEET_ARTIFACT, INTAKE_PRODUCER, ARTIFACT_MAX_CHARS, taskSheetContent, type IntakeMaterial } from './intake.js';
 
 // —— 状态机（值域以表定义为准：TASK_STATUSES 定义在 project-schema.ts，这里转出给原有引用方）——
 export { TASK_STATUSES } from './db/project-schema.js';
-export type { TaskStatus, AgentMode, ArtifactKind } from './db/project-schema.js';
+export type { TaskStatus, ArtifactKind } from './db/project-schema.js';
 
 export const TERMINAL_STATUSES: TaskStatus[] = ['merged', 'abandoned', 'completed'];
 
 // 状态机唯一真相。
-// awaiting_decompose（2026-11-05 拆解两段化）：PM 拆单草案待人审——不复用 blocked，
-// 因空子单的 blocked 父单会被 closeFinishedParents 空集误判「全子单终态」自动关单。
+// awaiting_merge 也是 implementing 的合法去向（2026-12-19 真跑抓到）：手搭流程从 Agent 节点直接走到合并节点，任务此刻
+// 是 implementing（不经老开发线的 reviewing）；自动合并关着就要在这里转待签等人。原先只许 reviewing → awaiting_merge，
+// 这种流程每一拍都报「不允许的迁移」原地打转，永远到不了待人签字。
 export const TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   intake: ['planning', 'awaiting_human', 'abandoned'],
-  planning: ['awaiting_decompose', 'implementing', 'blocked', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
-  awaiting_decompose: ['blocked', 'planning', 'escalated', 'abandoned'],
-  // awaiting_merge 也是 implementing 的合法去向（2026-12-19 真跑抓到）：手搭流程从 Agent 节点直接走到合并节点，任务此刻
-  // 是 implementing（不经老开发线的 reviewing）；自动合并关着就要在这里转待签等人。原先只许 reviewing → awaiting_merge，
-  // 这种流程每一拍都报「不允许的迁移」原地打转，永远到不了待人签字。
-  implementing: ['reviewing', 'awaiting_merge', 'blocked', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
-  reviewing: ['awaiting_merge', 'implementing', 'blocked', 'escalated', 'awaiting_human', 'abandoned'],
-  awaiting_merge: ['merged', 'implementing', 'blocked', 'escalated', 'abandoned'],
+  planning: ['implementing', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
+  // awaiting_merge 也是 implementing 的合法去向（见上）：手搭流程不经评审直落合并闸。
+  implementing: ['reviewing', 'awaiting_merge', 'escalated', 'awaiting_human', 'completed', 'abandoned'],
+  reviewing: ['awaiting_merge', 'implementing', 'escalated', 'awaiting_human', 'abandoned'],
+  // awaiting_human 也是 awaiting_merge 的合法去向：人签时合并失败（hold merge_failed）停下等人——处置动词（重试合并/继续/废弃）从等待位出发。
+  awaiting_merge: ['merged', 'implementing', 'escalated', 'awaiting_human', 'abandoned'],
   merged: [],
-  blocked: ['planning', 'implementing', 'reviewing', 'escalated', 'awaiting_human', 'abandoned'],
-  escalated: ['planning', 'implementing', 'reviewing', 'awaiting_merge', 'awaiting_human', 'abandoned'],
+  escalated: ['planning', 'implementing', 'awaiting_merge', 'awaiting_human', 'abandoned'],
   abandoned: [],
-  // planning 也是 awaiting_human 的合法去向（2026-12-19 夜）：没有流程文件的老轨上，执行器没跑完停在 PM／侦察／规划，
-  // 人点「继续」要回到规划中整段重排（resumeTask），不能直进施工。
-  awaiting_human: ['implementing', 'planning', 'escalated', 'abandoned'],
+  // implementing 也是 awaiting_human 的合法去向：停在通用节点/闸上的单，人点「继续」回执行重跑（resumeTask）。
+  awaiting_human: ['implementing', 'planning', 'awaiting_merge', 'escalated', 'abandoned'],
   completed: [],
 };
 
@@ -46,41 +41,19 @@ export const TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
 //    这里只做两件事：把访问函数会解析的 JSON 文本列换成解析后的类型；保留老代码按可选使用的几列。——
 type TasksRow = ProjectSchema['tasks']['$inferSelect'];
 type EventsRow = ProjectSchema['events']['$inferSelect'];
-type ProfilesRow = ProjectSchema['profiles']['$inferSelect'];
-type EscalationsRow = ProjectSchema['escalations']['$inferSelect'];
 type BriefsRow = ProjectSchema['briefs']['$inferSelect'];
 type OperationsRow = ProjectSchema['operations']['$inferSelect'];
-type AgentsRow = ProjectSchema['agents']['$inferSelect'];
 type ArtifactsRow = ProjectSchema['artifacts']['$inferSelect'];
 /** 把若干列改回「可选」（夹具与调用方历来按可选用这几列；库里的值仍是 列值 | null） */
 type Optional<T, K extends keyof T> = Omit<T, K> & { [P in K]?: T[P] | undefined };
 
-export type TaskRow = Optional<TasksRow, 'merge_commit' | 'parent_task_id' | 'external_ref' | 'archived_at' | 'station' | 'workflow'>;
-// parent_task_id：军团化 M2：PM 拆单的父单引用（子单指向父单）
+export type TaskRow = Optional<TasksRow, 'merge_commit' | 'external_ref' | 'archived_at' | 'station' | 'workflow'>;
 // external_ref：历史来源指针（旧 Plane 桥 `plane:<issueId>` 行）——桥运行时已退役：仅供存量行溯源，不再读写驱动任何行为
 // archived_at：Slice 2.8：归档正交（hub archivedAt 对位）——终态之上另挂一层，≠终态
-// station：Slice 3a：当前工位节点名（DAG 驱动执行位置；null=走 legacy 状态机路径）
-// workflow：Slice 3a：PM 选定的管线文件名（如 dev；null=未选/legacy）
+// station：Slice 3a：当前工位节点名（DAG 驱动执行位置）
+// workflow：Slice 3a：任务点名的管线文件名
 
 export type EventRow = Omit<EventsRow, 'payload'> & { payload: Record<string, unknown> }; // payload 库里是 JSON 文本，读出即解析
-
-/** 档案行：name/role/domain/harness/model_ref/status 建表语句允许空，但唯一的写入口 insertProfile 恒写非空
- *  （domain/harness/status 带列缺省）——按这个不变量收窄。 */
-export type ProfileRow = Omit<ProfilesRow, 'name' | 'role' | 'domain' | 'harness' | 'model_ref' | 'status'> & {
-  name: string;
-  role: ProfileRole;
-  domain: string;
-  harness: string;
-  model_ref: string;
-  status: ProfileStatus;
-};
-
-/** Agent 卡 props（拍板 2026-10-22：props=prompts 为主） */
-/** 提案行：title/acceptance 建表语句允许空，但唯一的写入口 insertProposal 恒写文本——按这个不变量收窄 */
-export type ProposalRow = Omit<ProjectSchema['proposals']['$inferSelect'], 'title' | 'acceptance'> & { title: string; acceptance: string };
-
-/** 卡的 props：形状在仓库根 shared/schemas/agent.ts（前端用同一份） */
-export type { AgentProps };
 
 /** JSON 文本列 → 值：语法坏了照旧抛（数据损坏不该悄悄吞掉）；形状不对=null（那一列当没写） */
 function parseJsonColumn<T>(raw: string, schema: ZodType<T>): T | null {
@@ -89,28 +62,11 @@ function parseJsonColumn<T>(raw: string, schema: ZodType<T>): T | null {
 }
 
 /** 技能绑定（Slice 2.8 照 hub 懒升级式）：裸字符串=pinned；对象可指三态。形状与读法在仓库根 shared/schemas/skills.ts */
-export type { SkillBinding };
+export type { SkillBinding } from '../shared/schemas/skills.js';
 
-/** hardesk.json 声明式 Agent 卡（camelCase；DB 落 snake_case 列）。形状在仓库根 shared/schemas/agent.ts
- *  （agentCardDeclSchema：配置保存、配置页读写与这里是同一份），这里原样转出，各处导入路径不变。 */
-import type { AgentCardDecl } from '../shared/schemas/agent.js';
-export type { AgentCardDecl };
+/** 文件类产物附带的仓库内相对路径（库里 artifacts.files；JSON 文本列） */
+const artifactFilesSchema = z.array(z.string());
 
-/** 卡片行：props/mcps/skills 三列库里是 JSON 文本，读出即解析。name/role/model_ref/harness/source/status 六列
- *  建表语句允许空，但唯一的写入口 upsertAgent 恒写非空（缺省补 'pi'/'declared'/'active'）——按这个不变量收窄。 */
-export type AgentRow = Omit<AgentsRow, 'props' | 'mcps' | 'skills' | 'name' | 'role' | 'model_ref' | 'harness' | 'source' | 'status'> & {
-  name: string;
-  role: string;
-  model_ref: string;
-  harness: string;
-  source: AgentSource;
-  status: AgentStatus;
-  props: AgentProps | null;
-  mcps: string[] | null;
-  skills: SkillBinding[] | null;
-};
-
-export type EscalationRow = Optional<EscalationsRow, 'resolved_at'>; // resolved_at：Slice 2.8 闭环时间戳（resume/恢复即关）
 
 /** 战报（Slice 2.8 抄 hub briefs）：军团→人的结构化汇报，urgent 未决卡自动提案（human-waiting）。
  *  type/priority/status/title/summary/source 建表语句允许空，但唯一的写入口 insertBrief（及 resolveBrief）恒写非空
@@ -257,9 +213,8 @@ export async function getArtifact(db: DbHandle, id: number): Promise<ArtifactRow
 
 /** 可由 updateTask 改写的列（防把主键等之外的列也写进去；updated_at 由函数自己盖时间戳） */
 const TASK_PATCH_COLS = [
-  'title', 'acceptance_criteria', 'status', 'plan', 'planner_profile_id', 'implementer_profile_id',
-  'reviewer_profile_id', 'branch', 'retries', 'merge_retries', 'merge_commit', 'parent_task_id', 'external_ref',
-  'archived_at', 'station', 'workflow', 'created_at',
+  'title', 'acceptance_criteria', 'status', 'plan', 'branch', 'retries', 'merge_retries', 'merge_commit',
+  'external_ref', 'archived_at', 'station', 'workflow', 'created_at',
 ] as const satisfies readonly (keyof TasksRow)[];
 
 export async function updateTask(db: DbHandle, id: string, patch: Partial<TaskRow>): Promise<void> {
@@ -275,31 +230,8 @@ export async function updateTask(db: DbHandle, id: string, patch: Partial<TaskRo
   await db.d.update(tk).set(set as Partial<TasksRow>).where(eq(tk.id, id));
 }
 
-export async function listProfiles(db: DbHandle): Promise<ProfileRow[]> {
-  // 行形状不变量见 ProfileRow（insertProfile 恒写非空）；读取处按它收窄
-  return await db.d.select().from(db.t.profiles) as ProfileRow[];
-}
-
-export async function insertProfile(db: DbHandle, p: Omit<ProfileRow, 'created_at'>): Promise<void> {
-  await db.d.insert(db.t.profiles).values({
-    id: p.id, name: p.name, role: p.role, domain: p.domain, harness: p.harness, model_ref: p.model_ref,
-    status: p.status, notes: p.notes, created_at: new Date().toISOString(),
-  });
-}
-
-export async function insertEscalation(db: DbHandle, taskId: string, severity: EscalationRow['severity'], reason: string): Promise<void> {
-  await db.d.insert(db.t.escalations).values({ task_id: taskId, severity, status: 'open', reason, created_at: new Date().toISOString() });
-}
-
-/** Slice 2.8（hub resolvedAt 对位）：任务离开 escalated 即人已处理——关其全部 open 升级单。
- *  再升级会 insertEscalation 开新行，语义不冲突。 */
-export async function closeEscalations(db: DbHandle, taskId: string): Promise<void> {
-  const es = db.t.escalations;
-  await db.d.update(es).set({ status: 'resolved', resolved_at: new Date().toISOString() })
-    .where(and(eq(es.task_id, taskId), eq(es.status, 'open')));
-}
-
 // —— 战报 briefs（Slice 2.8 抄 hub：军团→人结构化汇报，urgent 未决卡自动提案）———
+
 
 export async function insertBrief(
   db: DbHandle,
@@ -398,174 +330,20 @@ export async function recordOp(
 
 // —— 战况计数（Slice 3.5 起多处各抄一份；批 6 收成一处：serve 的战况卡、CLI stats、回滚熔断、tRPC revert 共用）———
 
-/** 口径（与原 serve.statsJson / CLI stats 逐条相同）：
+/** 口径（与 serve.statsJson / CLI stats 逐条相同）：
  *  merged=已合入任务数；autoMerged=自动合入（state_change 事件带 auto:true）；reverted=回滚合并次数
  *  （transition_note 文案「已回滚合并」——回滚率熔断的 LIKE 统计口径，勿改文案）；
- *  awaiting=等人拍板（老线待签 + 手搭流程停下等人）；escalated=未决升级单；rejects=评审闸未过次数 */
+ *  awaiting=等人拍板（待签 + 手搭流程停下等人）；escalated=升级位上的单；rejects=闸（自检/复跑）未过次数 */
 export async function taskCounts(db: DbHandle): Promise<{ merged: number; autoMerged: number; reverted: number; awaiting: number; escalated: number; rejects: number }> {
-  const { tasks: tk, events: ev, escalations: es } = db.t;
-  const count = async (table: typeof tk | typeof ev | typeof es, where: SQL | undefined) =>
+  const { tasks: tk, events: ev } = db.t;
+  const count = async (table: typeof tk | typeof ev, where: SQL | undefined) =>
     (await db.d.select({ c: sql<number>`count(*)::int` }).from(table).where(where))[0]!.c;
   return {
     merged: await count(tk, eq(tk.status, 'merged')),
     autoMerged: await count(ev, and(eq(ev.kind, 'state_change'), like(ev.payload, '%"auto":true%'))),
     reverted: await count(ev, and(eq(ev.kind, 'transition_note'), like(ev.payload, '%已回滚合并%'))),
     awaiting: await count(tk, inArray(tk.status, ['awaiting_merge', 'awaiting_human'])),
-    escalated: await count(es, eq(es.status, 'open')),
-    rejects: await count(ev, and(eq(ev.kind, 'gate_result'), like(ev.payload, '%"gate":"review"%'), like(ev.payload, '%"passed":false%'))),
+    escalated: await count(tk, eq(tk.status, 'escalated')),
+    rejects: await count(ev, and(eq(ev.kind, 'gate_result'), like(ev.payload, '%"passed":false%'))),
   };
-}
-
-// —— Agent 卡注册表（军团化地基）———
-
-// 没有内置的默认卡：新项目从空白起步，卡只在 hardesk.json 的 agents 段里声明（或经军团页写进去）。
-// 以前这里会种「默认三卡」并写死 GLM 模型——默认厂商已去掉，空白项目没有任何卡。
-
-async function upsertAgent(db: DbHandle, c: AgentCardDecl): Promise<void> {
-  const now = new Date().toISOString();
-  const ag = db.t.agents;
-  const values = {
-    name: c.name, role: c.role, description: c.description ?? null, model_ref: c.modelRef, harness: c.harness ?? 'pi',
-    props: JSON.stringify(c.props ?? {}), mcps: JSON.stringify(c.mcps ?? []), skills: JSON.stringify(c.skills ?? []),
-    mode: c.mode ?? null, status: c.status ?? 'active',
-  };
-  await db.d.insert(ag).values({ slug: c.slug, ...values, source: 'declared', created_at: now, updated_at: now })
-    .onConflictDoUpdate({ target: ag.slug, set: { ...values, source: 'declared', updated_at: now } });
-}
-
-/** 声明式同步：hardesk.json 的 agents 段按 slug upsert（声明覆盖同 slug 旧卡）。
- *  卡生命周期跟配置走（M12）：declared 源的卡不再声明→删除（local 手插试验卡永不动）；
- *  未声明 agents 段（declared=[]）不触发删除——那是「回默认」不是「清仓」。表空且无声明就是空的（新项目空白起步）。 */
-export async function syncAgentCards(db: DbHandle, declared: AgentCardDecl[]): Promise<void> {
-  const ag = db.t.agents;
-  for (const c of declared) await upsertAgent(db, c);
-  if (declared.length > 0) {
-    const keep = new Set(declared.map(c => c.slug));
-    const stale = (await listAgents(db)).filter(a => a.source === 'declared' && !keep.has(a.slug));
-    if (stale.length) await db.d.delete(ag).where(inArray(ag.slug, stale.map(a => a.slug)));
-  }
-}
-
-function rowToAgent(r: AgentsRow): AgentRow {
-  return {
-    ...r,
-    name: r.name ?? '',
-    role: r.role ?? '',
-    model_ref: r.model_ref ?? '',
-    harness: r.harness ?? 'pi',
-    source: r.source ?? 'declared',
-    status: r.status ?? 'active',
-    // 三个 JSON 列读出时过 shared 的 schema：形状不对的当没写（null），不带着假类型往下走
-    props: r.props ? parseJsonColumn(r.props, agentPropsSchema) : null,
-    mcps: r.mcps ? parseJsonColumn(r.mcps, stringListSchema) : null,
-    skills: storedSkillBindings(r.skills),
-  };
-}
-
-export async function listAgents(db: DbHandle): Promise<AgentRow[]> {
-  return (await db.d.select().from(db.t.agents).orderBy(asc(db.t.agents.slug))).map(rowToAgent);
-}
-
-export async function getAgent(db: DbHandle, slug: string): Promise<AgentRow | undefined> {
-  const ag = db.t.agents;
-  const r = (await db.d.select().from(ag).where(eq(ag.slug, slug)))[0];
-  return r ? rowToAgent(r) : undefined;
-}
-
-// —— 提案案底（M10 自主循环）———
-
-export async function insertProposal(db: DbHandle, p: Omit<ProposalRow, 'created_at' | 'task_id'> & { task_id?: string | null }): Promise<void> {
-  await db.d.insert(db.t.proposals).values({
-    id: p.id, round: p.round, title: p.title, acceptance: p.acceptance, verdict: p.verdict, reason: p.reason,
-    task_id: p.task_id ?? null, created_at: new Date().toISOString(),
-  });
-}
-
-export async function listProposals(db: DbHandle, limit = 50): Promise<ProposalRow[]> {
-  const pr = db.t.proposals;
-  // title/acceptance 的非空不变量见 ProposalRow（insertProposal 恒写文本）
-  return await db.d.select().from(pr).orderBy(desc(pr.id)).limit(limit) as ProposalRow[];
-}
-
-export async function recentRejectedProposals(db: DbHandle, n = 5): Promise<ProposalRow[]> {
-  const pr = db.t.proposals;
-  return await db.d.select().from(pr).where(eq(pr.verdict, 'reject')).orderBy(desc(pr.id)).limit(n) as ProposalRow[];
-}
-
-export async function todayProposalCount(db: DbHandle): Promise<number> {
-  const day = new Date().toISOString().slice(0, 10);
-  const pr = db.t.proposals;
-  const rows = await db.d.select({ c: sql<number>`count(*)::int` }).from(pr).where(gte(pr.created_at, `${day}T00:00:00`));
-  return rows[0]!.c;
-}
-
-export async function nextProposalRound(db: DbHandle): Promise<number> {
-  const pr = db.t.proposals;
-  const rows = await db.d.select({ m: sql<number | null>`max(${pr.round})` }).from(pr);
-  return (rows[0]?.m ?? 0) + 1;
-}
-
-// —— 自主循环熔断计数（M10d）———
-
-/** 连续「零过闸」轮数：按轮分组从最新往前，轮内含 pass 即断；resetAt 之后的轮才计入 */
-export async function consecutiveDryRounds(db: DbHandle): Promise<number> {
-  const resetAt = await getSetting(db, 'proposerFuseResetAt');
-  const pr = db.t.proposals;
-  const rows = await db.d.select({ round: pr.round, verdict: pr.verdict }).from(pr).orderBy(asc(pr.id));
-  const byRound = new Map<number, boolean>(); // round → 是否全毙
-  for (const r of rows) byRound.set(r.round, (byRound.get(r.round) ?? true) && r.verdict === 'reject');
-  const rounds = [...byRound.keys()];
-  // resetAt 之后才重置——案底无时间戳按轮近似：resetAt 存轮号（resume 时写当前最大轮）
-  const resetRound = resetAt ? Number(resetAt) : 0;
-  const eligible = rounds.filter(r => r > resetRound);
-  let n = 0;
-  for (let i = eligible.length - 1; i >= 0; i--) {
-    if (byRound.get(eligible[i])) n += 1;
-    else break;
-  }
-  return n;
-}
-
-/** 自主来源任务连续终态败（escalated/abandoned）数：merged 即断，非终态跳过 */
-export async function consecutiveFailedAutoTasks(db: DbHandle): Promise<number> {
-  const { tasks: tk, proposals: pr } = db.t;
-  const rows = await db.d.select({ status: tk.status }).from(tk)
-    .where(inArray(tk.id, db.d.select({ task_id: pr.task_id }).from(pr).where(isNotNull(pr.task_id))))
-    .orderBy(desc(tk.updated_at));
-  // 任务侧基线：resetAt 之后的任务才计入（按 created_at 无——用 updated_at 近似即可，语义：恢复前的旧败单不再累计）
-  let n = 0;
-  for (const r of rows) {
-    if (r.status === 'escalated' || r.status === 'abandoned') n += 1;
-    else if (r.status === 'merged') break;
-    // 非终态（intake/implementing 等）跳过不计不断
-  }
-  return n;
-}
-
-// —— 自主循环操作面（M10e：CLI 与 serve 共用）———
-
-export async function proposerStatus(db: DbHandle): Promise<{ paused: boolean; reason: string | null; dryRounds: number; failedTasks: number; todayCount: number }> {
-  return {
-    paused: (await getSetting(db, 'proposerPaused')) === '1',
-    reason: (await getSetting(db, 'proposerPausedReason')) ?? null,
-    dryRounds: await consecutiveDryRounds(db),
-    failedTasks: await consecutiveFailedAutoTasks(db),
-    todayCount: await todayProposalCount(db),
-  };
-}
-
-export async function proposerPause(db: DbHandle, reason = '手动暂停'): Promise<void> {
-  await setSetting(db, 'proposerPaused', '1');
-  await setSetting(db, 'proposerPausedReason', reason);
-}
-
-export async function proposerResume(db: DbHandle): Promise<number> {
-  const pr = db.t.proposals;
-  const rows = await db.d.select({ m: sql<number | null>`max(${pr.round})` }).from(pr);
-  const maxRound = rows[0]?.m ?? 0;
-  await setSetting(db, 'proposerFuseResetAt', String(maxRound));
-  const st = db.t.settings;
-  await db.d.delete(st).where(inArray(st.key, ['proposerPaused', 'proposerPausedReason'])); // 恢复即清因（告警不再挂旧理由）
-  await closeEscalations(db, 'proposals'); // Slice 2.8：恢复=人已处理，关熔断升级单（与 proposerPause 对称）
-  return maxRound;
 }

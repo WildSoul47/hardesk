@@ -66,8 +66,8 @@ function minimalDoc(): Record<string, unknown> {
     name: 'demo',
     nodes: [
       { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-      { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: { card: 'implementer' } },
-      { name: '评审', type: 'hardesk.station.reviewer', typeVersion: 1, position: [480, 0], parameters: { outputs: ['flow:通过', 'reject:打回'] } },
+      { name: '施工', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: { agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] }, instruction: '干', delivers: [{ name: '施工稿', kind: 'doc' }] } },
+      { name: '评审', type: 'hardesk.station.agent', typeVersion: 1, position: [480, 0], parameters: { agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] }, instruction: '审', delivers: [{ name: '评审稿', kind: 'doc' }], outputs: ['flow:通过', 'reject:打回'] } },
       { name: '便签', type: 'hardesk.note.sticky', typeVersion: 1, position: [0, 200], parameters: { content: '最小骨架', width: 200, height: 100, color: 1 } },
     ],
     connections: {

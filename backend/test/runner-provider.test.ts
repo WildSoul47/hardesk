@@ -212,8 +212,8 @@ describe('Pi 使用项目设置', () => {
       queueMicrotask(() => callback(null, '{"passed":true,"comments":"已核验"}', ''));
       return child;
     });
-    const r = await createHarness('pi', { repoRoot }).reviewer({ task: { id: '1', title: '示例', acceptanceCriteria: '通过' }, profile, diff: '' });
-    expect(r.passed).toBe(true);
+    const r = await createHarness('pi', { repoRoot }).askCard({ question: '示例', context: '', profile });
+    expect(r.answer).toBe('{"passed":true,"comments":"已核验"}'); // askCard 不解析 JSON：裸文本原样回
     expect(exec).toHaveBeenCalledOnce();
   });
 

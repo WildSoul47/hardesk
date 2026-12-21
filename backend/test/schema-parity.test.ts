@@ -131,10 +131,11 @@ describe('表定义对账：Drizzle 表定义 == 建表语句建出来的表', (
 
   it('对账器自己能红：列名/类型/可空/索引任何一处对不上都报得出来，多表少表也报', async () => {
     const good = fromDrizzle(makeProjectSchema('proj_x').tasks);
+    const firstIdx = good.indexes[0]!; // idx_tasks_external（idx_tasks_parent 已随 PM 拆单退役）
     const broken: TableDesc = {
       table: 'tasks',
       columns: good.columns.map((c, i) => (i === 1 ? { ...c, name: 'titel' } : i === 2 ? { ...c, type: 'varchar' } : i === 3 ? { ...c, nullable: !c.nullable } : c)),
-      indexes: [{ ...good.indexes[0]!, columns: ['bogus'], unique: true }, { name: 'ghost_idx', columns: ['id'], unique: false, partial: true }],
+      indexes: [{ ...firstIdx, columns: ['bogus'], unique: true }, { name: 'ghost_idx', columns: ['id'], unique: false, partial: true }],
     };
     const problems = diffTables([broken, { ...good, table: 'extra_table' }], [good]);
     expect(problems).toEqual(expect.arrayContaining([
@@ -142,10 +143,9 @@ describe('表定义对账：Drizzle 表定义 == 建表语句建出来的表', (
       'tasks.columns[1]：列名 表定义=titel PG=title',
       'tasks.acceptance_criteria：类型 表定义=varchar PG=text',
       'tasks.status：可空 表定义=true PG=false',
-      'tasks 索引 idx_tasks_parent：列 表定义=[bogus] PG=[parent_task_id]',
-      'tasks 索引 idx_tasks_parent：唯一性 表定义=true PG=false',
+      `tasks 索引 ${firstIdx.name}：列 表定义=[bogus] PG=[external_ref]`,
+      `tasks 索引 ${firstIdx.name}：唯一性 表定义=true PG=false`,
       'tasks 索引 ghost_idx：表定义有、PG 没有',
-      'tasks 索引 idx_tasks_external：PG 有、表定义没有',
     ]));
     expect(diffTables([good], [good])).toEqual([]); // 原样比对恒绿——上面的红确实来自被改坏的那几处
   });

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openDb, getTask, listEvents, listArtifacts, getArtifact, syncAgentCards, listTasks, insertArtifact, taskSheetContent } from '../db.js';
+import { openDb, getTask, listEvents, listArtifacts, getArtifact, listTasks, insertArtifact, taskSheetContent } from '../db.js';
 import { createTask, engineTick, resolveSignoff, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
 import type { AgentNodeArgs, AgentNodeRun } from '../pipeline.js';
 import { collectWorkflowIssues, type WorkflowNode } from '../workflow.js';
@@ -79,7 +79,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('交齐声明的产物才算完成；产物按节点留版本，文档型流程不经合并走到「已完成」', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), agent('乙', { receives: ['甲稿'] }), DONE()], { 进件: to('甲'), 甲: to('乙'), 乙: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '写两份稿', '有稿', undefined, 'p');
+    const t = await createTask(db, '写两份稿', '有稿', 'p');
     const seen: AgentNodeArgs[] = [];
     await engineTick(db, fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { seen.push(a); return ok([docArt(`${a.node.name}稿`)]); } }), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'completed', station: '完成', branch: null });
@@ -91,7 +91,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('交付不合格自动提醒一次：第二次交齐就过，提醒里写明缺什么', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '提醒一次', '验收', undefined, 'p');
+    const t = await createTask(db, '提醒一次', '验收', 'p');
     const reminders: (string | null)[] = [];
     await engineTick(db, fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { reminders.push(a.reminder); return ok(reminders.length === 1 ? [] : [docArt('甲稿')]); } }), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'completed' });
@@ -102,7 +102,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('提醒过一次还不交齐 → 停下等人，不再重跑；人工说明后从原节点继续', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '一直不交', '验收', undefined, 'p');
+    const t = await createTask(db, '一直不交', '验收', 'p');
     const seen: AgentNodeArgs[] = [];
     const adapter = fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { seen.push(a); return ok([]); } });
     await engineTick(db, adapter, noAuto, { repoRoot: r });
@@ -119,7 +119,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('Agent 提问就停下等人，不硬做', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '提问', '验收', undefined, 'p');
+    const t = await createTask(db, '提问', '验收', 'p');
     await engineTick(db, fake({ runAgentNode: async () => ({ outcome: { kind: 'ask', question: '日志目录要先建吗？' }, usage: { input: 1, output: 1 } }) }), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'ask', question: '日志目录要先建吗？' });
@@ -128,7 +128,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('执行器没跑完 → 停下等人并带上原因（不自动重试）', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '超时', '验收', undefined, 'p');
+    const t = await createTask(db, '超时', '验收', 'p');
     await engineTick(db, fake({ runAgentNode: async () => ({ outcome: { kind: 'failed', reason: 'Pi 超时（10 分钟）被终止' }, usage: { input: 0, output: 0 } }) }), noAuto, { repoRoot: r });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'run_failed' });
     expect((await holdOf(db, t.id))?.reason).toContain('Pi 超时');
@@ -137,7 +137,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('多出口由 Agent 选：选错提醒一次，选对后走对应出口（驳回回上游，再交通过）', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('前'), agent('甲', { outputs: ['flow:通过', 'reject:打回'] }), agent('乙'), DONE()], { 进件: to('前'), 前: to('甲'), 甲: to('乙', '前'), 乙: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '选出口', '验收', undefined, 'p');
+    const t = await createTask(db, '选出口', '验收', 'p');
     const picked: (string | null)[] = [];
     const reminders: (string | null)[] = [];
     await engineTick(db, fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => {
@@ -156,7 +156,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('文件类产物：路径不存在提醒一次；交齐后只存路径清单', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲', { access: 'write', delivers: [{ name: '甲改动', kind: 'file' }] }), DONE(), N('合并', 'hardesk.gate.merge')], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '交文件', '验收', undefined, 'p');
+    const t = await createTask(db, '交文件', '验收', 'p');
     await engineTick(db, fake({
       runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => ok([{ name: '甲改动', files: [a.reminder ? 'b.c' : 'a.c'] }]),
       missingPaths: async (_id: string, files: string[]) => files.filter(f => f === 'a.c'),
@@ -171,7 +171,7 @@ describe('Agent 节点：跑完不等于交付', () => {
   it('要接收的产物还没人交 → 停下等人并点名缺哪份', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('乙', { receives: ['甲稿'] }), DONE(), agent('甲')], { 进件: to('乙'), 乙: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '缺输入', '验收', undefined, 'p');
+    const t = await createTask(db, '缺输入', '验收', 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '乙' });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'input_missing', missing: ['甲稿'] });
@@ -192,7 +192,7 @@ describe('Agent 节点站谁：引用库里的 Agent（2026-12-21 甲档）', ()
       id: 'writer', name: '撰稿', harness: 'pi', mode: 'implement', model: { id: 'glm-5.4' },
       tools: [{ type: 'builtin' }], system: '库里的设定', limits: { maxCredits: 123 },
     }, actor: 't', via: 'test' });
-    const t = await createTask(db, '引用库', '验收', undefined, 'p');
+    const t = await createTask(db, '引用库', '验收', 'p');
     const seen: { args: AgentNodeArgs; agent: Record<string, unknown> }[] = [];
     await engineTick(db, fake({ runAgentNode: async (a: AgentNodeArgs, agent: unknown) => { seen.push({ args: a, agent: agent as Record<string, unknown> }); return ok([docArt('甲稿')]); } }), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'completed' });
@@ -206,7 +206,7 @@ describe('Agent 节点站谁：引用库里的 Agent（2026-12-21 甲档）', ()
     const r = lineRepo({ type: 'agent', id: 'nobody' });
     writeTestProject(r, { commands: [] });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '引用悬空', '验收', undefined, 'p');
+    const t = await createTask(db, '引用悬空', '验收', 'p');
     let ran = 0;
     await engineTick(db, fake({ runAgentNode: async () => { ran++; return ok([docArt('甲稿')]); } }), noAuto, { repoRoot: r });
     expect(ran).toBe(0);
@@ -222,7 +222,7 @@ describe('Agent 节点站谁：引用库里的 Agent（2026-12-21 甲档）', ()
     const db = await openDb(':memory:');
     await saveLibraryAgent({ repoRoot: r, db, patch: { id: 'retired', name: '退役', harness: 'pi', mode: 'ask', model: { id: 'glm-5.4' } }, actor: 't', via: 'test' });
     await archiveLibraryAgent({ repoRoot: r, db, id: 'retired', actor: 't', via: 'test' });
-    const t = await createTask(db, '引用归档', '验收', undefined, 'p');
+    const t = await createTask(db, '引用归档', '验收', 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'flow_broken' });
     expect((await holdOf(db, t.id))?.reason).toContain('的 Agent 用不了');
@@ -236,7 +236,7 @@ describe('脚本节点与回退上限', () => {
   it('失败沿失败出口退回，日志随驳回带给对方；修好再交就通过', async () => {
     const r = repo({ p: chain() });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '构建退回', '验收', undefined, 'p');
+    const t = await createTask(db, '构建退回', '验收', 'p');
     const seen: AgentNodeArgs[] = [];
     let builds = 0;
     const tick = await engineTick(db, fake({
@@ -260,7 +260,7 @@ describe('脚本节点与回退上限', () => {
   it('同一个出口连续退回 3 次就停下等人；人工继续后从头再数', async () => {
     const r = repo({ p: chain() });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '一直失败', '验收', undefined, 'p');
+    const t = await createTask(db, '一直失败', '验收', 'p');
     const seen: AgentNodeArgs[] = [];
     let builds = 0;
     const adapter = fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { seen.push(a); return ok([docArt('甲稿')]); }, runScript: async () => { builds++; return { passed: false, log: `第 ${builds} 次失败` }; } });
@@ -284,10 +284,10 @@ describe('脚本节点与回退上限', () => {
       q: doc('q', [INTAKE(), agent('甲'), script('检查', '没登记的命令'), DONE()], { 进件: to('甲'), 甲: to('检查'), 检查: to('完成', '甲') }),
     });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '上限一', '验收', undefined, 'p');
+    const t = await createTask(db, '上限一', '验收', 'p');
     await engineTick(db, fake({ runAgentNode: async () => ok([docArt('甲稿')]), runScript: async () => ({ passed: false, log: '红' }) }), noAuto, { repoRoot: r });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'loop_cap', rounds: 1 });
-    const t2 = await createTask(db, '没登记', '验收', undefined, 'q');
+    const t2 = await createTask(db, '没登记', '验收', 'q');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await holdOf(db, t2.id)).toMatchObject({ kind: 'command_missing' });
   });
@@ -299,7 +299,7 @@ describe('人工节点：真正停住', () => {
   it('打回必须写意见；打回后意见随驳回带给对方；通过后流程继续到终点', async () => {
     const r = repo({ p: flow() });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '验收一单', '验收', undefined, 'p');
+    const t = await createTask(db, '验收一单', '验收', 'p');
     const seen: AgentNodeArgs[] = [];
     const adapter = fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { seen.push(a); return ok([docArt('甲稿')]); } });
     await engineTick(db, adapter, noAuto, { repoRoot: r });
@@ -322,13 +322,13 @@ describe('人工节点：真正停住', () => {
   it('并发签收只成功一次；不在人工节点上不能签收', async () => {
     const r = repo({ p: flow() });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '并发签收', '验收', undefined, 'p');
+    const t = await createTask(db, '并发签收', '验收', 'p');
     const adapter = fake({ runAgentNode: async () => ok([docArt('甲稿')]) });
     await engineTick(db, adapter, noAuto, { repoRoot: r });
     const results = await Promise.allSettled([resolveSignoff(db, t.id, 'approve', '', r), resolveSignoff(db, t.id, 'reject', '另一手', r)]);
     expect(results.filter(x => x.status === 'fulfilled')).toHaveLength(1);
     expect((await listEvents(db, t.id, 'node_result')).filter(e => e.payload.node === '验收')).toHaveLength(1);
-    const other = await createTask(db, '没在人工节点', '验收', undefined, 'p');
+    const other = await createTask(db, '没在人工节点', '验收', 'p');
     await expect(resolveSignoff(db, other.id, 'approve', '', r)).rejects.toThrow(/只有「等人」状态/);
   });
 });
@@ -425,7 +425,7 @@ describe('合并与收尾', () => {
   it('没有老闸的手搭流程：合并节点不再要求「自检/复验/评审」全绿', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲', { access: 'write' }), N('合并', 'hardesk.gate.merge'), DONE()], { 进件: to('甲'), 甲: to('合并'), 合并: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '手搭后合并', '验收', undefined, 'p');
+    const t = await createTask(db, '手搭后合并', '验收', 'p');
     let merged = 0;
     await engineTick(db, fake({ runAgentNode: async () => ok([{ name: '甲稿', content: '稿' }, { name: '甲改动', files: ['a.c'] }]), mergeTask: async () => { merged++; return { ok: true, mergeCommit: 'abc123def456', stage: '', detail: '' }; } }), auto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'merged', station: '完成', merge_commit: 'abc123def456' });
@@ -435,7 +435,7 @@ describe('合并与收尾', () => {
   it('自动合并关着的手搭流程：走到合并节点后停在待签（awaiting_merge），之后每拍不动——不再报「不允许的迁移」原地打转', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), N('合并', 'hardesk.gate.merge'), DONE()], { 进件: to('甲'), 甲: to('合并'), 合并: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '手搭后待签', '验收', undefined, 'p');
+    const t = await createTask(db, '手搭后待签', '验收', 'p');
     let ran = 0;
     const adapter = fake({ runAgentNode: async (a: AgentNodeArgs, _agent: unknown) => { ran++; return ok([docArt(`${a.node.name}稿`)]); } });
     await engineTick(db, adapter, noAuto, { repoRoot: r }); // 交付 → 合并节点 → 自动合并关着 → 转待签
@@ -467,7 +467,7 @@ describe('合并与收尾', () => {
     const r = repo({ dev: doc('dev', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     writeFileSync(path.join(r, 'workflows', 'x.json'), '{ 坏文件');
     const db = await openDb(':memory:');
-    const t = await createTask(db, '点名流程', '验收', undefined, 'x');
+    const t = await createTask(db, '点名流程', '验收', 'x');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human' });
     expect(await holdOf(db, t.id)).toMatchObject({ kind: 'flow_broken' });
@@ -479,10 +479,9 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
   afterAll(async () => { for (const s of servers) await new Promise<void>(resolve => s.close(() => resolve())); });
   async function api(repoRoot: string) {
     const db = await openDb(':memory:');
-    await syncAgentCards(db, [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'm1' }]);
     const s = await createTestServer({
       db, cfg: { repoRoot, baseBranch: 'master', checks: [] },
-      policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, pm: 'planner' as never }, overrides: {},
+      policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 }, overrides: {},
     });
     servers.push(s);
     await new Promise<void>(resolve => s.listen(0, '127.0.0.1', () => resolve()));
@@ -507,7 +506,7 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
   it('产物：清单不带正文，正文按 id 取', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const { db, c } = await api(r);
-    const t = await createTask(db, '产稿', '验收', undefined, 'p');
+    const t = await createTask(db, '产稿', '验收', 'p');
     await insertArtifact(db, { taskId: t.id, name: '甲稿', kind: 'doc', producer: '甲', content: '正文在这里' });
     const list = (await c.artifacts({ id: t.id })) as { artifacts: { id: number; name: string; size: number; content?: unknown }[] };
     expect(list.artifacts.map(a => [a.name, a.size])).toEqual([['任务单', taskSheetContent('产稿', '验收').length], ['甲稿', 5]]); // 清单第一份是进件自带的任务单
@@ -521,7 +520,7 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     const { db, c } = await api(r);
     const okRes = await c.fileTask({ title: '做选题', acceptanceCriteria: '两个', workflow: 'p', materials: [{ name: '种子主题', content: 'CDU 选型' }] });
     expect((await listArtifacts(db, okRes.filed)).map(a => [a.name, a.producer])).toEqual([['任务单', '进件'], ['种子主题', '进件']]);
-    const dup = await rest(c.fileTask({ title: '重名', acceptanceCriteria: '验收', materials: [{ name: '甲', content: '1' }, { name: '甲', content: '2' }] }));
+    const dup = await rest(c.fileTask({ title: '重名', acceptanceCriteria: '验收', workflow: 'p', materials: [{ name: '甲', content: '1' }, { name: '甲', content: '2' }] }));
     expect(dup.status).toBe(400);
     expect(JSON.stringify(await dup.json())).toContain('和另一份材料重名');
     expect((await listTasks(db)).length).toBe(1); // 被拦下的没有落库
@@ -530,7 +529,7 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
   it('补交材料：缺材料停下的任务补齐后自动从原节点继续', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲', { materials: ['种子主题'] }), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const { db, c } = await api(r);
-    const t = await createTask(db, '做选题', '两个', undefined, 'p');
+    const t = await createTask(db, '做选题', '两个', 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
     // 入参类型已由 tRPC 给出；这里故意传各种坏形状去测服务层的校验与人话
@@ -546,7 +545,7 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
   it('签收：通过、打回必填意见；不在等人时再签被拒', async () => {
     const r = repo({ p: doc('p', [INTAKE(), agent('甲'), human('验收'), DONE()], { 进件: to('甲'), 甲: to('验收'), 验收: to('完成', '甲') }) });
     const { db, c } = await api(r);
-    const t = await createTask(db, '签收', '验收', undefined, 'p');
+    const t = await createTask(db, '签收', '验收', 'p');
     await engineTick(db, fake(), noAuto, { repoRoot: r });
     // 看板「等你拍板」要把人工节点的等人算进去（以前只数老线的 awaiting_merge，手搭流程停在人工节点时仍是 0）
     expect(((await c.stats()) as { awaiting: number }).awaiting).toBe(1);

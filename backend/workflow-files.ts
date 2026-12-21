@@ -4,40 +4,36 @@
 // 错误只抛 ContractError（status + 附加数据），由两个面各自折算成回包。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { listAgents, listTasks, type DB } from './db.js';
+import { listTasks, type DB } from './db.js';
 import { listWorkflowFiles, loadWorkflowForCanvas } from './engine.js';
 import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, type WorkflowDoc } from './workflow.js';
 import { collectProjectIssues } from './workflow-project.js';
 import type { ArConfigStore } from './ar-config.js';
 import { ContractError } from './contract-error.js';
 
-/** 流程文件名=doc.name（Slice 3a 起多管线按名落盘）：去 .json 后缀、滤掉路径字符；缺省 dev（兼容旧路径） */
+/** 流程文件名=doc.name（Slice 3a 起多管线按名落盘）：去 .json 后缀、滤掉路径字符 */
 export function workflowFileName(raw: unknown): string {
-  return String(raw ?? 'dev').replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, '');
+  return String(raw ?? '').replace(/\.json$/, '').replace(/[^-\w\u4e00-\u9fa5]/g, '');
 }
 
-/** 管线清单（PM 选管线与画布页签的同一数据面）：画布要看得见坏流程才修得了，所以带上标了 broken 的 */
-export function listWorkflowView(repoRoot: string): { workflows: ReturnType<typeof listWorkflowFiles>; default: 'dev' } {
-  return { workflows: listWorkflowFiles(repoRoot, { includeBroken: true }), default: 'dev' };
+/** 管线清单（画布页签与提单选线的同一数据面）：画布要看得见坏流程才修得了，所以带上标了 broken 的 */
+export function listWorkflowView(repoRoot: string): { workflows: ReturnType<typeof listWorkflowFiles> } {
+  return { workflows: listWorkflowFiles(repoRoot, { includeBroken: true }) };
 }
 
 /** 校验读取（2026-12-04）：不合法但画得出来的流程也原样返回＋全部问题（issues）——画布标红、改完再存；
  *  不然坏流程从页签里消失，人既看不见也修不了。画不出来的照旧 400。
- *  resolvedCard（工位挂卡联表）与 edgeKinds（出口类型表，后端派生）是派生数据，不随文档保存。 */
+ *  edgeKinds（出口类型表，后端派生）是派生数据，不随文档保存。
+ *  2026-12-21 流程必选：不带 name（或滤完为空）没有缺省流程可回退，400 人话指路清单。 */
 export async function readWorkflowView(repoRoot: string, db: DB, rawName: unknown) {
   const wfName = workflowFileName(rawName);
+  if (!wfName) {
+    throw new ContractError(400, '缺流程名（?name=<文件名>——GET /api/workflows 看清单；提单也要点名一条流程）');
+  }
   let loaded: { doc: WorkflowDoc; issues: string[] };
   try { loaded = loadWorkflowForCanvas(repoRoot, wfName); } catch (err) { throw new ContractError(400, String((err as Error).message)); }
   const { doc, issues } = loaded;
-  const cards = await listAgents(db);
-  const nodes = doc.nodes.map(n => ({
-    ...n,
-    // 工位挂卡联表：parameters.card（slug）→ 当前卡配置
-    ...(n.parameters && typeof (n.parameters as any).card === 'string'
-      ? { resolvedCard: cards.find(cl => cl.slug === (n.parameters as any).card) ?? null }
-      : {}),
-  }));
-  return { ...doc, nodes, edgeKinds: edgeKindsOf(doc), ...(issues.length ? { issues } : {}) };
+  return { ...doc, edgeKinds: edgeKindsOf(doc), ...(issues.length ? { issues } : {}) };
 }
 
 /** 合同校验（PUT 的第一道，也是 POST /workflow/validate 的全部）：结构+引用完整+类型化出口，一次回全部问题——
@@ -47,14 +43,14 @@ export function assertWorkflowDoc(body: unknown): void {
   if (issues.length) throw new ContractError(400, issues.join('；'), { errors: issues });
 }
 
-/** 批 D 保存守卫（画布保存与 tRPC putWorkflow 同源）：在途单（非终态；tasks.workflow 缺省=dev）停着的工位，
+/** 批 D 保存守卫（画布保存与 tRPC putWorkflow 同源）：在途单（非终态）停着的节点，
  *  这次保存不许删/改名（只认在途单还引用着的节点名；引擎读当前文档，边节点一并改好的重命名安全）。
  *  旧档读不了=无从比对，让路（既有孤儿不当新阻塞）。返回人话列表（空=放行）。 */
 export async function workflowSaveGuard(db: DB, repoRoot: string, wfName: string, next: WorkflowDoc): Promise<string[]> {
   let oldRaw: unknown = null;
   try { oldRaw = JSON.parse(readFileSync(path.join(repoRoot, 'workflows', `${wfName}.json`), 'utf8')); } catch { /* 无旧档/坏档：没有可比参照 */ }
-  const refs = (await listTasks(db)) // 默认排除终态（merged/abandoned）——只有在途单才被工位改名弄断
-    .filter(t => (t.workflow ?? 'dev') === wfName && !!t.station)
+  const refs = (await listTasks(db)) // 默认排除终态（merged/abandoned）——只有在途单才被节点改名弄断
+    .filter(t => t.workflow === wfName && !!t.station)
     .map(t => ({ taskId: t.id, station: t.station! }));
   return collectStationBreakIssues(refs, oldRaw, next);
 }

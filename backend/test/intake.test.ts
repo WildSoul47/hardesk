@@ -56,14 +56,14 @@ const holdOf = async (db: Awaited<ReturnType<typeof openDb>>, id: string) => (aw
 describe('进件产物：任务单与材料', () => {
   it('创建任务即自带「任务单」（标题＋验收标准），材料各成一份产物；不附材料时只有任务单', async () => {
     const db = await openDb(':memory:');
-    const t = await createTask(db, '规划第一批选题', '1. 十个选题\n2. 带目标词', undefined, 'p', [{ name: '站点事实卡', content: '42 篇' }, { name: '种子主题', content: 'CDU 选型' }]);
+    const t = await createTask(db, '规划第一批选题', '1. 十个选题\n2. 带目标词', 'p', [{ name: '站点事实卡', content: '42 篇' }, { name: '种子主题', content: 'CDU 选型' }]);
     const rows = await listArtifacts(db, t.id);
     expect(rows.map(a => [a.name, a.kind, a.producer, a.version])).toEqual([
       [TASK_SHEET_ARTIFACT, 'doc', '进件', 1], ['站点事实卡', 'doc', '进件', 1], ['种子主题', 'doc', '进件', 1],
     ]);
     expect((await getArtifact(db, rows[0].id))?.content).toBe('# 规划第一批选题\n\n## 验收标准\n\n1. 十个选题\n2. 带目标词');
     expect((await getArtifact(db, rows[1].id))?.content).toBe('42 篇');
-    const bare = await createTask(db, '没带材料', '验收', undefined, 'p');
+    const bare = await createTask(db, '没带材料', '验收', 'p');
     expect((await listArtifacts(db, bare.id)).map(a => a.name)).toEqual([TASK_SHEET_ARTIFACT]);
   });
 
@@ -87,12 +87,11 @@ describe('进件产物：任务单与材料', () => {
     expect(err([{ name: ' ', content: 'x' }, { name: '丁', content: ' ' }])).toBe('materials[0].name 缺名称；materials[1].content 正文是空的');
   });
 
-  it('带父单的任务（PM 拆出的子单走同一函数）同样自带任务单', async () => {
+  it('任何入口建的任务都自带任务单（PM 拆单退役后同一函数直进件）', async () => {
     const r = repo({});
     const db = await openDb(':memory:');
-    const parent = await createTask(db, '父单', '父验收', undefined, null);
-    const child = await createTask(db, '子单', '子验收', parent.id, null);
-    expect((await listArtifacts(db, child.id)).map(a => a.name)).toEqual([TASK_SHEET_ARTIFACT]);
+    const t = await createTask(db, '子单', '子验收');
+    expect((await listArtifacts(db, t.id)).map(a => a.name)).toEqual([TASK_SHEET_ARTIFACT]);
   });
 });
 
@@ -132,7 +131,7 @@ describe('运行时：收到任务单与材料；缺材料停下、补交后继�
   it('节点收到任务单和提单附的材料，正文原样进输入', async () => {
     const r = repo({ p: doc([INTAKE(), agent('甲', { receives: [TASK_SHEET_ARTIFACT], materials: ['种子主题'] }), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    await createTask(db, '做选题', '两个选题', undefined, 'p', [{ name: '种子主题', content: 'CDU 选型' }]);
+    await createTask(db, '做选题', '两个选题', 'p', [{ name: '种子主题', content: 'CDU 选型' }]);
     const seen: AgentNodeArgs[] = [];
     await engineTick(db, fake(seen), noAuto, { repoRoot: r });
     expect(seen[0].inputs.map(i => [i.name, i.producer, i.content])).toEqual([[TASK_SHEET_ARTIFACT, '进件', '# 做选题\n\n## 验收标准\n\n两个选题'], ['种子主题', '进件', 'CDU 选型']]);
@@ -141,7 +140,7 @@ describe('运行时：收到任务单与材料；缺材料停下、补交后继�
   it('提单时没附材料 → 停在这一点等人，点名缺哪份；补交后从同一节点继续', async () => {
     const r = repo({ p: doc([INTAKE(), agent('甲', { materials: ['种子主题'] }), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '做选题', '两个选题', undefined, 'p');
+    const t = await createTask(db, '做选题', '两个选题', 'p');
     const seen: AgentNodeArgs[] = [];
     await engineTick(db, fake(seen), noAuto, { repoRoot: r });
     expect(seen).toHaveLength(0);
@@ -162,7 +161,7 @@ describe('运行时：收到任务单与材料；缺材料停下、补交后继�
   it('既缺产物又缺材料时，提示把两类分开说清', async () => {
     const r = repo({ p: doc([INTAKE(), agent('甲', { receives: ['乙稿'], materials: ['种子主题'] }), agent('乙'), DONE()], { 进件: to('甲'), 甲: to('完成'), 乙: to('完成') }) });
     const db = await openDb(':memory:');
-    const t = await createTask(db, '两样都缺', '验收', undefined, 'p');
+    const t = await createTask(db, '两样都缺', '验收', 'p');
     await engineTick(db, fake([]), noAuto, { repoRoot: r });
     const hold = await holdOf(db, t.id);
     expect(hold).toMatchObject({ kind: 'input_missing', missing: ['乙稿', '种子主题'], missingMaterials: ['种子主题'] });

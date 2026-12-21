@@ -155,7 +155,7 @@ describe('保存时的解析与项目级检查', () => {
 describe('运行档案', () => {
   it('从 Agent 定义建档案：模型、推理强度、模型参数、执行器、运行上限；名字缺省取节点名', () => {
     const agent: AgentDefinition = { id: 'x', name: '', description: '', metadata: {}, model: { id: 'glm-5.4', effort: 'high', params: { topP: 0.9 } }, harness: 'dsh', mode: 'auto', tools: [], system: '', skills: [], memory: [], limits: { maxCredits: 500 }, version: 1 };
-    expect(agentProfileOf('节点甲', agent)).toEqual({ name: '节点甲', role: 'agent', domain: 'general', modelRef: 'glm-5.4', harness: 'dsh', thinking: 'high', params: { topP: 0.9 }, limits: { maxCredits: 500 } });
+    expect(agentProfileOf('节点甲', agent)).toEqual({ name: '节点甲', modelRef: 'glm-5.4', harness: 'dsh', thinking: 'high', params: { topP: 0.9 }, limits: { maxCredits: 500 } });
     expect(applyAgentOverrides(agent, { system: '换提示词', mode: 'plan' })).toMatchObject({ system: '换提示词', mode: 'plan', model: { id: 'glm-5.4' }, id: 'x', version: 1 });
     expect(agentSpecOf(node('甲', { agent: inline })).instruction).toBe('');
   });

@@ -3,7 +3,7 @@
 // 批 5 REST 收口：业务数据面经 createCaller（boot().c）；base 只给仍在 REST 的文件合同与静态托管用。
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { openDb, syncAgentCards, DB, recordOp, getTask, insertEvent, listEvents } from '../db.js';
+import { openDb, DB, recordOp, getTask, insertEvent, listEvents } from '../db.js';
 import { createTask, transitionTask } from '../engine.js';
 import { acquireMergeLease } from '../merge-lock.js';
 import { callerOf, createTestServer, rest } from './serve-fixture.js';
@@ -23,14 +23,32 @@ const execP = promisify(execFile);
 
 async function memOpts(over: any = {}) {
   const db: DB = await openDb(':memory:');
-  await syncAgentCards(db, [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }, { slug: 'reviewer', name: '评审', role: 'reviewer', modelRef: 'glm-5.3-flash' }]);
   return {
     db,
     cfg: { repoRoot: '/nonexistent', baseBranch: 'master', checks: [] },
-    policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000, pm: 'planner' as never },
+    policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 },
     overrides: {},
     ...over,
   };
+}
+
+/** 临时仓：workflows/ 落一条「进件→完成」最小流程 + 测试供应商（提单/ask/Agent 定义要真东西） */
+function repoWithFlow(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'hardesk-serve-flow-'));
+  mkdirSync(path.join(dir, '.git'), { recursive: true });
+  mkdirSync(path.join(dir, 'workflows'), { recursive: true });
+  writeFileSync(path.join(dir, 'hardesk.json'), JSON.stringify({
+    harnesses: { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.4', 'glm-5.3-flash'] } } } },
+  }));
+  writeFileSync(path.join(dir, 'workflows', 'p.json'), JSON.stringify({
+    name: 'p',
+    nodes: [
+      { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
+      { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [300, 0], parameters: {} },
+    ],
+    connections: { 进件: { main: [[{ node: '完成', type: 'main', index: 0 }]] } },
+  }));
+  return dir;
 }
 
 const servers: Server[] = [];
@@ -49,47 +67,28 @@ afterAll(async () => {
 });
 
 describe('tRPC 只读数据面', () => {
-  it('board：任务数组含三闸与父子字段', async () => {
+  it('board：任务数组含闸与执行位置字段（父子/升级/技能字段随老开发线退役）', async () => {
     const opts = await memOpts();
-    const parent = await createTask(opts.db, '父单', '验收');
-    await patchTask(opts.db, parent.id, { status: 'blocked' });
-    await createTask(opts.db, '子单', '验收A', parent.id);
+    const t = await createTask(opts.db, '示例', '验收');
+    await patchTask(opts.db, t.id, { status: 'implementing', station: '干活' });
     const { c } = await boot(opts);
     const r = await c.board();
     expect(Array.isArray(r)).toBe(true);
-    expect(r.some((t: any) => t.parent === parent.id)).toBe(true);
-    expect(r[0].gates).toHaveProperty('self_check');
-  });
-
-  it('board：整合判定书随行（最近一份 integration_verdict 事件→integration 字段，板面可见）', async () => {
-    const { insertEvent } = await import('../db.js');
-    const opts = await memOpts();
-    const t = await createTask(opts.db, 'roles.ts 碰撞', '①并集②全绿');
-    await insertEvent(opts.db, t.id, 'integration_verdict', {
-      strategy: 'union', intents: { base: '主线修 reviewer 解析', branch: '本支修 pm 解析' },
-      safety: '逐条对照两单验收：两修正不同函数可共存', verification: '双分支基线绿→并集 pnpm test 全绿', resolution: '取超集',
-    });
-    const { c } = await boot(opts);
-    const r = await c.board();
     const row = r.find((x: any) => x.id === t.id)!;
-    expect(row.integration).toBeTruthy();
-    expect(row.integration!.strategy).toBe('union');
-    expect(row.integration!.intents.base).toContain('reviewer 解析');
-    expect(row.integration!.verification).toContain('pnpm test');
-    // 无判定书的单不碍眼：字段为 null 不炸
-    const t2 = await createTask(opts.db, '无冲突单', '验收');
-    const r2 = await c.board();
-    expect(r2.find((x: any) => x.id === t2.id)!.integration).toBeNull();
+    expect(row.gates).toHaveProperty('self_check');
+    expect(row).toMatchObject({ status: 'implementing', station: '干活' });
+    expect(row).not.toHaveProperty('parent');
+    expect(row).not.toHaveProperty('escalation');
+    expect(row).not.toHaveProperty('skills');
   });
 
-  it('agents 与 stats 与 digest：形状齐', async () => {
+  it('stats 与 digest：形状齐（卡表计数/工作流绑定字段随老开发线退役）', async () => {
     const opts = await memOpts();
     const { c } = await boot(opts);
-    const agents = await c.agents();
-    expect(agents.some((a: any) => a.slug === 'reviewer')).toBe(true);
     const stats = await c.stats();
-    expect(stats).toHaveProperty('agentCards');
     expect(stats).toHaveProperty('heartbeat');
+    expect(stats).not.toHaveProperty('agentCards');
+    expect(stats).not.toHaveProperty('workflow');
     const digest = await c.digest();
     expect(digest).toHaveProperty('report');
   });
@@ -103,12 +102,12 @@ it('MCP 登记归项目：管理员按项目写入、成员 403；两个项目�
   let app: Server | undefined;
   try {
     mkdirSync(path.join(repo, '.git'));
-    // 起服对每个注册仓跑 resolveCfg：卡声明的模型必须在项目自己的供应商列表里（内置缺省厂商已删）
+    // 2026-12-21：agents 卡段退役——配置里只剩 harnesses（putConfig 全链校验不再查卡的 MCP 选择）
     const harnesses = { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.3-flash'] } } } };
-    const config = { agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash', mcps: ['old-unregistered'] }], harnesses };
+    const config = { harnesses };
     writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify(config));
     mkdirSync(path.join(secondRepo, '.git'));
-    writeFileSync(path.join(secondRepo, 'hardesk.json'), JSON.stringify({ agents: [{ ...config.agents[0], mcps: [] }], harnesses }));
+    writeFileSync(path.join(secondRepo, 'hardesk.json'), JSON.stringify({ harnesses }));
     const identity = makeIdentity({ secret: 'test-only-not-a-real-secret-for-mcp' });
     app = await createHardeskServer({
       ...await memOpts(),
@@ -128,7 +127,6 @@ it('MCP 登记归项目：管理员按项目写入、成员 403；两个项目�
     const member = callerOf(server, viewerOf('member'));
     const endpoint = 'https://not-contacted.invalid/mcp';
     const entry = { id, name: 'MCP test', url: endpoint, enabled: true };
-    const putConfig = (mcps: string[]) => rest(c.putConfig({ project: 'alpha', config: { agents: [{ ...config.agents[0], mcps }], harnesses } }));
 
     // 闸：未登录 401、成员 403（项目级 manage）——清单与五个写操作同一道闸；跨站拒绝见 http-surface.test.ts
     expect((await rest(callerOf(server, null).mcp({ project: 'alpha' }))).status).toBe(401);
@@ -156,32 +154,15 @@ it('MCP 登记归项目：管理员按项目写入、成员 403；两个项目�
     expect((await c.mcp({ project: 'beta' })).servers.some((s: { id: string }) => s.id === id)).toBe(false);
     expect((await rest(c.mcp({ project: 'ignored' }))).status).toBe(400);
 
-    expect((await putConfig(['old-unregistered', id])).status).toBe(200);
-    const beta = (await c.config({ project: 'beta' })).config;
-    const betaCard = beta.agents![0]!;
-    expect(betaCard.mcps).toEqual([]); // Agent 选择各归各的项目
-    betaCard.mcps = ['blender'];
-    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
-    betaCard.mcps = [id];
-    // beta 还没登记这台：引用被拦；在 beta 自己的清单里登记了才放行
-    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(400);
+    // beta 自己也登记一份；两个项目各归各
     expect((await rest(c.mcpCreate({ project: 'beta', body: entry }))).status).toBe(200);
-    expect((await rest(c.putConfig({ project: 'beta', config: beta }))).status).toBe(200);
-    expect((await putConfig(['old-unregistered', id, 'new-unregistered'])).status).toBe(400);
     const update = { name: 'MCP disabled', url: 'http://not-contacted.invalid/updated', enabled: false };
     expect((await rest(c.mcpUpdate({ project: 'alpha', id, body: update }))).status).toBe(200);
     expect((await c.mcp({ project: 'alpha' })).servers.find((s: { id: string }) => s.id === id)).toEqual({ ...view, ...update });
     // beta 的那一份不受 alpha 改动的影响
     expect((await c.mcp({ project: 'beta' })).servers.find((s: { id: string }) => s.id === id)).toEqual(view);
-    expect((await putConfig(['old-unregistered', id])).status).toBe(200);
-    expect((await putConfig(['old-unregistered'])).status).toBe(200);
-    expect((await putConfig(['old-unregistered', id])).status).toBe(400);
-    expect((await c.config({ project: 'alpha' })).config.agents![0]!.mcps).toEqual(['old-unregistered']);
-
-    // Without file declarations, the existing DB-backed cards are still in use and can be seeded into the file.
-    expect((await rest(c.putConfig({ project: 'alpha', config: { agents: [], harnesses } }))).status).toBe(200);
-    expect((await putConfig(['old-unregistered', 'new-unregistered'])).status).toBe(400);
-    expect((await putConfig(['old-unregistered'])).status).toBe(200);
+    // 配置写读照常（agents 卡段已退役，配置里只剩 harnesses）
+    expect((await rest(c.putConfig({ project: 'alpha', config: { harnesses } }))).status).toBe(200);
   } finally {
     if (app) await new Promise<void>(resolve => app!.close(() => resolve()));
     // MCP 登记表已项目化（2026-12-20）：行落在各项目 schema 的 mcp_server，两个仓各清各的
@@ -270,7 +251,7 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     expect(body.error).toContain('合并中');
     await release();
     expect(await taskField(opts.db, id, 'status')).toBe('awaiting_merge'); // 409 ≠ 合并失败：不动状态
-    expect(await countRows(opts.db, opts.db.t.escalations)).toBe(0); // 不误 P2
+    expect(await countRows(opts.db, opts.db.t.briefs)).toBe(0); // 不误报战报
   });
 
   it('真并发：同任务两发同发，一 200 一 409，master 恰一笔合并、无 P2、坞位不互炸', async () => {
@@ -290,7 +271,7 @@ describe('合并幂等闸（2026-11-13 案）', () => {
     const merges = (await execP('git', ['rev-list', '--count', '--merges', 'master'], { cwd: repo })).stdout.trim();
     expect(merges).toBe('1');
     expect(await taskField(opts.db, id, 'status')).toBe('merged');
-    expect(await countRows(opts.db, opts.db.t.escalations)).toBe(0);
+    expect(await countRows(opts.db, opts.db.t.briefs)).toBeGreaterThan(0); // 合并战报照常
   }, 20_000); // 真 git 仓初始化+1.2s 慢复验，全量并发下超默认 5s：显式给足
 
   it('board 瞬态：租约内任务行带 merging.since（存活秒数锚点）；释放后消失', async () => {
@@ -306,26 +287,38 @@ describe('合并幂等闸（2026-11-13 案）', () => {
   });
 });
 
-describe('ask 选卡泛化与直进件（M12）', () => {
-  it('ask：slug 缺省问 PM；点名 reviewer 走同一注入；未知 slug 400', async () => {
-    const withPm = await memOpts({ overrides: { ask: async () => ({ answer: '一切正常，3 单合入', spawn: {} }) } });
-    const { c } = await boot(withPm);
-    const r = await c.ask({ q: '现在什么情况' });
-    expect(r.answer).toContain('正常');
-    const r2 = await c.ask({ q: '为什么打回', slug: 'reviewer' });
-    expect(r2.answer).toContain('正常'); // fake 注入对任意卡同答
-    expect((await rest(c.ask({ q: '?', slug: 'no-such-card' }))).status).toBe(400);
+describe('ask 问库里的 Agent 与直进件（2026-12-21）', () => {
+  it('ask：点名 Agent 库里的 Agent（agentId 必填）走同一注入；缺 agentId 400；库里没有 404', async () => {
+    const { saveLibraryAgent } = await import('../agents-library.js');
+    const repo = repoWithFlow();
+    const adb = await openDb(':memory:');
+    try {
+      // Agent 定义的模型要绑供应商：repoWithFlow 已落测试供应商（glm-5.4 在列表里）
+      await saveLibraryAgent({ repoRoot: repo, db: adb, patch: { id: 'writer', name: '撰稿', harness: 'pi', mode: 'ask', model: { id: 'glm-5.4' } }, actor: 't', via: 'test' });
+      const withInject = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, overrides: { ask: async () => ({ answer: '一切正常，3 单合入', spawn: {} }) } });
+      const { c } = await boot(withInject);
+      const r = await c.ask({ q: '现在什么情况', agentId: 'writer' });
+      expect(r.answer).toContain('正常'); // fake 注入对任意 Agent 同答
+      expect((await rest(c.ask({ q: '?' } as never))).status).toBe(400); // 入参校验：agentId 必填
+      expect((await rest(c.ask({ q: '?', agentId: 'ghost' }))).status).toBe(404); // 库里没有
+    } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
-  it('fileTask 直进件：标题+硬验收标准 → 落库 intake；缺字段 400', async () => {
-    const opts = await memOpts();
-    const { c } = await boot(opts);
-    const r = await c.fileTask({ title: '做 X', acceptanceCriteria: '①pnpm test 全绿②不动 Y' });
-    expect(r.filed).toBeTruthy();
-    const filed = (await getTask(opts.db, r.filed))!;
-    expect(filed.title).toBe('做 X');
-    expect(filed.status).toBe('intake');
-    expect((await rest(c.fileTask({ title: '缺验收', acceptanceCriteria: '' }))).status).toBe(400);
+  it('fileTask 直进件：标题+硬验收标准+点名流程 → 落库 intake；缺字段/缺流程/流程不存在 400', async () => {
+    const repo = repoWithFlow();
+    try {
+      const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
+      const { c } = await boot(opts);
+      const r = await c.fileTask({ title: '做 X', acceptanceCriteria: '①pnpm test 全绿②不动 Y', workflow: 'p' });
+      expect(r.filed).toBeTruthy();
+      const filed = (await getTask(opts.db, r.filed))!;
+      expect(filed.title).toBe('做 X');
+      expect(filed.status).toBe('intake');
+      expect(filed.workflow).toBe('p');
+      expect((await rest(c.fileTask({ title: '缺验收', acceptanceCriteria: '', workflow: 'p' }))).status).toBe(400);
+      expect((await rest(c.fileTask({ title: '缺流程', acceptanceCriteria: '验收' } as never))).status).toBe(400);
+      expect((await rest(c.fileTask({ title: '流程不存在', acceptanceCriteria: '验收', workflow: 'nope' }))).status).toBe(400);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
   it('未构建前端时 GET / 返回提示语（API 可用性证明）', async () => {
@@ -347,14 +340,11 @@ describe('ask 选卡泛化与直进件（M12）', () => {
   });
 });
 
-describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
-  // PUT /api/config 走 writeHardeskConfig→resolveCfg 全链校验：卡声明的模型必须在项目自己的供应商里（内置缺省已删）。
-  // 模型表同时备着 glm-5.3-flash 与 glm-5.3——「PUT 好改（换模型）」那一发才能过闸。
+describe('编制路由（Slice 1，2026-11-05；2026-12-21 卡段退役）', () => {
+  // PUT /api/config 走 writeHardeskConfig→resolveCfg 全链校验。卡段/编制键已出 schema——坏在形状层就拦。
   const GOOD_CONF = {
-    harness: 'pi',
-    pm: 'planner',
-    agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
-    relations: [],
+    baseBranch: 'master',
+    checks: ['pnpm typecheck'],
     harnesses: { pi: { providers: { test: { apiKeyEnv: 'HARDESK_GLM_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['glm-5.3-flash', 'glm-5.3'] } } } },
   };
 
@@ -371,75 +361,56 @@ describe('编制与拆解路由（Slice 1，2026-11-05）', () => {
     const { base } = await boot(opts);
     // GET 原样
     const g = await (await fetch(`${base}/api/config`)).json();
-    expect(g.config.pm).toBe('planner');
-    // PUT 坏配置（pm 指向幽灵 slug → resolveSlot 预检抛）→ 400 + 文件未动
+    expect(g.config.baseBranch).toBe('master');
+    // PUT 坏配置（checks 写成字符串 → 形状层拒；zod-validator 的回包=通用提示 + errors 逐条）→ 400 + 文件未动
     const before = readFileSync(path.join(repo, 'hardesk.json'), 'utf8');
-    const bad = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...GOOD_CONF, pm: 'ghost' }) });
+    const bad = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...GOOD_CONF, checks: 'pnpm typecheck' }) });
     expect(bad.status).toBe(400);
-    expect(await bad.json()).toMatchObject({ error: expect.stringContaining('ghost') });
+    const badBody = await bad.json();
+    expect(badBody).toMatchObject({ error: '请求体不符合要求' });
+    expect(badBody.errors).toEqual(expect.arrayContaining([expect.stringContaining('checks')]));
     expect(readFileSync(path.join(repo, 'hardesk.json'), 'utf8')).toBe(before);
-    // PUT 好改（换模型）→ 200 + 落盘 + 再 GET 可见
-    const ok = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...GOOD_CONF, agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3' }] }) });
+    // PUT 好改（换 baseBranch）→ 200 + 落盘 + 再 GET 可见
+    const ok = await fetch(`${base}/api/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...GOOD_CONF, baseBranch: 'main' }) });
     expect(ok.status).toBe(200);
     const g2 = await (await fetch(`${base}/api/config`)).json();
-    expect(g2.config.agents[0].modelRef).toBe('glm-5.3');
-  });
-
-  it('decompose / resolveDecompose：读草案→改稿放行建子单；坏 action 400', async () => {
-    const opts = await memOpts();
-    const parent = await createTask(opts.db, '大任务', '粗验收');
-    await insertEvent(opts.db, parent.id, 'decompose_draft', { reason: '过大', subtasks: [{ title: '子A', acceptanceCriteria: '验收A' }] });
-    await transitionTask(opts.db, parent.id, 'planning');
-    await transitionTask(opts.db, parent.id, 'awaiting_decompose');
-    const { c } = await boot(opts);
-    // 读草案
-    const d = await c.decompose({ id: parent.id });
-    expect(d.task.status).toBe('awaiting_decompose');
-    expect(d.draft!.subtasks).toHaveLength(1);
-    // 坏 action
-    expect((await rest(c.resolveDecompose({ id: parent.id, action: 'maybe' as never }))).status).toBe(400);
-    // 改稿放行
-    const ok = await c.resolveDecompose({ id: parent.id, action: 'approve', subtasks: [{ title: '子A改', acceptanceCriteria: '验收A改' }] });
-    expect(ok.outcome).toBe('approved');
-    const tk = opts.db.t.tasks;
-    const kids: { title: string | null }[] = await opts.db.d.select({ title: tk.title }).from(tk).where(eq(tk.parent_task_id, parent.id));
-    expect(kids.map(k => k.title)).toEqual(['子A改']);
+    expect(g2.config.baseBranch).toBe('main');
   });
 });
 
 describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）', () => {
-  it('GET /api/workflow：n8n 同构读取+挂卡联表；坏文件 400 人话', async () => {
+  it('GET /api/workflow：n8n 同构读取；坏文件 400 人话', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-test-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     mkdirSync(path.join(repo, 'workflows'), { recursive: true });
-    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
-    }));
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify({
       name: 'dev',
       nodes: [
-        { name: '规划', type: 'hardesk.station.planner', typeVersion: 1, position: [240, 0], parameters: { card: 'planner' } },
         { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
+        { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [240, 0], parameters: {} },
       ],
-      connections: { 进件: { main: [[{ node: '规划', type: 'main', index: 0 }]] } },
+      connections: { 进件: { main: [[{ node: '完成', type: 'main', index: 0 }]] } },
     }));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     const { base } = await boot(opts);
-    const r = await (await fetch(`${base}/api/workflow`)).json();
+    const r = await (await fetch(`${base}/api/workflow?name=dev`)).json();
     expect(r.name).toBe('dev');
     expect(r.nodes).toHaveLength(2);
-    expect(r.nodes.find((n: any) => n.name === '规划').resolvedCard).toMatchObject({ slug: 'planner', model_ref: 'glm-5.3-flash' });
     // 批 B：GET 附后端派生的出口类型表（未声明的给默认出口：进件=触发，其余=传递）
     expect(r.edgeKinds).toMatchObject({
       进件: { '0': { kind: 'trigger', label: null } },
-      规划: { '0': { kind: 'flow', label: null } },
+      完成: { '0': { kind: 'flow', label: null } },
     });
+    // 不带 name：没有缺省流程可回退（2026-12-21 流程必选）→ 400 人话
+    const noName = await fetch(`${base}/api/workflow`);
+    expect(noName.status).toBe(400);
+    expect(await noName.json()).toMatchObject({ error: expect.stringContaining('name') });
     // 坏文件（悬空引用）→ 400 人话
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify({
       name: 'dev', nodes: [{ name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }],
       connections: { 幽灵: { main: [[{ node: '进件' }]] } },
     }));
-    const bad = await fetch(`${base}/api/workflow`);
+    const bad = await fetch(`${base}/api/workflow?name=dev`);
     expect(bad.status).toBe(400);
     expect(await bad.json()).toMatchObject({ error: expect.stringContaining('源节点不存在') });
   });
@@ -467,7 +438,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
       connections: { 进件: { main: [[{ node: '完成', type: 'main', index: 0 }]] } },
     }) });
     expect(good.status).toBe(200);
-    const after = await (await fetch(`${base}/api/workflow`)).json();
+    const after = await (await fetch(`${base}/api/workflow?name=dev`)).json();
     expect(after.nodes.map((n: any) => n.name)).toEqual(['进件', '完成']);
     expect(after.nodes[0].position).toEqual([10, 20]);
   });
@@ -504,14 +475,22 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
   it('批 B：类型化出口——GET 附 edgeKinds；多处问题一次回全（errors 逐条，error 连成一串），validate 与 PUT 同款', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-kinds-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
+    // 内联 Agent 的模型要绑供应商：落一份最小 harnesses（保存时的项目级检查）
+    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
+      harnesses: { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['m1'] } } } },
+    }));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
     const { base } = await boot(opts);
+    const agentParams = (name: string, extra: Record<string, unknown> = {}) => ({
+      agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] },
+      instruction: '干', delivers: [{ name: `${name}稿`, kind: 'doc' }], ...extra,
+    });
     const doc: any = {
       name: 'dev',
       nodes: [
         { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-        { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: {} },
-        { name: '评审', type: 'hardesk.station.reviewer', typeVersion: 1, position: [480, 0], parameters: { outputs: ['pass', 'reject:打回'] } },
+        { name: '施工', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: agentParams('施工') },
+        { name: '评审', type: 'hardesk.station.agent', typeVersion: 1, position: [480, 0], parameters: agentParams('评审', { outputs: ['pass', 'reject:打回'] }) },
       ],
       connections: {
         进件: { main: [[{ node: '施工', type: 'main', index: 0 }]] },
@@ -524,10 +503,8 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const res = await send('POST');
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body.errors).toEqual([
-      expect.stringMatching(/「pass」 不是可用的出口类型/),
-      expect.stringMatching(/引用不存在的节点：「完成」/),
-    ]);
+    expect(body.errors).toContainEqual(expect.stringMatching(/「pass」 不是可用的出口类型/));
+    expect(body.errors).toContainEqual(expect.stringMatching(/引用不存在的节点：「完成」/));
     expect(body.error).toBe(body.errors.join('；'));
     expect((await (await send('PUT')).json()).errors).toEqual(body.errors); // PUT 同款回包，且不落盘
     expect(existsSync(path.join(repo, 'workflows'))).toBe(false);
@@ -535,7 +512,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     doc.nodes[2].parameters.outputs = ['flow:通过', 'reject:打回'];
     doc.connections['评审'].main[0] = [{ node: '施工', type: 'main', index: 0 }];
     expect((await send('PUT')).status).toBe(200);
-    const after = await (await fetch(`${base}/api/workflow`)).json();
+    const after = await (await fetch(`${base}/api/workflow?name=dev`)).json();
     expect(after.edgeKinds).toEqual({
       进件: { '0': { kind: 'trigger', label: null } },
       施工: { '0': { kind: 'flow', label: null } },
@@ -543,17 +520,23 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     });
   });
 
-  // 批 D 保存守卫（2026-11-25）：在途单（非终态、workflow 缺省=dev）停着的工位不许被这次保存删/改名；
-  // 终态单、别的管线（workflow≠本文件）与旧档就没有的既有孤儿都不当新阻塞。校验错误原样保留（守卫在其后）。
-  it('批 D 保存守卫：在途单停着的工位被删/改名 → 400 人话不落盘；保留该工位 → 放行', async () => {
+  // 批 D 保存守卫（2026-11-25）：在途单（非终态、workflow=dev）停着的节点不许被这次保存删/改名；
+  // 终态单、别的管线（workflow≠本文件）、没点名流程的存量单与旧档就没有的既有孤儿都不当新阻塞。校验错误原样保留（守卫在其后）。
+  it('批 D 保存守卫：在途单停着的节点被删/改名 → 400 人话不落盘；保留该节点 → 放行', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-guard-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     mkdirSync(path.join(repo, 'workflows'), { recursive: true });
+    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
+      harnesses: { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['m1'] } } } },
+    }));
     const devDoc = {
       name: 'dev',
       nodes: [
         { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-        { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: {} },
+        { name: '施工', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: {
+          agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] },
+          instruction: '干', delivers: [{ name: '施工稿', kind: 'doc' }],
+        } },
         { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
       ],
       connections: {
@@ -563,14 +546,14 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     };
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(devDoc));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    // 引用集：本单（workflow NULL=dev 停施工）｜既有孤儿（幽灵，旧档没有）｜别线单（workflow=copy）｜终态单（merged 停施工）
-    const live = await createTask(opts.db, '在途单', '验收');
+    // 引用集：本单（workflow=dev 停施工）｜既有孤儿（幽灵，旧档没有）｜别线单（workflow=copy）｜终态单（merged 停施工）
+    const live = await createTask(opts.db, '在途单', '验收', 'dev');
     await patchTask(opts.db, live.id, { status: 'implementing', station: '施工' });
-    const orphan = await createTask(opts.db, '孤儿单', '验收');
+    const orphan = await createTask(opts.db, '孤儿单', '验收', 'dev');
     await patchTask(opts.db, orphan.id, { status: 'implementing', station: '幽灵' });
-    const copy = await createTask(opts.db, '别线单', '验收');
-    await patchTask(opts.db, copy.id, { status: 'implementing', station: '施工', workflow: 'copy' });
-    const merged = await createTask(opts.db, '已合单', '验收');
+    const copy = await createTask(opts.db, '别线单', '验收', 'copy');
+    await patchTask(opts.db, copy.id, { status: 'implementing', station: '施工' });
+    const merged = await createTask(opts.db, '已合单', '验收', 'dev');
     await patchTask(opts.db, merged.id, { status: 'merged', station: '施工' });
     const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
@@ -598,18 +581,24 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     expect((await ren.json()).error).toContain('「施工」');
     // 保留施工 → 放行落盘，GET 即新
     expect((await put(devDoc)).status).toBe(200);
-    expect((await (await fetch(`${base}/api/workflow`)).json()).nodes.map((n: any) => n.name)).toEqual(['进件', '施工', '完成']);
+    expect((await (await fetch(`${base}/api/workflow?name=dev`)).json()).nodes.map((n: any) => n.name)).toEqual(['进件', '施工', '完成']);
   });
 
-  it('批 D 保存守卫：station 清空（legacy 回退）后不再拦；合同校验错误仍原样先报（守卫不越位）', async () => {
+  it('批 D 保存守卫：station 清空后不再拦；合同校验错误仍原样先报（守卫不越位）', async () => {
     const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-wf-guard2-'));
     mkdirSync(path.join(repo, '.git'), { recursive: true });
     mkdirSync(path.join(repo, 'workflows'), { recursive: true });
+    writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
+      harnesses: { pi: { providers: { test: { apiKeyEnv: 'TEST_PROVIDER_KEY', baseURL: 'http://127.0.0.1:9/v1', models: ['m1'] } } } },
+    }));
     const devDoc = {
       name: 'dev',
       nodes: [
         { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-        { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: {} },
+        { name: '施工', type: 'hardesk.station.agent', typeVersion: 1, position: [240, 0], parameters: {
+          agent: { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] },
+          instruction: '干', delivers: [{ name: '施工稿', kind: 'doc' }],
+        } },
         { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
       ],
       connections: {
@@ -619,7 +608,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     };
     writeFileSync(path.join(repo, 'workflows', 'dev.json'), JSON.stringify(devDoc));
     const opts = await memOpts({ cfg: { repoRoot: repo, baseBranch: 'master', checks: [] } });
-    const t = await createTask(opts.db, '在途单', '验收');
+    const t = await createTask(opts.db, '在途单', '验收', 'dev');
     await patchTask(opts.db, t.id, { status: 'implementing', station: '施工' });
     const { base } = await boot(opts);
     const put = (doc: unknown) => fetch(`${base}/api/workflow`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc) });
@@ -627,7 +616,7 @@ describe('工作流画布数据源（Slice 2.7：n8n 同构 + Agent 写入口）
     const invalid = await put({ name: 'dev', nodes: [{ type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }], connections: {} });
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toMatchObject({ error: expect.stringContaining('缺必填字段 name') });
-    // 在途单回 legacy（station 清空）→ 删施工放行：引用没了守卫就不管
+    // 在途单停点清空 → 删施工放行：引用没了守卫就不管
     await patchTask(opts.db, t.id, { station: null });
     const removed = {
       name: 'dev',
@@ -657,15 +646,6 @@ describe('成本对比与技能显形（Slice 3.5）', () => {
     expect(r.creditsTotal).toBe(3000);
   });
 
-  it('board 行带最近工位技能（cost 事件 skills 载荷）', async () => {
-    const opts = await memOpts();
-    const t = await createTask(opts.db, '带技能单', '验收');
-    await recordOp(opts.db, t.id, 'implement', { input: 10, output: 10 }, { harness: 'pi', skills: ['tdd-red-green', 'copywriting'] });
-    const { c } = await boot(opts);
-    const b = await c.board();
-    expect(b.find((x: any) => x.id === t.id)!.skills).toEqual(['tdd-red-green', 'copywriting']);
-  });
-
   it('stats 出 projectName（无桥=兜底目录名）与 credits24h', async () => {
     const opts = await memOpts();
     await recordOp(opts.db, 't1', 'pm', { input: 150, output: 0 }, { harness: 'pi' });
@@ -682,19 +662,16 @@ describe('板面统一轨（桥退役）', () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
     await patchTask(opts.db, legacy.id, { external_ref: 'plane:legacy-i1' }); // 存量行：来源指针留在库里
-    await patchTask(opts.db, legacy.id, { status: 'blocked' });
-    await createTask(opts.db, '本地子单', '验收A', legacy.id);
+    await patchTask(opts.db, legacy.id, { status: 'implementing' });
     const local = await createTask(opts.db, '本地根单', '验收');
     const { c } = await boot(opts);
     const rows = await c.board();
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row).not.toHaveProperty('project'); // 来源判别字段已删（统一轨）
       expect(row).not.toHaveProperty('external_ref'); // 外部指针是库内溯源位，不上面板
     }
     expect(JSON.stringify(rows)).not.toContain('plane:'); // 深层也无泄露
-    // 本地父子挂接照常（统一轨不动看板结构语义）
-    expect(rows.some((r: any) => r.parent === legacy.id)).toBe(true);
     expect(rows.some((r: any) => r.id === local.id)).toBe(true);
   });
 

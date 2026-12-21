@@ -130,7 +130,7 @@ describe('手搭管线 × 真实 Pi', () => {
     git(['commit', '-m', 'init']);
     vi.stubEnv('PIPELINE_PI_KEY', 'not-a-real-key');
     const db = await openDb(':memory:');
-    const t = await createTask(db, '写一个文件', 'out.txt 里有 hello', undefined, 'p');
+    const t = await createTask(db, '写一个文件', 'out.txt 里有 hello', 'p');
     try {
       // 改动小、非敏感：合并节点走自动档，真实合进 master
       const policy: TickPolicy = { autoMerge: true, sensitivePaths: [], maxAutoDiffChars: 999_999 };
@@ -175,7 +175,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');
-      const t = await createTask(db, '写两个文件', 'a.txt 与 b.txt 都在', undefined, 'p');
+      const t = await createTask(db, '写两个文件', 'a.txt 与 b.txt 都在', 'p');
       await engineTick(db, realAdapter({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [], commands: [] } }), { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1000 }, { repoRoot: repo });
       // 第一轮结束累计 1000（未超），第二轮结束累计 2000（超了）→ 立即终止。监听器看到第二轮用量时，在途的第三轮（交付）
       // 可能已经向端点发出请求——机器慢时就是这样（CI 上先红过一次）；超限量最多在途的那一轮，所以请求是 2 或 3 次，
@@ -210,7 +210,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');
-      const t = await createTask(db, '写一个文件', 'out.txt 在', undefined, 'p');
+      const t = await createTask(db, '写一个文件', 'out.txt 在', 'p');
       await engineTick(db, realAdapter({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [], commands: [] } }), { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1000 }, { repoRoot: repo });
       expect(seen).toHaveLength(4); // 两次失败＋第三次（重跑）的两轮：确实是重跑了，不是一次跑成
       expect((await listEvents(db, t.id)).map(e => e.kind)).toContain('node_result'); // 交付了
@@ -231,7 +231,7 @@ describe('手搭管线 × 真实 Pi：运行上限（limits）', () => {
         N('完成', 'hardesk.station.done'),
       ], { 进件: to('写手'), 写手: to('完成') });
       const db = await openDb(':memory:');
-      const t = await createTask(db, '写一个文件', 'out.txt 在', undefined, 'p');
+      const t = await createTask(db, '写一个文件', 'out.txt 在', 'p');
       await engineTick(db, realAdapter({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [], commands: [] } }), { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1000 }, { repoRoot: repo });
       expect(seen).toHaveLength(1);
       const hold = await latestHold(db, t.id);

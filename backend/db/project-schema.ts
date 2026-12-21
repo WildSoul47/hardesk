@@ -19,27 +19,20 @@ export function schemaNameOf(project: string): string {
 // —— TEXT 列里存的枚举（批 6）：运行时仍是文本、零迁移；类型经 $type 由表定义给出——行类型由此推导，
 //    db.ts 不再手写行接口，读的地方也不用断言。状态机的 TRANSITIONS 等常量仍在 db.ts，值域以这里为准。——
 export const TASK_STATUSES = [
-  'intake', 'planning', 'awaiting_decompose', 'implementing', 'reviewing', 'awaiting_merge',
-  'merged', 'blocked', 'escalated', 'abandoned',
+  'intake', 'planning', 'implementing', 'reviewing', 'awaiting_merge',
+  'merged', 'escalated', 'abandoned',
   // 手搭管线（2026-12-04）：等人=任务停住等人决定（人工节点签收、连续退回达上限、交付不齐、Agent 提问、流程坏了）；
   // 已完成=不经合并的终点（流程里没有合并节点、也没有未合并改动）
   'awaiting_human', 'completed',
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 /** 事件种类（自由 TEXT 的事实值域；消费方按已知 kind 过滤） */
-export type EventKind = 'state_change' | 'gate_result' | 'tool_call' | 'cost' | 'escalation' | 'transition_note' | 'watchdog_restart' | 'pi_spawn' | 'decompose_draft' | 'hr_proposal' | 'hr_proposal_resolve' | 'agent_config_updated' | 'merge_started' | 'merge_finished' | 'merge_conflict' | 'integration_verdict' | 'review_execution_failed' | 'pg_lease_overheld' | 'engine_tick_timeout' | 'harness_provider_updated' | 'mcp_call' | 'artifact' | 'hold' | 'node_result' | 'node_input' | 'loop_reset' | 'human_decision' | 'agent_saved';
-export type EscalationSeverity = 'P0' | 'P1' | 'P2';
-export type EscalationStatus = 'open' | 'acked' | 'resolved';
+// 2026-12-21：老开发线专属的事件（escalation/decompose_draft/hr_proposal/hr_proposal_resolve/
+// agent_config_updated/integration_verdict/review_execution_failed）随工位退役退出值域——存量行照旧可读。
+export type EventKind = 'state_change' | 'gate_result' | 'tool_call' | 'cost' | 'transition_note' | 'watchdog_restart' | 'pi_spawn' | 'merge_started' | 'merge_finished' | 'merge_conflict' | 'pg_lease_overheld' | 'engine_tick_timeout' | 'harness_provider_updated' | 'mcp_call' | 'artifact' | 'hold' | 'node_result' | 'node_input' | 'loop_reset' | 'human_decision' | 'agent_saved';
 export type BriefType = 'decision' | 'result' | 'insight' | 'error';
 export type BriefPriority = 'urgent' | 'normal' | 'info';
 export type BriefStatus = 'open' | 'resolved';
-export type ProposalVerdict = 'pending' | 'pass' | 'reject';
-/** 卡片执行模式档（hub agencyConfig 对位） */
-export type AgentMode = 'auto' | 'plan' | 'ask' | 'implement';
-export type AgentSource = 'declared' | 'local';
-export type AgentStatus = 'active' | 'retired';
-export type ProfileRole = 'planner' | 'implementer' | 'reviewer';
-export type ProfileStatus = 'draft' | 'active' | 'archived';
 export type ArtifactKind = 'doc' | 'file' | 'log' | 'diff';
 
 /** 单项目十一表的 Drizzle 表对象（schema 限定）——列名/类型/可空/索引与 projectDdl 一一对应 */
@@ -52,22 +45,17 @@ export function makeProjectSchema(schema: string) {
       acceptance_criteria: text('acceptance_criteria').notNull(),
       status: text('status').notNull().default('intake').$type<TaskStatus>(),
       plan: text('plan'),
-      planner_profile_id: text('planner_profile_id'),
-      implementer_profile_id: text('implementer_profile_id'),
-      reviewer_profile_id: text('reviewer_profile_id'),
       branch: text('branch'),
       retries: integer('retries').notNull().default(0),
       merge_retries: integer('merge_retries').notNull().default(0), // 瞬态合并重试预算占用（≠自检 retries；成功归零）
       created_at: text('created_at').notNull(),
       updated_at: text('updated_at').notNull(),
       merge_commit: text('merge_commit'),
-      parent_task_id: text('parent_task_id'),
       external_ref: text('external_ref'),
       archived_at: text('archived_at'),
       station: text('station'),
       workflow: text('workflow'),
     }, (t) => [
-      index('idx_tasks_parent').on(t.parent_task_id),
       index('idx_tasks_external').on(t.external_ref),
     ]),
     events: s.table('events', {
@@ -77,26 +65,6 @@ export function makeProjectSchema(schema: string) {
       payload: text('payload').notNull(), // JSON 文本（读出时由 listEvents 解析）
       created_at: text('created_at').notNull(),
     }, (t) => [index('idx_events_task').on(t.task_id, t.id)]),
-    profiles: s.table('profiles', {
-      id: text('id').primaryKey(),
-      name: text('name'),
-      role: text('role').$type<ProfileRole>(),
-      domain: text('domain').default('general'),
-      harness: text('harness').default('pi'),
-      model_ref: text('model_ref'),
-      status: text('status').default('active').$type<ProfileStatus>(),
-      notes: text('notes'),
-      created_at: text('created_at').notNull(),
-    }),
-    escalations: s.table('escalations', {
-      id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
-      task_id: text('task_id').notNull(),
-      severity: text('severity').notNull().$type<EscalationSeverity>(),
-      status: text('status').notNull().default('open').$type<EscalationStatus>(),
-      reason: text('reason').notNull(),
-      created_at: text('created_at').notNull(),
-      resolved_at: text('resolved_at'),
-    }),
     ar_sessions: s.table('ar_sessions', {
       id: text('id').primaryKey(),
       owner: text('owner').notNull(),
@@ -107,32 +75,6 @@ export function makeProjectSchema(schema: string) {
     settings: s.table('settings', {
       key: text('key').primaryKey(),
       value: text('value').notNull(),
-    }),
-    proposals: s.table('proposals', {
-      id: text('id').primaryKey(),
-      round: integer('round').notNull(),
-      title: text('title'),
-      acceptance: text('acceptance'),
-      verdict: text('verdict').default('pending').$type<ProposalVerdict>(),
-      reason: text('reason'),
-      task_id: text('task_id'),
-      created_at: text('created_at').notNull(),
-    }),
-    agents: s.table('agents', {
-      slug: text('slug').primaryKey(),
-      name: text('name'),
-      role: text('role'),
-      description: text('description'),
-      model_ref: text('model_ref'),
-      harness: text('harness').default('pi'),
-      props: text('props'), // JSON 文本（AgentProps；读出时由 listAgents/getAgent 解析）
-      mcps: text('mcps'), // JSON 文本（string[]）
-      skills: text('skills'), // JSON 文本（SkillBinding[]）
-      source: text('source').default('declared').$type<AgentSource>(),
-      status: text('status').default('active').$type<AgentStatus>(),
-      created_at: text('created_at').notNull(),
-      updated_at: text('updated_at').notNull(),
-      mode: text('mode').$type<AgentMode>(),
     }),
     briefs: s.table('briefs', {
       id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
@@ -304,8 +246,8 @@ export const authSchema = {
  *  和成员/邀请的查询走同一个实例，同一个事务里两边都能用 */
 export const instanceSchema = { ...authSchema, ...identitySchema };
 
-const PROJECT_TABLES = ['tasks', 'events', 'profiles', 'escalations', 'ar_sessions', 'settings',
-  'proposals', 'agents', 'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive'];
+const PROJECT_TABLES = ['tasks', 'events', 'ar_sessions', 'settings',
+  'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
   'hardesk_identity', 'hardesk_membership', 'hardesk_invite'];
 /** 2026-12-20 项目化退役的三张实例级表：开库时幂等 DROP（pg.ts 引 LEGACY_PUBLIC_DDL，一次每进程） */
@@ -343,8 +285,8 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'escalations', 'ar_sessions', 'settings', 'agents', 'briefs', 'mcp_server', 'ar_config'])} TO ${tenant};
-    GRANT DELETE ON ${tables(['settings', 'agents', 'mcp_server'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config'])} TO ${tenant};
+    GRANT DELETE ON ${tables(['settings', 'mcp_server'])} TO ${tenant};
   `;
 }
 
@@ -355,44 +297,23 @@ export function projectDdl(schema: string): string {
     CREATE SCHEMA IF NOT EXISTS "${schema}";
     CREATE TABLE IF NOT EXISTS ${q('tasks')} (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'intake', plan TEXT, planner_profile_id TEXT,
-      implementer_profile_id TEXT, reviewer_profile_id TEXT, branch TEXT,
+      status TEXT NOT NULL DEFAULT 'intake', plan TEXT, branch TEXT,
       retries INTEGER NOT NULL DEFAULT 0, merge_retries INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      merge_commit TEXT, parent_task_id TEXT, external_ref TEXT, archived_at TEXT, station TEXT, workflow TEXT
+      merge_commit TEXT, external_ref TEXT, archived_at TEXT, station TEXT, workflow TEXT
     );
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS merge_retries INTEGER NOT NULL DEFAULT 0; -- 存量 schema 补列（新列幂等迁移）
-    CREATE INDEX IF NOT EXISTS idx_tasks_parent ON ${q('tasks')}(parent_task_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_external ON ${q('tasks')}(external_ref);
     CREATE TABLE IF NOT EXISTS ${q('events')} (
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, task_id TEXT NOT NULL,
       kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_events_task ON ${q('events')}(task_id, id);
-    CREATE TABLE IF NOT EXISTS ${q('profiles')} (
-      id TEXT PRIMARY KEY, name TEXT, role TEXT, domain TEXT DEFAULT 'general',
-      harness TEXT DEFAULT 'pi', model_ref TEXT, status TEXT DEFAULT 'active', notes TEXT, created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ${q('escalations')} (
-      id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, task_id TEXT NOT NULL,
-      severity TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reason TEXT NOT NULL,
-      created_at TEXT NOT NULL, resolved_at TEXT
-    );
     CREATE TABLE IF NOT EXISTS ${q('ar_sessions')} (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, revision INTEGER NOT NULL,
       state TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ar_sessions_owner ON ${q('ar_sessions')}(owner, updated_at);
     CREATE TABLE IF NOT EXISTS ${q('settings')} (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS ${q('proposals')} (
-      id TEXT PRIMARY KEY, round INTEGER NOT NULL, title TEXT, acceptance TEXT,
-      verdict TEXT DEFAULT 'pending', reason TEXT, task_id TEXT, created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ${q('agents')} (
-      slug TEXT PRIMARY KEY, name TEXT, role TEXT, description TEXT, model_ref TEXT,
-      harness TEXT DEFAULT 'pi', props TEXT, mcps TEXT, skills TEXT,
-      source TEXT DEFAULT 'declared', status TEXT DEFAULT 'active',
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, mode TEXT
-    );
     CREATE TABLE IF NOT EXISTS ${q('briefs')} (
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, task_id TEXT, type TEXT, priority TEXT,
       title TEXT, summary TEXT DEFAULT '', artifacts TEXT, actions TEXT,
@@ -436,6 +357,14 @@ export function projectDdl(schema: string): string {
     CREATE TABLE IF NOT EXISTS ${q('agent_archive')} (
       agent_id TEXT PRIMARY KEY, archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), archived_by TEXT
     );
+    -- 老开发线退役清理（2026-12-21，非迁移）：开库/建库时幂等 DROP 退役表与 tasks 的工位绑卡列。
+    -- 表已删后语句是空操作；存量项目 schema 开库即清（本项目不做数据迁移，旧东西直接删）。
+    DROP TABLE IF EXISTS ${q('profiles')}, ${q('escalations')}, ${q('proposals')}, ${q('agents')};
+    DROP INDEX IF EXISTS ${q('idx_tasks_parent')};
+    ALTER TABLE ${q('tasks')} DROP COLUMN IF EXISTS planner_profile_id;
+    ALTER TABLE ${q('tasks')} DROP COLUMN IF EXISTS implementer_profile_id;
+    ALTER TABLE ${q('tasks')} DROP COLUMN IF EXISTS reviewer_profile_id;
+    ALTER TABLE ${q('tasks')} DROP COLUMN IF EXISTS parent_task_id;
   `;
 }
 

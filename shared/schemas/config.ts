@@ -5,7 +5,6 @@
 // 这里只管「键是什么类型」；取值之外的语义（门禁命令、登记命令、关系、工位与卡能否解析）仍由 resolveCfg 那一链去查。
 // 约束同 shared/schemas/common.ts：只依赖 zod 与 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { z } from 'zod';
-import { agentCardDeclSchema } from './agent.js';
 import { modelLevelsSchema } from './thinking.js';
 import type { projectCommandsSchema } from './commands.js';
 
@@ -20,17 +19,6 @@ const providerNodeSchema = z.object({
   thinking: z.record(z.string(), modelLevelsSchema).optional(),
 }).catchall(z.json());
 
-/** workflow 段：老开发线各工位绑哪张卡（缺省由 DEFAULT_WORKFLOW_SLOTS 补齐） */
-const workflowSlotsSchema = z.object({
-  planner: z.string().optional(),
-  implementer: z.string().optional(),
-  reviewer: z.string().optional(),
-  scout: z.string().optional(),
-  designer: z.string().optional(),
-  reviewRejectCap: z.number().optional(),
-  humanGates: z.array(z.string()).optional(),
-}).catchall(z.json());
-
 export const hardeskConfigSchema = z.object({
   baseBranch: z.string().optional(),
   /** 门禁命令。没写＝按 package.json 取缺省；写了（空数组也算）＝照写。元素须非空由 resolveChecks 查 */
@@ -39,16 +27,6 @@ export const hardeskConfigSchema = z.object({
   autoMerge: z.boolean().optional(),
   sensitivePaths: z.array(z.string()).optional(),
   maxAutoDiffChars: z.number().optional(),
-  designPaths: z.array(z.string()).optional(),
-  agents: z.array(agentCardDeclSchema).optional(),
-  workflow: workflowSlotsSchema.optional(),
-  pm: z.string().optional(),
-  proposer: z.string().optional(),
-  gatekeeper: z.string().optional(),
-  proposerMaxBacklog: z.number().optional(),
-  proposerDailyCap: z.number().optional(),
-  proposerFuseRounds: z.number().optional(),
-  proposerFuseFails: z.number().optional(),
   // 组织关系不再住在 hardesk.json（2026-12-20 项目化）：搬去项目根的独立文件 relations.json，
   // 形状见 shared/schemas/relations.ts（relationsFileSchema）；读写都走 relations.ts 的那对函数。
   /** 登记命令：只定型不校验——parseCommands 用同一份 schema 校验，消息里自带「hardesk.json commands」的位置 */

@@ -1,15 +1,19 @@
-// 工作流校验器测试（Slice 2.7）：合同执行器——结构/引用完整性/人话报错。
+// 工作流校验器测试（Slice 2.7；2026-12-21 老开发线工位退役）：合同执行器——结构/引用完整性/人话报错。
 // SCHEMA.md 的最小骨架样例在此锁定（文档腐烂=测试红）。
 import { describe, it, expect } from 'vitest';
 import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, validateWorkflowDoc, workflowDocSchema, type WorkflowIssue } from '../workflow.js';
+
+const inlineAgent = { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] };
+const agentNode = (name: string, parameters: Record<string, unknown> = {}, position: [number, number] = [0, 0]) =>
+  ({ name, type: 'hardesk.station.agent', typeVersion: 1, position, parameters: { agent: inlineAgent, instruction: '干', delivers: [{ name: `${name}稿`, kind: 'doc' }], ...parameters } });
 
 function minimal(): unknown {
   return {
     name: 'demo',
     nodes: [
       { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-      { name: '施工', type: 'hardesk.station.implementer', typeVersion: 1, position: [240, 0], parameters: { card: 'implementer' } },
-      { name: '评审', type: 'hardesk.station.reviewer', typeVersion: 1, position: [480, 0], parameters: { outputs: ['flow:通过', 'reject:打回'] } },
+      agentNode('施工', {}, [240, 0]),
+      agentNode('评审', { outputs: ['flow:通过', 'reject:打回'] }, [480, 0]),
       { name: '便签', type: 'hardesk.note.sticky', typeVersion: 1, position: [0, 200], parameters: { content: '最小骨架', width: 200, height: 100, color: 1 } },
     ],
     connections: {
@@ -20,11 +24,48 @@ function minimal(): unknown {
   };
 }
 
+/** 合并闸解耦样例：出口 0 与出口 1 都可指向 Agent 节点（2026-12-21 起合并闸边规则只剩「别指回进件」等通用约束） */
+function mergeDoc(): unknown {
+  return {
+    name: 'demo',
+    nodes: [
+      { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
+      agentNode('干活', {}, [120, 0]),
+      { name: '合并闸', type: 'hardesk.gate.merge', typeVersion: 1, position: [240, 0], parameters: { outputs: ['flow:合并成功', 'flow:冲突恢复'] } },
+      agentNode('收尾', {}, [360, 0]),
+      agentNode('恢复', {}, [360, 180]),
+      { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
+    ],
+    connections: {
+      进件: { main: [[{ node: '干活', type: 'main', index: 0 }]] },
+      干活: { main: [[{ node: '合并闸', type: 'main', index: 0 }]] },
+      合并闸: {
+        main: [
+          [{ node: '收尾', type: 'main', index: 0 }],
+          [{ node: '恢复', type: 'main', index: 0 }], // 冲突恢复边：main[1]→恢复节点
+        ],
+      },
+      收尾: { main: [[{ node: '完成', type: 'main', index: 0 }]] },
+      恢复: { main: [[{ node: '干活', type: 'main', index: 0 }]] }, // 恢复完回去重干（环合法，照 n8n）
+    },
+  };
+}
+
 describe('工作流校验器（Agent 导入合同）', () => {
   it('SCHEMA.md 最小骨架样例通过（文档-校验器同构锁定）', () => {
     const doc = parseWorkflowDoc(minimal());
     expect(doc.name).toBe('demo');
     expect(doc.nodes).toHaveLength(4);
+  });
+
+  it('老开发线工位/闸类型全部退出类型表 → 人话拒（2026-12-21 退役）', () => {
+    for (const type of ['hardesk.station.planner', 'hardesk.station.implementer', 'hardesk.station.reviewer',
+      'hardesk.station.designer', 'hardesk.station.integrator', 'hardesk.station.pm', 'hardesk.station.scout',
+      'hardesk.gate.decompose']) {
+      const bad = minimal() as any;
+      bad.nodes[1].type = type;
+      expect(() => parseWorkflowDoc(bad), type).toThrow(/type 非法/);
+    }
   });
 
   it('顶层缺字段 / nodes 空 → 人话', () => {
@@ -81,71 +122,41 @@ describe('工作流校验器（Agent 导入合同）', () => {
   });
 });
 
-// —— 整合工位与合并闸冲突恢复边（2026-11-13 双自愈 roles.ts 碰撞案的合同层）——
-// 语义：合并闸 outputs 下标声明（0=通过 / 1=冲突→整合工位）；整合工位消化两边产出产判定书。
-function integratorDoc(): unknown {
-  return {
-    name: 'demo',
-    nodes: [
-      { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
-      { name: '整合', type: 'hardesk.station.integrator', typeVersion: 1, position: [240, 180], parameters: { card: 'integrator' } },
-      { name: '合并闸', type: 'hardesk.gate.merge', typeVersion: 1, position: [240, 0], parameters: { outputs: ['flow:合并成功', 'flow:冲突恢复'] } },
-      { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [480, 0], parameters: {} },
-    ],
-    connections: {
-      进件: { main: [[{ node: '合并闸', type: 'main', index: 0 }]] },
-      合并闸: {
-        main: [
-          [{ node: '完成', type: 'main', index: 0 }],
-          [{ node: '整合', type: 'main', index: 0 }], // 冲突恢复边：main[1]→整合工位
-        ],
-      },
-      整合: { main: [[{ node: '合并闸', type: 'main', index: 0 }]] }, // 整合完回合并闸重合
-    },
-  };
-}
-
-describe('整合工位与合并闸冲突恢复边（合同扩展）', () => {
-  it('hardesk.station.integrator 在类型表；合并闸 outputs 下标声明+main[1]→整合 合法', () => {
-    const doc = parseWorkflowDoc(integratorDoc());
-    expect(doc.nodes.find(n => n.name === '整合')!.type).toBe('hardesk.station.integrator');
+// —— 合并闸与终点解耦（2026-12-21）：出口 0 收官或走收尾节点、出口 1 交冲突恢复节点；旧的「0 必须 done、
+// 1 必须 integrator」边规则随整合工位退役——只剩通用约束（不指进件、不自环、下标显式声明）。
+describe('合并闸出口（解耦后）', () => {
+  it('出口 0 指向 Agent 节点（收尾）、出口 1 指向 Agent 节点（恢复）都合法', () => {
+    const doc = parseWorkflowDoc(mergeDoc());
     expect(doc.connections['合并闸'].main).toHaveLength(2);
+    expect(collectWorkflowIssues(mergeDoc())).toEqual([]);
   });
 
   it('main[1] 出边但未声明 parameters.outputs → 人话拒（下标语义必须显式声明）', () => {
-    const bad = integratorDoc() as any;
+    const bad = mergeDoc() as any;
     delete bad.nodes.find((n: any) => n.name === '合并闸').parameters.outputs;
     expect(() => parseWorkflowDoc(bad)).toThrow(/outputs.*下标.*声明|声明.*outputs/);
   });
 
   it('outputs 声明长度盖不住出边下标 → 人话拒', () => {
-    const bad = integratorDoc() as any;
+    const bad = mergeDoc() as any;
     bad.nodes.find((n: any) => n.name === '合并闸').parameters.outputs = ['flow:合并成功'];
     expect(() => parseWorkflowDoc(bad)).toThrow(/outputs.*长度|长度.*outputs/);
   });
 
-  it('合并闸 main[0] 不能接到另一个 Agent 工位', () => {
-    const bad = integratorDoc() as any;
-    bad.connections['合并闸'].main[0] = [{ node: '整合', type: 'main', index: 0 }];
-    expect(() => parseWorkflowDoc(bad)).toThrow(/出口 0 只能指向完成工位/);
-  });
-
-  it('合并闸 main[1] 指向非整合工位 → 人话拒（冲突恢复出口的语义锁）', () => {
-    const bad = integratorDoc() as any;
-    bad.connections['合并闸'].main[1] = [{ node: '完成', type: 'main', index: 0 }];
-    expect(() => parseWorkflowDoc(bad)).toThrow(/冲突恢复.*整合|main\[1\].*hardesk\.station\.integrator/);
-  });
-
   it('边指向进件 → 人话拒（进件是唯一入口，保 entryStation 恰 1 无入边）', () => {
-    const bad = integratorDoc() as any;
-    bad.connections['整合'].main = [[{ node: '进件', type: 'main', index: 0 }]];
+    const bad = mergeDoc() as any;
+    bad.connections['恢复'].main = [[{ node: '进件', type: 'main', index: 0 }]];
     expect(() => parseWorkflowDoc(bad)).toThrow(/进件.*入口|指.*进件/);
   });
 
   it('自环边（源=目标）→ 人话拒', () => {
-    const bad = integratorDoc() as any;
-    bad.connections['整合'].main = [[{ node: '整合', type: 'main', index: 0 }]];
+    const bad = mergeDoc() as any;
+    bad.connections['恢复'].main = [[{ node: '恢复', type: 'main', index: 0 }]];
     expect(() => parseWorkflowDoc(bad)).toThrow(/自环|自指/);
+  });
+
+  it('不禁止环：恢复节点回干活的回路原样合法（照 n8n）', () => {
+    expect(collectWorkflowIssues(mergeDoc())).toEqual([]);
   });
 });
 
@@ -160,7 +171,7 @@ describe('类型化出口（批 B）', () => {
     expect(k['进件']).toEqual({ '0': { kind: 'trigger', label: null } }); // 进件恒为触发
     expect(k['施工']).toEqual({ '0': { kind: 'flow', label: null } });    // 未声明 = 传递
     expect(k['便签']).toBeUndefined();
-    expect(edgeKindsOf(parseWorkflowDoc(integratorDoc()))['合并闸']).toEqual({
+    expect(edgeKindsOf(parseWorkflowDoc(mergeDoc()))['合并闸']).toEqual({
       '0': { kind: 'flow', label: '合并成功' },
       '1': { kind: 'flow', label: '冲突恢复' },
     });
@@ -170,7 +181,7 @@ describe('类型化出口（批 B）', () => {
     const bad = minimal() as any;
     node(bad, '评审').parameters.outputs = ['pass', 'reject'];
     expect(() => parseWorkflowDoc(bad)).toThrow(/outputs\[0\]「pass」 不是可用的出口类型.*"flow:通过"/);
-    const bad2 = integratorDoc() as any;
+    const bad2 = mergeDoc() as any;
     node(bad2, '合并闸').parameters.outputs = ['pass', 'conflict'];
     const issues = collectWorkflowIssues(bad2).join('\n');
     expect(issues).toMatch(/「pass」 不是可用的出口类型/);
@@ -187,36 +198,35 @@ describe('类型化出口（批 B）', () => {
   });
 
   it('上抛 / 拆解：引擎还没接线 → 拒并点名后续批次', () => {
-    const bad = integratorDoc() as any;
+    const bad = mergeDoc() as any;
     node(bad, '合并闸').parameters.outputs = ['flow:合并成功', 'escalate:上抛'];
     expect(() => parseWorkflowDoc(bad)).toThrow(/「escalate:上抛」 的类型「escalate」引擎还没接线/);
     node(bad, '合并闸').parameters.outputs = ['flow:合并成功', 'delegate:拆解'];
     expect(collectWorkflowIssues(bad).join('\n')).toMatch(/「delegate:拆解」 的类型「delegate」引擎还没接线/);
   });
 
-  it('驳回只许是评审/设计评审的第 2 个出口；评审/设计评审的第 2 个出口必须是驳回', () => {
-    const offStation = integratorDoc() as any; // 合并闸不是评审，不许有驳回出口
+  it('驳回出口只许出现在 Agent／脚本／人工节点上；Agent 节点的驳回出口可任一下标', () => {
+    const offStation = mergeDoc() as any; // 合并闸不是 Agent/脚本/人工，不许有驳回出口
     node(offStation, '合并闸').parameters.outputs = ['flow:合并成功', 'reject:打回'];
-    expect(() => parseWorkflowDoc(offStation)).toThrow(/outputs\[1\]「reject:打回」 用了驳回类型.*只许是评审\/设计评审的第 2 个出口/);
-    const wrongSlot = minimal() as any; // 评审的驳回放到了第 1 个出口
-    node(wrongSlot, '评审').parameters.outputs = ['reject:打回', 'flow:通过'];
-    expect(() => parseWorkflowDoc(wrongSlot)).toThrow(/驳回出口只许是评审\/设计评审的第 2 个出口/);
-    const notReject = minimal() as any; // 评审的第 2 个出口不是驳回
-    node(notReject, '评审').parameters.outputs = ['flow:通过', 'flow:再来'];
-    expect(() => parseWorkflowDoc(notReject)).toThrow(/outputs\[1\]「flow:再来」：评审\/设计评审的第 2 个出口必须是驳回/);
+    expect(() => parseWorkflowDoc(offStation)).toThrow(/outputs\[1\]「reject:打回」 用了驳回类型.*只许出现在 Agent／脚本／人工节点/);
+    const anySlot = mergeDoc() as any; // Agent 节点：驳回出口放第 1 个也认（Agent 交付时按名选出口）
+    node(anySlot, '收尾').parameters.outputs = ['reject:打回', 'flow:完成'];
+    anySlot.connections['收尾'].main = [[{ node: '干活', type: 'main', index: 0 }], [{ node: '完成', type: 'main', index: 0 }]];
+    expect(() => parseWorkflowDoc(anySlot)).not.toThrow();
   });
 
-  it('审批边只能指向人审闸（拆解闸）或人审节点', () => {
-    const doc = integratorDoc() as any;
+  it('审批边只能指向人工节点', () => {
+    const doc = mergeDoc() as any;
     doc.nodes.push(
-      { name: 'PM', type: 'hardesk.station.pm', typeVersion: 1, position: [0, 120], parameters: { outputs: ['approve:提交拆解'] } },
-      { name: '拆解闸', type: 'hardesk.gate.decompose', typeVersion: 1, position: [100, 120], parameters: {} },
+      agentNode('经办', { outputs: ['approve:提交验收'] }, [120, 180]),
+      { name: '签字', type: 'hardesk.human', typeVersion: 1, position: [240, 180], parameters: { outputs: ['flow:通过', 'reject:打回'] } },
     );
-    doc.connections['PM'] = { main: [[{ node: '拆解闸', type: 'main', index: 0 }]] };
+    doc.connections['经办'] = { main: [[{ node: '签字', type: 'main', index: 0 }]] };
+    doc.connections['签字'] = { main: [[{ node: '完成', type: 'main', index: 0 }], [{ node: '经办', type: 'main', index: 0 }]] };
     expect(() => parseWorkflowDoc(doc)).not.toThrow();
-    expect(edgeKindsOf(parseWorkflowDoc(doc))['PM']).toEqual({ '0': { kind: 'approve', label: '提交拆解' } });
-    doc.connections['PM'].main = [[{ node: '完成', type: 'main', index: 0 }]];
-    expect(() => parseWorkflowDoc(doc)).toThrow(/main\[0\]\[0\] 指向「完成」，审批边只能指向/);
+    expect(edgeKindsOf(parseWorkflowDoc(doc))['经办']).toEqual({ '0': { kind: 'approve', label: '提交验收' } });
+    doc.connections['经办'].main = [[{ node: '完成', type: 'main', index: 0 }]];
+    expect(() => parseWorkflowDoc(doc)).toThrow(/main\[0\]\[0\] 指向「完成」，审批边只能指向人工节点/);
   });
 
   it('触发只属于进件：进件不得声明 outputs；别的工位声明触发 → 拒', () => {
@@ -241,12 +251,8 @@ describe('类型化出口（批 B）', () => {
     expect(() => parseWorkflowDoc(bad)).toThrow(/main\[0\] 连了 2 根线/);
   });
 
-  it('不禁止环：合并闸→整合→合并闸 的回路原样合法（照 n8n）', () => {
-    expect(collectWorkflowIssues(integratorDoc())).toEqual([]);
-  });
-
   it('一次收集全部问题；parseWorkflowDoc 只抛第一条', () => {
-    const bad = integratorDoc() as any;
+    const bad = mergeDoc() as any;
     node(bad, '合并闸').parameters.outputs = ['pass', 'conflict']; // 两处声明问题
     bad.connections['进件'].main = [[{ node: '施工x', type: 'main', index: 0 }, { node: '完成', type: 'main' }]]; // 一出口两根线 + 悬空目标
     const issues = collectWorkflowIssues(bad);
@@ -268,11 +274,8 @@ describe('保存守卫：在途单工位引用（批 D）', () => {
 
   it('在途单停着的工位被删/改名（旧档有、新档没有）→ 拦并点名短号与指路；工位还在 → 放行', () => {
     const oldDoc = minimal(); // 进件/施工/评审/便签
-    const removed = JSON.parse(JSON.stringify(oldDoc)) as any;
-    removed.nodes = removed.nodes.filter((n: any) => n.name !== '施工');
-    removed.connections['进件'].main = [[{ node: '评审', type: 'main', index: 0 }]];
-    delete removed.connections['施工'];
-    delete removed.connections['评审'];
+    // 新档删掉施工与评审（进件留着不连——进件没有接线完备性检查，最小合法文档）
+    const removed = { name: 'demo', nodes: [{ name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }], connections: {} };
     const issues = collectStationBreakIssues([ref('施工')], oldDoc, parseWorkflowDoc(removed));
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatch(/^工位「施工」/); // 涉事工位名放第一个「」（画布按此定位）
@@ -288,11 +291,7 @@ describe('保存守卫：在途单工位引用（批 D）', () => {
 
   it('既有孤儿不当新阻塞：旧档就没有的引用放行（不替历史买单）；旧档读不了/空引用集也让路', () => {
     const oldDoc = minimal();
-    const removed = JSON.parse(JSON.stringify(oldDoc)) as any;
-    removed.nodes = removed.nodes.filter((n: any) => n.name !== '施工');
-    removed.connections['进件'].main = [[{ node: '评审', type: 'main', index: 0 }]];
-    delete removed.connections['施工'];
-    delete removed.connections['评审'];
+    const removed = { name: 'demo', nodes: [{ name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} }], connections: {} };
     const next = parseWorkflowDoc(removed);
     expect(collectStationBreakIssues([ref('幽灵')], oldDoc, next)).toEqual([]); // 旧档没有=既有孤儿
     expect(collectStationBreakIssues([ref('施工')], null, next)).toEqual([]); // 无旧档无从比对
@@ -325,8 +324,9 @@ describe('校验问题的结构化位置与 Zod 入口', () => {
   });
 
   it('边级问题给出源节点与出口下标；消息里点名了目标就带目标', () => {
-    expect(broken(d => { d.connections['评审']!.main[1] = [{ node: '幽灵', type: 'main', index: 0 }]; })).toEqual([
-      { message: 'connections["评审"].main[1][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里', where: { node: '评审', edge: { source: '评审', outlet: 1, target: '幽灵' } } },
+    // 悬空目标放在进件的出边上（进件没有接线完备性检查，恰好一条问题）；Agent 节点的悬空边还会连带「出口没有连线」
+    expect(broken(d => { d.connections['进件']!.main[0] = [{ node: '幽灵', type: 'main', index: 0 }]; })).toEqual([
+      { message: 'connections["进件"].main[0][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里', where: { node: '进件', edge: { source: '进件', outlet: 0, target: '幽灵' } } },
     ]);
     expect(broken(d => { d.connections['评审']!.main[1] = [{ node: '施工', type: 'main', index: -1 }]; })).toEqual([
       { message: 'connections["评审"].main[1][0].index 须为 ≥0 整数', where: { node: '评审', edge: { source: '评审', outlet: 1 } } },
@@ -356,12 +356,12 @@ describe('校验问题的结构化位置与 Zod 入口', () => {
     expect(ok.success && ok.data.name).toBe('demo');
     const d = minimal() as Doc;
     d.nodes[2]!.typeVersion = 1.5;
-    d.connections['评审']!.main[1] = [{ node: '幽灵', type: 'main', index: 0 }];
+    d.connections['进件']!.main[0] = [{ node: '幽灵', type: 'main', index: 0 }];
     const bad = workflowDocSchema.safeParse(d);
     expect(bad.success).toBe(false);
     expect(!bad.success && bad.error.issues.map(i => [i.path, i.message])).toEqual([
       [['nodes', 2], 'nodes[2]（评审）.typeVersion 须为整数'],
-      [['connections', '评审', 'main', 1], 'connections["评审"].main[1][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里'],
+      [['connections', '进件', 'main', 0], 'connections["进件"].main[0][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里'],
     ]);
   });
 });

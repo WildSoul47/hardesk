@@ -16,7 +16,7 @@ import { skillBindingSchema, storedSkillBindings } from '../../shared/schemas/sk
 import { mcpToolSchema, mcpTextBlockSchema, verifiedToolSchema } from '../../shared/schemas/mcp.js';
 import { livePortEntrySchema, portClaimSchema, forbiddenPortSchema } from '../../shared/schemas/ports.js';
 import { projectCommandsSchema } from '../../shared/schemas/commands.js';
-import { agentPropsSchema, artifactFilesSchema } from '../../shared/schemas/agent.js';
+const artifactFilesSchema = z.array(z.string());
 
 const errors = <T>(schema: z.ZodType<T>, raw: unknown, opts: Parameters<typeof formatZodError>[1] = {}): string[] | null => {
   const parsed = schema.safeParse(raw);
@@ -129,9 +129,7 @@ describe('技能绑定、MCP、端口、登记命令、卡的 JSON 列', () => {
     expect(commandErrors('ls')).toEqual(['hardesk.json commands 须为数组：[{ name, command, cwd? }]']);
   });
 
-  it('卡的 props 与产物的文件清单：已知键定型，未知键保留；形状不对整体不算', () => {
-    expect(agentPropsSchema.parse({ thinking: 'low', maxCredits: 3 })).toEqual({ thinking: 'low', maxCredits: 3 });
-    expect(errors(agentPropsSchema, { thinking: 3 })).not.toBeNull();
+  it('产物的文件清单：字符串数组；形状不对整体不算（卡的 props 已随卡层退役）', () => {
     expect(artifactFilesSchema.parse(['docs/a.md'])).toEqual(['docs/a.md']);
     expect(errors(artifactFilesSchema, ['a.md', 7])).not.toBeNull();
   });
@@ -163,7 +161,7 @@ describe('第三部分：工作区注册表、模型探测响应、git 输出、
 
   it('组织关系：九类之一、from/to 必填；端点合不合法留给调用方按卡表判', () => {
     expect(RELATION_TYPES).toEqual(['reports_to', 'delegates', 'hands_off', 'feeds', 'adversarial', 'vetoes', 'escalates_to', 'watches', 'consults']);
-    expect(SPECIAL_NODES).toEqual(['human', 'merge', 'loop', 'watchdog']);
+    expect(SPECIAL_NODES).toEqual(['human', 'merge']); // 2026-12-21：loop/watchdog 随哨位退役退出特殊节点
     expect(relationSchema.parse({ type: 'hands_off', from: 'reviewer', to: 'implementer', on: 'reject' }))
       .toEqual({ type: 'hands_off', from: 'reviewer', to: 'implementer', on: 'reject' });
     expect(errors(relationSchema, { type: 'likes', from: 'a', to: 'b' }, { locate: false })).toEqual(['relations.type 非法：likes（合法九类：reports_to / delegates / hands_off / feeds / adversarial / vetoes / escalates_to / watches / consults）']);

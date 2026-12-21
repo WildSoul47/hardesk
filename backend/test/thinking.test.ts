@@ -10,8 +10,6 @@ import { collectProjectIssues } from '../workflow-project.js';
 import { AGENT_NODE, agentSpecOf, type WorkflowDoc } from '../workflow.js';
 import type { AgentInline } from '../../shared/schemas/agentDef.js';
 import { pillarSet } from '../ar-config.js';
-import { eq } from 'drizzle-orm';
-import { ROLE_TEMPLATES } from '../hr.js';
 import { TEST_PROVIDER, writeTestProject } from './project-fixture.js';
 
 // 没有内置的缺省供应商：测试自己摆一家（档位声明照 GLM 的 low／high／max）
@@ -107,36 +105,26 @@ describe('Agent 自己选档位', () => {
     expect(pillarSet.safeParse({ arbp: { ...base, thinking: 'ultra' }, coe: base, services: base }).success).toBe(false);
   });
 
-  it('角色模板只带方法：没有写死的模型，也没有思考档位（没有默认厂商）', () => {
-    const templates = Object.values(ROLE_TEMPLATES);
-    expect(templates.length).toBeGreaterThanOrEqual(12);
-    for (const t of templates) {
-      expect(t).not.toHaveProperty('modelRef');
-      expect(t).not.toHaveProperty('props');
-      expect(t.description.length).toBeGreaterThan(0);
-    }
-  });
-
-  it('卡片声明的档位不对：resolveCfg 在入口就报人话（写后校验即拦，PUT 回滚）', async () => {
+  it('Agent 定义的档位不对：保存即拦（agentDefinitionProblems）；供应商的 thinking 段键不是自己的模型 → resolveCfg 拒', async () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-thinking-cfg-'));
     dirs.push(repoRoot);
     mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
-    const card = (thinking: string) => ({ slug: 'writer', name: '写手', role: 'implementer', modelRef: 'glm-5.4', props: { thinking } });
-    // 卡的模型必须先绑到项目供应商上（测试供应商里有 glm-5.4），才轮得到思考档位那道闸
-    writeTestProject(repoRoot, { agents: [card('medium')] });
-    const { resolveCfg } = await import('../config.js');
+    writeTestProject(repoRoot); // 测试供应商里有 glm-5.4，档位声明照 GLM
     const { schemaKeyOfPath, dropPg } = await import('../db/pg.js');
     const key = schemaKeyOfPath(path.join(repoRoot, '.hardesk', 'state.db'));
     try {
-      await expect(resolveCfg(repoRoot)).rejects.toThrow(/agents\.writer\.props\.thinking.*不在模型/);
-      writeTestProject(repoRoot, { agents: [card('low')] });
-      const ok = await resolveCfg(repoRoot);
-      const cards = ok.db.t.agents;
-      expect((await ok.db.d.select({ props: cards.props }).from(cards).where(eq(cards.slug, 'writer')))[0]).toMatchObject({ props: JSON.stringify({ thinking: 'low' }) });
+      const { saveLibraryAgent } = await import('../agents-library.js');
+      const { openDb } = await import('../db.js');
+      const db = await openDb(':memory:');
+      // 档位不是该模型声明过的 → 保存被项目级检查拦下（模型要先绑到项目供应商上）
+      await expect(saveLibraryAgent({ repoRoot, db, patch: { id: 'writer', name: '写手', harness: 'pi', mode: 'implement', model: { id: 'glm-5.4', effort: 'medium' } }, actor: 't', via: 'test' })).rejects.toThrow(/推理强度/);
       // 供应商的 thinking 段同样过闸：键不是自己的模型
-      writeTestProject(repoRoot, { agents: [card('low')],
-        harnesses: { pi: { providers: { test: { ...GLM, models: ['glm-5.4'], thinking: { ghost: ['low'] } } } } } });
+      writeTestProject(repoRoot, {
+        harnesses: { pi: { providers: { test: { ...GLM, models: ['glm-5.4'], thinking: { ghost: ['low'] } } } } },
+      });
+      const { resolveCfg } = await import('../config.js');
       await expect(resolveCfg(repoRoot)).rejects.toThrow(/harnesses\.pi\.providers\.test.*ghost/);
+      await db.close().catch(() => {});
     } finally {
       try { await dropPg(key); } catch { /* 清理尽力而为 */ }
     }

@@ -90,8 +90,8 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
     expect(retryInfos[0].kind).toBe('env');
     expect(readFileSync(path.join(repo, 'roles.ts'), 'utf8')).toContain('SELF_HEAL'); // 第二次合并真落了
     expect((await exec('git', ['rev-parse', 'master'], { cwd: repo })).stdout.trim()).not.toBe(baseBefore); // master 前进
-    expect(await countRows(db, db.t.escalations)).toBe(0); // 无升级
     const task = (await getTask(db, t.id))!;
+    expect(task.status).toBe('awaiting_merge'); // 状态迁移是调用方（签字轨/DAG 收口）的事，wrapper 只管重试
     expect(task.merge_retries).toBe(0); // 成功归零
   }, 60_000);
 
@@ -111,18 +111,18 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
     }
     expect(msg).toContain('主工作树有未提交改动'); // 人话直达
     const task = (await getTask(db, t.id))!;
-    expect(task.status).toBe('escalated'); // 烧满 3 次才升 P2
+    expect(task.status).toBe('awaiting_human'); // 烧满 3 次停下等人（不再升 P2）
     expect(task.merge_retries).toBe(3);
-    const esc = (await db.d.select().from(db.t.escalations))[0]!;
-    expect(esc.severity).toBe('P2');
-    const reason = String(esc.reason);
+    const hold = (await listEvents(db, t.id)).filter(e => e.kind === 'hold').at(-1)!;
+    expect(hold.payload.kind).toBe('merge_failed');
+    const reason = String(hold.payload.reason);
     expect(reason).toContain('环境故障');
-    expect(reason).toContain('重试合并');
+    expect(reason).toContain('主工作树');
     expect(reason).not.toMatch(/resume|打回/);
     expect((await exec('git', ['rev-parse', 'master'], { cwd: repo })).stdout.trim()).toBe(baseBefore); // base 分毫不动
   }, 60_000);
 
-  it('retryTaskMerge：环境故障升级单重跑——合法转移回 awaiting_merge（关升级单+闭环战报），预算归零，合并成功 → merged', async () => {
+  it('retryTaskMerge：环境故障停下的单重跑——回 awaiting_merge（预算归零），合并成功 → merged', async () => {
     const db = await openDb(':memory:');
     const t = await createTask(db, '示例任务', '验收');
     const branch = `hardesk/${t.id.slice(0, 8)}`;
@@ -130,17 +130,16 @@ describe('瞬态合并失败重试（2026-11-13 主树脏挡合并致 P2 升级�
     const cfg = cfgOf(repo);
     await greenAwaitingMerge(db, t.id);
     writeFileSync(path.join(repo, 'roles.ts'), 'export const ROLES = ["pm"];\nexport const LOCAL_EDIT = 1;\n');
-    await expect(mergeAndCloseAsync(db, cfg, t.id)).rejects.toThrow(); // 烧满 → escalated
+    await expect(mergeAndCloseAsync(db, cfg, t.id)).rejects.toThrow(); // 烧满 → 停下等人（merge_failed）
+    expect((await getTask(db, t.id))!.status).toBe('awaiting_human');
     await exec('git', ['checkout', '--', 'roles.ts'], { cwd: repo }); // 环境复原（人处置）
-    const { mergeCommit } = await retryTaskMerge(db, cfg, t.id);
+    const { mergeCommit } = await retryTaskMerge(db, cfg, t.id); // 重试合并也收「合并失败停下的单」
     expect(mergeCommit).toBeTruthy();
     const task = (await getTask(db, t.id))!;
     expect(task.status).toBe('merged');
     expect(task.merge_retries).toBe(0); // 预算归零重跑
     expect(task.merge_commit).toBe(mergeCommit);
     expect(readFileSync(path.join(repo, 'roles.ts'), 'utf8')).toContain('SELF_HEAL'); // 合并真落了
-    const escs = (await db.d.select({ status: db.t.escalations.status }).from(db.t.escalations))[0]!;
-    expect(escs.status).toBe('resolved'); // 离开升级态=升级单闭环
     const notes = (await listEvents(db, t.id)).filter(e => e.kind === 'transition_note');
     expect(notes.some(e => String((e.payload as any).note).includes('重试合并'))).toBe(true); // 重跑留痕
   }, 60_000);
@@ -170,7 +169,7 @@ describe('mergeAndCloseAsync：合并闸预检人话直达签字人', () => {
     expect(msg).toContain(branch);
     expect(msg).toContain('roles.ts'); // 冲突文件清单
     expect(msg).not.toContain('Command failed'); // 非裸 git 错误
-    expect(await taskField(db, t.id, 'status')).toBe('escalated'); // P2 叫人
+    expect(await taskField(db, t.id, 'status')).toBe('awaiting_human'); // 内容冲突停下等人（不再升 P2）
   }, 60_000);
 
   it('主工作树不相交放行：合并成功，transition_note 落「合并预检」日志说明', async () => {
@@ -224,7 +223,7 @@ describe('合并链路的池 checkout 纪律（mergeWithRetry / retryTaskMerge /
         setTimeout(() => samples.push(activeOf(db.schema)), 20); // 退避 sleep 中段
       },
     });
-    expect(r.outcome).toBe('escalated');
+    expect(r.outcome).toBe('held'); // 烧满预算停下等人（不再升级）
     await sleep(60); // 等最后一只 sleep 中段采样落地
     expect(samples.length).toBeGreaterThanOrEqual(4); // 两次重试 × 两个采样点
     expect(samples.every((a) => a === 0)).toBe(true); // 重试环/退避全程零持有

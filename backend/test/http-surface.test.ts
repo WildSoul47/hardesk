@@ -265,13 +265,16 @@ describe('HTTP 层③：错误码到 HTTP 状态的映射', () => {
     expect(malformed.status).toBe(400);
     expect(await json(malformed)).toEqual({ error: '请求体必须是有效的 JSON' });
     // 配置的形状错（schema 层）：同「请求体不符合要求」的回包，errors 里点名到那一项
-    const misshapenConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: '' }] }) });
+    const misshapenConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ checks: 'pnpm typecheck' }) });
     expect(misshapenConfig.status).toBe(400);
-    expect(await json(misshapenConfig)).toMatchObject({ error: '请求体不符合要求', errors: expect.arrayContaining([expect.stringContaining('modelRef')]) });
-    // 形状对、语义错（harness 不在注册表）：写后全链校验不过 → 回滚，服务层的人话原样回出
-    const badConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ agents: [{ slug: 'pm', name: 'PM', role: 'pm', modelRef: 'glm-5.3', harness: 'no-such-harness' }] }) });
+    expect(await json(misshapenConfig)).toMatchObject({ error: '请求体不符合要求', errors: expect.arrayContaining([expect.stringContaining('checks')]) });
+    // 形状对、语义错（relations.json 端点不在库里）：写后全链校验不过 → 回滚，服务层的人话原样回出
+    writeFileSync(path.join(repo, 'relations.json'), JSON.stringify([{ type: 'reports_to', from: 'ghost', to: 'human' }]));
+    const badConfig = await call(base, 'PUT', '/api/p/alpha/config', { role: 'admin', body: JSON.stringify({ baseBranch: 'main' }) });
     expect(badConfig.status).toBe(400);
-    expect((await json(badConfig)).error).toContain('配置校验未过，已回滚未落盘');
+    const badConfigBody = await json(badConfig);
+    expect(badConfigBody.error).toContain('配置校验未过，已回滚未落盘');
+    expect(badConfigBody.error).toContain('ghost');
 
     // tRPC 面的坏 JSON：同样 400，且不带内部细节
     const trpcMalformed = await call(base, 'POST', '/trpc/putWorkflow', { role: 'admin', body: '{"fakeSensitiveMarker":' });

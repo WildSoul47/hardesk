@@ -124,21 +124,20 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       expect((await post('/trpc/harnessKeyPut', { project: 'alpha', env: 'TEST_ONLY', value: 'disposable-test' })).status).toBe(403);
       expect((await data(trpc('identityMe', {}))).projects).toEqual({ alpha: { read: true, approve: true } });
       async function readyTask() {
-        const task = await createTask(a, '需人工裁决', '子单经签字后才出现');
+        const task = await createTask(a, '需人工裁决', '人工签收后才出现');
         await transitionTask(a, task.id, 'planning');
-        await insertEvent(a, task.id, 'decompose_draft', { reason: '拆出一张', subtasks: [{ title: '下一步', acceptanceCriteria: '有结果' }] });
-        await transitionTask(a, task.id, 'awaiting_decompose');
+        await transitionTask(a, task.id, 'awaiting_human');
         return task.id;
       }
       const taskId = await readyTask();
-      expect((await post('/trpc/resolveDecompose', { project: 'beta', id: taskId, action: 'approve' })).status).toBe(403);
-      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: taskId, action: 'approve' })).status).toBe(200);
+      expect((await post('/trpc/resume', { project: 'beta', id: taskId, note: 'x' })).status).toBe(403);
+      expect((await post('/trpc/resume', { project: 'alpha', id: taskId, note: '定向：补 X' })).status).toBe(200); // resume=审批权；带 actor 落 human_decision 审计行
       const eventStream = JSON.stringify(await data(trpc('events', { project: 'alpha', id: taskId })));
       expect(eventStream).toContain('human_decision');
       expect(eventStream).toContain(reviewer.id);
       await identity.setRole(owner, a.schema, reviewer.id, 'member');
       await expect(identity.require(reviewer, 'approve', a.schema)).rejects.toMatchObject({ status: 403 });
-      expect((await post('/trpc/resolveDecompose', { project: 'alpha', id: 'unknown', action: 'approve' })).status).toBe(403);
+      expect((await post('/trpc/resume', { project: 'alpha', id: 'unknown', note: 'x' })).status).toBe(403); // resume=审批权：降级为成员后 403
     } finally {
       for (const server of servers) await new Promise<void>(resolve => server.close(() => resolve()));
       for (const dir of dirs) rmSync(dir, { recursive: true, force: true });

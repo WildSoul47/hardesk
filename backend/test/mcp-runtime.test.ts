@@ -100,7 +100,7 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
         relay: { baseURL, apiKeyEnv: 'TEST_MCP_MODEL_KEY', models: ['relay-model'] },
       } } } }));
       const result = await runHarness({ cwd: repoRoot, bare: true, mcp: run, timeoutMs: 12_000,
-        profile: { name: 'Planner', role: 'planner', domain: 'general', modelRef: 'relay-model' },
+        profile: { name: 'Planner', modelRef: 'relay-model' },
       }, 'Read the provided report.');
       expect(result.text).toBe('Finished the approved report check.');
       expect(turns[0].tools.map(t => t.function.name)).toEqual([name]);

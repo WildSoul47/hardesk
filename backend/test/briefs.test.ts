@@ -1,16 +1,13 @@
-// Slice 2.8（抄 hub briefs/agent_operations/resolvedAt/findStuck）测试：
-// 战报往返与闭环 / 升级单闭环 / human-waiting 卡自动提案 / 执行台账 / 坞位对账 / 归档正交 / tRPC 面的战报与归档。
+// Slice 2.8（抄 hub briefs/agent_operations/resolvedAt/findStuck）测试（2026-12-21 升级单/自动提案退役）：
+// 战报往返与闭环 / 执行台账 / 坞位对账 / 归档正交 / tRPC 面的战报与归档。
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import type { Server } from 'node:http';
 import { eq, isNull, like } from 'drizzle-orm';
+import type { Server } from 'node:http';
 import {
   openDb, DB, insertBrief, listBriefs, resolveBrief, openUrgentBriefs, openBriefExists, autoResolveBriefs,
-  insertEscalation, closeEscalations, recordOp, setSetting, getSetting, proposerResume, syncAgentCards,
+  recordOp, setSetting, getSetting,
 } from '../db.js';
-import { createTask, transitionTask, escalateTask, engineTick, mergeBrief, type EngineAdapter, type TickPolicy } from '../engine.js';
+import { createTask, transitionTask, mergeBrief } from '../engine.js';
 import { parseWorktreeList, auditWorktrees } from '../worktree.js';
 import { callerOf, createTestServer, rest } from './serve-fixture.js';
 import { countRows, patchTask, taskField } from './db-fixture.js';
@@ -49,75 +46,6 @@ describe('战报 briefs 往返与闭环', () => {
     await autoResolveBriefs(db, t1.id, '任务离开升级态');
     expect((await listBriefs(db)).length).toBe(1); // 只剩 t2 的
     expect((await listBriefs(db))[0]!.task_id).toBe(t2.id);
-  });
-});
-
-describe('升级单闭环（D3）', () => {
-  it('escalateTask 写 urgent 战报（P2=info）+ 升级单；resume 后双双闭环', async () => {
-    const db = await memDb();
-    const t = await createTask(db, '示例', '验收');
-    await transitionTask(db, t.id, 'planning');
-    await escalateTask(db, t.id, 'P1', '评审打回超帽\n需要人定向');
-    const esc = await db.d.select().from(db.t.escalations);
-    expect(esc).toHaveLength(1);
-    expect((esc as any[])[0]!.status).toBe('open');
-    const briefs = await listBriefs(db);
-    expect(briefs).toHaveLength(1);
-    expect(briefs[0]!.priority).toBe('urgent');
-    expect(briefs[0]!.title).toContain('[P1]');
-    // 同因再升级不刷屏（去重闸）
-    await transitionTask(db, t.id, 'implementing'); // resume：升级单+该任务战报自动闭环
-    await escalateTask(db, t.id, 'P1', '评审打回超帽\n需要人定向'); // implementing→escalated 再升级
-    expect(await countRows(db, db.t.escalations, eq(db.t.escalations.status, 'open'))).toBe(1);
-    // resume（离开 escalated）
-    await transitionTask(db, t.id, 'implementing');
-    const closed = await db.d.select().from(db.t.escalations).where(eq(db.t.escalations.status, 'resolved'));
-    expect(closed).toHaveLength(2);
-    expect(closed[0]!.resolved_at).toBeTruthy();
-    expect((await listBriefs(db)).length).toBe(0); // 任务级战报随 resume 自动闭环
-    expect(await openUrgentBriefs(db)).toBe(0);
-  });
-
-  it('proposerResume 关军团级升级单（与 pause 对称）', async () => {
-    const db = await memDb();
-    await insertEscalation(db, 'proposals', 'P1', '自主循环熔断');
-    await setSetting(db, 'proposerPaused', '1');
-    await proposerResume(db);
-    const esc = await db.d.select().from(db.t.escalations);
-    expect(esc[0]!.status).toBe('resolved');
-    expect(esc[0]!.resolved_at).toBeTruthy();
-  });
-});
-
-describe('human-waiting（urgent 未决卡自动提案）', () => {
-  function repoWithVision(): string {
-    const repo = mkdtempSync(path.join(tmpdir(), 'hardesk-hw-'));
-    mkdirSync(path.join(repo, '.git'), { recursive: true });
-    writeFileSync(path.join(repo, 'VISION.md'), '# 愿景\n做好工具');
-    return repo;
-  }
-  const policy: TickPolicy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1, proposer: 'proposer', gatekeeper: 'gatekeeper' };
-
-  it('urgent 未决→runPropose 不被调；resolve 后恢复', async () => {
-    const db = await memDb();
-    await syncAgentCards(db, [
-      { slug: 'proposer', name: '提出者', role: 'proposer', modelRef: 'glm-5.3-flash' },
-      { slug: 'gatekeeper', name: '评审', role: 'gatekeeper', modelRef: 'glm-5.3-flash' },
-    ]);
-    const repo = repoWithVision();
-    let calls = 0;
-    const adapter: EngineAdapter = {
-      prepareWorktree: async () => '/wt/x', taskDiff: async () => '', commitWorktree: async () => {},
-      runPropose: async () => { calls += 1; return { proposals: [] }; },
-      runGatekeep: async () => ({ verdict: 'reject', reason: 'YAGNI' }),
-    } as unknown as EngineAdapter;
-    await insertBrief(db, { type: 'error', priority: 'urgent', title: '熔断待处理', summary: 'x' });
-    const r1 = await engineTick(db, adapter, policy, { repoRoot: repo });
-    expect(calls).toBe(0);
-    expect(r1.log.some(l => l.includes('human-waiting'))).toBe(true);
-    await resolveBrief(db, (await listBriefs(db))[0]!.id, 'done');
-    await engineTick(db, adapter, policy, { repoRoot: repo });
-    expect(calls).toBe(1); // 战报决了，提案恢复
   });
 });
 

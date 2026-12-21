@@ -27,6 +27,8 @@ export type HoldKind =
   | 'flow_broken' // 流程文件坏了，或出口没有连到任何节点
   | 'unmerged' // 有未合并的改动却走到了终点
   | 'run_failed' // 执行器没跑完
+  | 'gate_failed' // 闸（自检/复跑/门禁）反复失败，停下等人
+  | 'merge_failed' // 合并失败（内容冲突/环境故障），停下等人
   | 'input_missing' // 要接收的产物还没人交
   | 'command_missing'; // 脚本节点选的命令没有登记
 
@@ -108,11 +110,20 @@ export async function latestHold(db: DbHandle, taskId: string): Promise<{ kind: 
   return { kind: String(last.payload.kind) as HoldKind, reason: String(last.payload.reason ?? ''), missing, station };
 }
 
-/** 任务转入「等人」并记下原因；已经在等人就只追加原因 */
+/** 任务转入「等人」并记下原因；已经在等人就只追加原因。
+ *  合并后收尾阶段（status=merged）的单也允许停下等人：引擎直转 awaiting_human（merged 是终态，
+ *  不经状态机闸）——人工「继续」把它带回执行，收尾节点跑完回到 done 收官（终态恒 merged）。 */
 export async function holdForHuman(db: DbHandle, taskId: string, kind: HoldKind, reason: string, extra: Record<string, unknown> = {}): Promise<void> {
   const task = await getTask(db, taskId);
   if (!task) return;
-  if (task.status !== 'awaiting_human') await transitionTask(db, taskId, 'awaiting_human', reason.slice(0, 500));
+  if (task.status !== 'awaiting_human') {
+    if (task.status === 'merged') {
+      await updateTask(db, taskId, { status: 'awaiting_human' });
+      await insertEvent(db, taskId, 'state_change', { from: 'merged', to: 'awaiting_human', auto: true, note: '合并后收尾节点需要人介入' });
+    } else {
+      await transitionTask(db, taskId, 'awaiting_human', reason.slice(0, 500));
+    }
+  }
   await insertEvent(db, taskId, 'hold', { kind, reason: reason.slice(0, 1000), ...extra });
 }
 

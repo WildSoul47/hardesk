@@ -80,24 +80,21 @@ describe('serve 多项目聚合模式', () => {
     expect(body.error).toContain('/api/p/');
   });
 
-  it('ask 选卡跨项目隔离：alpha 声明的卡在 beta 不存在 → 400（各仓卡表独立）', async () => {
+  it('ask 问库里的 Agent 跨项目隔离：alpha 库里的 Agent 在 beta 不存在 → 404（各仓 agents/ 独立）', async () => {
+    const { saveLibraryAgent } = await import('../agents-library.js');
     const repoA = await gitRepo();
     const repoB = await gitRepo();
-    // 注册模式起服对每仓跑 resolveCfg：声明的卡模型必须在各自项目的供应商列表里（无内置缺省厂商）
-    writeTestProject(repoA, {
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }, { slug: 'pm', name: '大脑', role: 'pm', modelRef: 'glm-5.4' }],
-      pm: 'pm',
-    });
-    writeTestProject(repoB, {
-      agents: [{ slug: 'planner', name: '规划', role: 'planner', modelRef: 'glm-5.3-flash' }],
-    });
+    writeTestProject(repoA);
+    writeTestProject(repoB);
+    const adb = await openDb(path.join(repoA, '.hardesk', 'state.db'));
+    await saveLibraryAgent({ repoRoot: repoA, db: adb, patch: { id: 'brain', name: '大脑', harness: 'pi', mode: 'ask', model: { id: 'glm-5.4' } }, actor: 't', via: 'test' });
     const fake = { ask: async () => ({ answer: '答', spawn: {} }) };
     const { s } = await boot([{ name: 'alpha', repoRoot: repoA }, { name: 'beta', repoRoot: repoB }], fake);
     const c = callerOf(s);
-    const ok = await rest(c.ask({ project: 'alpha', q: '?', slug: 'pm' }));
+    const ok = await rest(c.ask({ project: 'alpha', q: '?', agentId: 'brain' }));
     expect(ok.status).toBe(200);
-    const cross = await rest(c.ask({ project: 'beta', q: '?', slug: 'pm' }));
-    expect(cross.status).toBe(400); // beta 无此卡（各仓 hardesk.json 独立）
+    const cross = await rest(c.ask({ project: 'beta', q: '?', agentId: 'brain' }));
+    expect(cross.status).toBe(404); // beta 库里没有这份 Agent（各仓 agents/ 独立）
   });
 
   it('无注册表=单仓模式，board 不带 project 直达', async () => {

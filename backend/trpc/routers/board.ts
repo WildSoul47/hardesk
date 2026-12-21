@@ -1,22 +1,23 @@
-// tRPC 看板与查询面（批 2 从 router.ts 拆出；21 个 procedure，名字与行为逐字保留）。
+// tRPC 看板与查询面（批 2 从 router.ts 拆出）。
 // 批 2 的两处语义合并：ports 走 3 秒机器级快照缓存；projects 对管理员返回全量 registry（原 REST GET /api/projects 同语义）。
 // 批 5（2026-12-19）REST 收口后，这里是看板与查询面的唯一实现。
+// 2026-12-21：agents(卡表)/proposals/proposer/hrProposals/decompose 随老开发线退役；
+// legion 改读 Agent 库（agents/*.json 清单 + relations.json 关系）。
 import { t, bad, contract, contractSync, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../../../shared/schemas/common.js';
 import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../../../shared/schemas/board.js';
 import { relationsSaveInput } from '../../../shared/schemas/relations.js';
-import { desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { desc, isNotNull, sql } from 'drizzle-orm';
 import {
-  listAgents, listProposals, proposerStatus, listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
+  listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
 } from '../../db.js';
-import { latestDecomposeDraft } from '../../engine.js';
 import { boardJson, statsJson, digestJson, buildGitGraph, fullId, creditsOf, portsSnapshot } from '../../serve.js';
 import { listWorkflowView, readWorkflowView } from '../../workflow-files.js';
-import { loadSkills, normalizeBindings } from '../../skills.js';
+import { loadSkills } from '../../skills.js';
 import { parseKnowledge, searchKnowledge } from '../../knowledge.js';
-import { latestHrProposals } from '../../hr.js';
 import { classifyPort } from '../../ports.js';
-import { readRelationsFile, writeRelationsFile } from '../../relations.js';
+import { readRelationsFile, writeRelationsFile, legalEndpointsOf, parseRelations } from '../../relations.js';
+import { listLibraryAgents } from '../../agents-library.js';
 import { resolveCfg } from '../../config.js';
 import { refreshConfigTarget } from '../../config-write.js';
 import { ContractError } from '../../contract-error.js';
@@ -25,24 +26,25 @@ import type { WorkspaceEntry } from '../../workspace.js';
 export function boardProcedures(core: TrpcCore) {
   const { open, deps } = core;
   return {
-    // —— 查询面（21）————————————————————————————————————
+    // —— 查询面 ————————————————————————————————————
     board: t.procedure
       .input(boardInput)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         return boardJson(proj.db, input.archived ?? false);
       }),
-    agents: t.procedure
-      .input(projectOnly)
-      .query(async ({ ctx, input }) => {
-        const { proj } = await open(ctx.viewer, 'read', input.project);
-        return listAgents(proj.db);
-      }),
+    /** 军团阵容（2026-12-21 改读 Agent 库）：agents=库清单（坏文件单列 broken），relations=项目根 relations.json
+     *  解析后的关系（缺文件=空），warnings=坏库文件等告警。 */
     legion: t.procedure
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        return { cards: await listAgents(proj.db), ...(proj.legion ?? { relations: [], defaultsApplied: true, warnings: ['未解析'] }) };
+        return contract(async () => {
+          const library = await listLibraryAgents(proj.cfg.repoRoot, proj.db);
+          const { ids, warnings } = await legalEndpointsOf(proj.cfg.repoRoot, proj.db);
+          const { relations } = parseRelations(readRelationsFile(proj.cfg.repoRoot), ids, warnings);
+          return { agents: library.agents, broken: library.broken, relations, warnings };
+        });
       }),
     /** 军团关系读写（2026-12-20 项目化）：relations.json 在项目根，读=管理权（与 hardesk.json 的 config 同级卡），
      *  写走 writeRelationsFile 产道（备份 → 写 → 全链校验 → 失败回滚），过了就就地刷新 ctx（画布叠加重拉即生效）。 */
@@ -66,7 +68,7 @@ export function boardProcedures(core: TrpcCore) {
           }
           // 写后全链（与 putConfig 同一道 resolveCfg 闸），过了就就地刷新 ctx——legion 叠加图下一次拉取即生效
           refreshConfigTarget(proj, await resolveCfg(proj.cfg.repoRoot));
-          return { saved: true as const, relations: legion.relations, defaultsApplied: legion.defaultsApplied, warnings: legion.warnings };
+          return { saved: true as const, relations: legion.relations, warnings: legion.warnings };
         });
       }),
     stats: t.procedure
@@ -79,19 +81,7 @@ export function boardProcedures(core: TrpcCore) {
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        return digestJson(proj.db, proj.policy?.pm);
-      }),
-    proposals: t.procedure
-      .input(projectOnly)
-      .query(async ({ ctx, input }) => {
-        const { proj } = await open(ctx.viewer, 'read', input.project);
-        return { entries: await listProposals(proj.db, 50) };
-      }),
-    proposer: t.procedure
-      .input(projectOnly)
-      .query(async ({ ctx, input }) => {
-        const { proj } = await open(ctx.viewer, 'read', input.project);
-        return proposerStatus(proj.db);
+        return digestJson(proj.db);
       }),
     knowledge: t.procedure
       .input(knowledgeInput)
@@ -135,13 +125,10 @@ export function boardProcedures(core: TrpcCore) {
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         const skills = loadSkills(proj.cfg.repoRoot);
-        const cards = await listAgents(proj.db);
-        const byId = new Map(skills.map(s => [s.identifier, s]));
-        const bindings = cards.flatMap(card => normalizeBindings(card.skills).map(b => ({ card: card.slug, ...b })));
         return {
           skills: skills.map(s => ({ identifier: s.identifier, name: s.name, description: s.description, resources: s.resources })),
-          bindings,
-          pool: [...new Set(bindings.filter(b => b.mode !== 'disabled').map(b => b.identifier))].filter(id => byId.has(id)),
+          bindings: [],
+          pool: skills.map(s => s.identifier),
         };
       }),
     opsInsights: t.procedure
@@ -193,22 +180,6 @@ export function boardProcedures(core: TrpcCore) {
           forbidden: ledger.forbidden,
           ...(ledger.warning ? { warning: ledger.warning } : {}),
         };
-      }),
-    hrProposals: t.procedure
-      .input(projectOnly)
-      .query(async ({ ctx, input }) => {
-        const { proj } = await open(ctx.viewer, 'read', input.project);
-        return { entries: await latestHrProposals(proj.db) };
-      }),
-    decompose: t.procedure
-      .input(byIdInput)
-      .query(async ({ ctx, input }) => {
-        const { proj } = await open(ctx.viewer, 'read', input.project);
-        const id = await fullId(proj.db, input.id);
-        if (!id) bad(`找不到任务 ${input.id}`);
-        const tk = proj.db.t.tasks;
-        const [task] = await proj.db.d.select({ id: tk.id, title: tk.title, status: tk.status }).from(tk).where(eq(tk.id, id));
-        return { task, draft: await latestDecomposeDraft(proj.db, id) };
       }),
     events: t.procedure
       .input(byIdInput)
