@@ -38,8 +38,8 @@ describe('Pi planningOnly', () => {
   it.each([
     { profile: { ...profile, harness: 'dsh' } },
     { profile: { ...profile, harness: 'unknown' } },
-    { tools: 'read' as const },
-    { tools: 'write' as const },
+    { tools: ['read'] },
+    { tools: ['write'] },
     { mcp: { tools: [], call: vi.fn() } },
     { attachFiles: [] },
     { attachFiles: ['notes.md'] },
@@ -93,7 +93,7 @@ describe('Pi planningOnly', () => {
       queueMicrotask(() => callback(null, stdout, ''));
       return { pid: 123, exitCode: 0, stdin };
     });
-    const result = await runHarness({ cwd, repoRoot, profile, planningOnly: true, tools: 'none', timeoutMs: 12_345 }, prompt);
+    const result = await runHarness({ cwd, repoRoot, profile, planningOnly: true, tools: [], timeoutMs: 12_345 }, prompt);
     expect(stdin.end).toHaveBeenCalledWith(prompt);
     expect(result).toMatchObject({ text: 'a plan', usage: { input: 5, output: 2 }, spawn: { pid: 123, exitCode: 0 } });
     expect(() => readFileSync(path.join(piDir, 'models.json'))).toThrow();

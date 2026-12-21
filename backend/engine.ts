@@ -19,15 +19,17 @@ import {
 } from './db.js';
 import {
   RepoConfig, ensureTaskWorktree, mergeTaskBranch, runCheckCommands, taskDiff, commitTaskWork, classifyMergeFailure,
-  runProjectCommand, worktreeHead, diffSince, taskHasUnmergedChanges, taskWorktreePath, type TaskMergeResult, type MergeFailureKind,
+  runProjectCommand, worktreeHead, diffSince, taskHasUnmergedChanges, taskWorktreePath, git, discardMemoryChanges, type TaskMergeResult, type MergeFailureKind,
 } from './worktree.js';
 import { acquireMergeLease, MergeInProgressError } from './merge-lock.js';
 import { createHarness, type HarnessKind } from './harness/adapter.js';
+import type { Roles } from './harness/roles.js';
+import { commitMemoryStores, mountMemoryStores } from './memory-stores.js';
 import { evaluateMergeTier } from './risk.js';
-import { loadSkills, pinnedSkillPrompt, modePrompt } from './skills.js';
+import { loadSkills, modePrompt, resolveSkillMounts, type ResolvedSkillMount } from './skills.js';
 import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, humanSpecOf, stepChangesName, type WorkflowDoc } from './workflow.js';
 import { resolveNodeAgent } from './workflow-project.js';
-import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, type AgentDefinition } from '../shared/schemas/agentDef.js';
+import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, effectiveBuiltinTools, PI_TOOL_NAMES, WRITE_TOOLS, type AgentDefinition } from '../shared/schemas/agentDef.js';
 import { openMcpRun } from './mcp.js';
 import { readProjectCommands } from './config.js';
 import {
@@ -379,10 +381,13 @@ export function agentProfileOf(nodeName: string, agent: AgentDefinition): Harnes
   };
 }
 
-/** 行为档推出的工具预设怎么落到执行器上：没带内置工具集＝不带工具；plan／ask＝只读；auto／implement＝读写 */
-export function presetToolsOf(agent: AgentDefinition): 'none' | 'read' | 'write' {
-  if (builtinEntryOf(agent) === undefined) return 'none';
-  return agent.mode === 'plan' || agent.mode === 'ask' ? 'read' : 'write';
+/** 这个 Agent 这次的工作方式与工具：行为档出预设，再按逐工具开关与审批算出实际放行的（effectiveBuiltinTools）。
+ *  返回工作方式（给提示词与超时用）、放行的执行器工具名、没放行等人批准的。grantedTool＝人刚批准的那一个。 */
+export function toolsOf(agent: AgentDefinition, grantedTool?: string | null): { access: 'none' | 'read' | 'write'; allowed: string[]; withheld: { name: string }[] } {
+  const { allowed, withheld } = effectiveBuiltinTools(agent, grantedTool);
+  const names = allowed.flatMap(tool => PI_TOOL_NAMES[tool]);
+  const writes = allowed.some(tool => WRITE_TOOLS.includes(tool));
+  return { access: names.length === 0 ? 'none' : writes ? 'write' : 'read', allowed: names, withheld: withheld.map(name => ({ name })) };
 }
 
 // —— Slice 3a：工作流=执行真相（DAG 遍历）——
@@ -778,18 +783,59 @@ async function doEngineTick(db: DbHandle, adapter: EngineAdapter, policy?: TickP
   return result;
 }
 
+/** 记忆库写回（规格 03 §6、06 章）：把任务工作区里可写挂载的改动拷回项目库、逐文件记一条版本（memory_versions），
+ *  再在主仓当前分支落一个只含这些路径的提交——工作区里别的改动与暂存一律不碰。
+ *  Hardesk 独有的一条：记忆不走任务分支的合并闸——交付了就回项目库，任务后来被打回也不收回；工作区里 memory/ 下的
+ *  改动随即收回（discardMemoryChanges），所以任务分支里没有记忆文件，两个任务先后写同一个记忆文件也不会在合并时冲突。
+ *  任何一步失败都不影响这次交付本身：记一条备注给人看（版本已经记下的不会丢）。 */
+async function writeBackMemory(db: DbHandle, repoRoot: string, worktreePath: string, taskId: string, station: string, agent: AgentDefinition): Promise<void> {
+  const writable = agent.memory.filter(m => m.access === 'read_write');
+  try {
+    const written = await commitMemoryStores(repoRoot, db, worktreePath, writable, { taskId, actor: agent.id });
+    if (!written.length) return;
+    const label = written.map(w => `${w.store}/${w.path} 第 ${w.version} 版`).join('、');
+    await insertEvent(db, taskId, 'transition_note', { note: `记忆库写回：${label}` });
+    const commit = await commitMemoryPaths(repoRoot, written.map(w => `memory/${w.store}/${w.path}`), `memory: ${label} [task:${taskId}]`);
+    if (commit.note) await insertEvent(db, taskId, 'transition_note', { note: `${commit.note}（${station}；${label}）` });
+  } catch (err) {
+    await insertEvent(db, taskId, 'transition_note', { note: `记忆库写回失败（${station}）：${messageOf(err)}` });
+  }
+}
+
+/** 只把给定的相对路径（用 '/' 分隔，与 git 的写法一致）提交到主仓当前分支。不算事、静默跳过的三种：主仓不是 git 仓库；
+ *  路径全被项目的 .gitignore 挡掉（记忆库进不进仓库由项目自己决定）；路径上没有可提交的变化。git 拒绝＝照实返回一句原因。 */
+export async function commitMemoryPaths(repoRoot: string, relPaths: string[], message: string): Promise<{ committed: string | null; note: string | null }> {
+  const none = { committed: null, note: null };
+  if (!existsSync(path.join(repoRoot, '.git'))) return none;
+  try {
+    const ignored = new Set((await git(['check-ignore', '--', ...relPaths], { cwd: repoRoot }).catch(() => ({ stdout: '' }))).stdout.split('\n').filter(Boolean));
+    const paths = relPaths.filter(p => !ignored.has(p));
+    if (!paths.length) return none;
+    await git(['add', '--', ...paths], { cwd: repoRoot });
+    try {
+      await git(['diff', '--cached', '--quiet', '--', ...paths], { cwd: repoRoot });
+      return none;
+    } catch { /* 有差异走提交 */ }
+    const out = await git(['commit', '-m', message, '--', ...paths], { cwd: repoRoot, timeout: 30_000 });
+    const sha = /[[\s]([0-9a-f]{7,40})\]/.exec(out.stdout)?.[1] ?? null;
+    return { committed: sha, note: null };
+  } catch (err) {
+    return { committed: null, note: `记忆库文件已写回项目，但没有提交进仓库（${messageOf(err).slice(0, 300)}）` };
+  }
+}
+
 export interface RealAdapterOpts {
   db: DbHandle;
   cfg: RepoConfig;
   /** M11：执行器选择（全局；Agent 定义的 harness 字段逐节点生效）。缺省=pi */
   harness?: HarnessKind;
+  /** 执行原语（测试注入假的；缺省＝真执行器） */
+  roles?: Roles;
 }
 
 /** 生产适配器：harness 层（可插拔：pi / dsh 双轨）。 */
-export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapter {
-  const roles = createHarness(harness ?? 'pi', { repoRoot: cfg.repoRoot });
-  // 技能库一次装载全适配器共用（pinned 正文 + 模式档提示拼进 systemPrompt）
-  const skillsCache = loadSkills(cfg.repoRoot);
+export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOpts): EngineAdapter {
+  const roles = injected ?? createHarness(harness ?? 'pi', { repoRoot: cfg.repoRoot });
   // 台账轨道盖章 + 本节点技能 id 显形
   const track = harness ?? 'pi';
   const rec = (taskId: string | null, stage: string, usage: { input: number; output: number }, opts: Parameters<typeof recordOp>[4] = {}) =>
@@ -800,38 +846,90 @@ export function realAdapter({ db, cfg, harness }: RealAdapterOpts): EngineAdapte
       const spec = agentSpecOf(node);
       const task = (await getTask(db, args.taskId))!;
       const wtPath = taskWorktreePath(cfg, args.taskId);
-      const writes = agentWritesWorkspace(agent);
-      const tools = presetToolsOf(agent);
-      // 可改工作区的节点必须有任务自己的工作区；只读／不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
+      const { access, allowed, withheld } = toolsOf(agent, args.grantedTool);
+      const withheldMcp: { name: string }[] = []; // 没放行等人批准的 MCP 工具（逐工具审批）
+      const tools = access;
+      // 能不能改工作区按这次实际放行的工具算（逐工具开关可能把一个 implement 的 Agent 的写工具关掉）
+      const writes = allowed.some(t => t === 'write' || t === 'edit' || t === 'bash');
+      // 可改工作区的节点、挂了记忆库的节点必须在任务自己的工作区里跑（记忆库拷进去才谈得上写回与记版本——在主仓里
+      // 跑等于直接改项目库）；只读／不带工具的节点看任务工作区（看得到上游的改动），没有就看主仓
       let cwd = cfg.repoRoot;
-      if (writes) {
+      if (writes || agent.memory.length > 0) {
         const wt = await ensureTaskWorktree(cfg, args.taskId);
         await updateTask(db, args.taskId, { branch: wt.branch });
         cwd = wt.path;
       } else if (task.branch && existsSync(wtPath)) {
         cwd = wtPath;
       }
-      // 行为档推出的工具预设生效（auto／implement＝读写都开；plan／ask＝只读；没带内置工具集＝不带工具）。
-      // 逐工具的开关与审批、技能版本、模型参数透传、记忆挂载四样字段上都有、执行上还没接通（界面如实标、不拦保存）。
-      const bindings = agent.skills.filter(s => s.mode !== 'disabled' && s.mode !== 'auto').map(s => ({ identifier: s.id, mode: (s.mode ?? 'pinned') as 'pinned' }));
-      const systemPrompt = [agent.system, pinnedSkillPrompt(skillsCache, bindings), modePrompt(agent.mode)].filter(Boolean).join('\n\n');
+      const notRun = (what: string, err: unknown): AgentNodeRun => ({ outcome: { kind: 'failed', reason: `${what}：${messageOf(err)}` }, usage: { input: 0, output: 0 } });
+      // 工具：行为档出预设，逐工具开关与审批照 Agent 定义生效（always_ask 的这次不放行，Agent 申请、人批准后放行那一个）。
+      // 技能（规格 03 §5）：钉住的（mode 省略＝钉住）正文全文进系统提示词；钉了具体版本的取项目库里的快照（摘牌也拿得到），
+      // 跟随最新的取现文件。技能池（mode=auto）的目录交给执行器按需取用（Pi 的 --skill）。disabled 的不挂。
+      // 解析不了（钉住的版本没记录过、技能不在库里）＝这一步跑不了，停下等人并说明——不带着残缺的技能硬跑。
+      let mounts: ResolvedSkillMount[] = [];
+      try {
+        mounts = await resolveSkillMounts(cfg.repoRoot, db, agent.skills.filter(s => s.mode !== 'disabled'));
+      } catch (err) {
+        return notRun('技能挂载解析不了', err);
+      }
+      const pinnedSkillText = mounts.filter(m => m.mode !== 'auto').map(m => {
+        // 参考材料只对「跟随最新」的有意义（钉了旧版的，物化副本里只有 SKILL.md）；取自技能库的现文件
+        const materials = loadSkills(cfg.repoRoot).find(s => s.identifier === m.id && s.version === m.version)?.resources ?? [];
+        const listing = materials.length ? `\n（参考材料在 ${m.dir} 里：${materials.join('、')}——需要时自己去读）` : '';
+        return `## 技能：${m.name}（第 ${m.version} 版）\n${m.text}${listing}`;
+      }).join('\n\n');
+      const skillDirs = mounts.filter(m => m.mode === 'auto').map(m => m.dir);
+      // 记忆库挂载（规格 03 §6）：会话开始把项目里的库拷进任务工作区的 memory/<store>/，Agent 用普通文件工具读写；
+      // instructions 进系统提示词。交付后可写挂载的改动写回项目库并记版本（见下面的写回）。
+      if (agent.memory.length) {
+        try {
+          await mountMemoryStores(cfg.repoRoot, cwd, agent.memory);
+        } catch (err) {
+          return notRun('记忆库挂载不了', err);
+        }
+      }
+      const memoryText = agent.memory.length ? [
+        '【记忆库】',
+        ...agent.memory.map(m => `- 「${m.store}」挂载在工作区的 memory/${m.store}/（${m.access === 'read_write' ? '可读写' : '只读——不要修改里面的文件'}）${m.instructions ? `：${m.instructions}` : ''}`),
+        ...(agent.memory.some(m => m.access === 'read_write') ? ['可读写的库：把这次值得以后记住的事写进去（新建或修改 markdown 文件），要在交付之前写好——交付后引擎把改动写回项目并记版本，交付之后写的不会带走。'] : []),
+      ].join('\n') : '';
+      const systemPrompt = [agent.system, pinnedSkillText, memoryText, modePrompt(agent.mode)].filter(Boolean).join('\n\n');
+      // MCP：Agent 工具里引用的已登记服务器（每次派发前复核选择／启用／核准，见 mcp.ts）；与内置工具可以并存。
+      // MCP 工具的逐工具开关与审批：与内置工具同一套规则——这里按条目里的 configs 筛。先开 MCP 再拼提示词：
+      // 被筛下等人批准的 MCP 工具要和内置的一样列进「需要批准才能用的工具」。
+      const mcpIds = agentMcpServers(agent);
+      const mcp = mcpIds.length
+        ? await openMcpRun(db, async () => mcpIds, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }),
+          (serverId, tool) => {
+            const entry = agent.tools.find((t): t is Extract<typeof t, { type: 'mcp' }> => t.type === 'mcp' && t.server === serverId);
+            const cfg = (entry?.configs ?? []).find(c => c.name === tool.name);
+            if (cfg?.enabled === false) return false;
+            if (cfg?.permission_policy?.type === 'always_ask' && args.grantedTool !== tool.name) {
+              withheldMcp.push({ name: tool.name });
+              return false;
+            }
+            return true;
+          })
+        : undefined;
       const prompt = agentNodePrompt({
         task: { id: args.taskId, title: args.title, acceptanceCriteria: args.acceptanceCriteria },
         nodeName: node.name, systemPrompt, instruction: spec.instruction, tools,
         outlets: args.outlets, delivers: spec.delivers, inputs: args.inputs, rework: args.rework,
         humanNotes: args.humanNotes, previous: args.previous, reminder: args.reminder,
+        withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool,
       });
-      // MCP 只在不带内置工具时挂（执行现状，界面照实标了）；带了内置工具又选了 MCP：这次不挂，记一笔说明
-      const mcpIds = agentMcpServers(agent);
-      const mcp = tools === 'none' && mcpIds.length
-        ? await openMcpRun(db, async () => mcpIds, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }))
-        : undefined;
-      if (tools !== 'none' && mcpIds.length) {
-        await insertEvent(db, args.taskId, 'node_result', { node: node.name, note: `MCP「${mcpIds.join('、')}」这次没有挂上：带内置工具时暂不能同时挂 MCP（未接通）` });
-      }
       const t0 = Date.now();
-      const r = await roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools, mcp });
+      const r = await roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools: allowed, skillDirs, withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool, mcp });
       const o = r.outcome;
+      for (const notice of r.notices ?? []) await insertEvent(db, args.taskId, 'transition_note', { note: notice });
+      // 记忆库写回：这一轮正常收口（交付、提问、申请工具、没交付块）之后，把可写挂载里新增或有变的文件写回项目库并记版本；
+      // 执行器没跑完（超时、供应商故障）不写回——进程可能半路被掐，文件写没写完说不清。只读挂载从不写回。
+      if (agent.memory.some(m => m.access === 'read_write') && o.kind !== 'failed') {
+        await writeBackMemory(db, cfg.repoRoot, cwd, args.taskId, node.name, agent);
+      }
+      // 记忆库不走任务分支：这一轮写回了（或不写回）之后，工作区里 memory/ 下的改动——拷进来的、Agent 改的——全部收回。
+      // 下一个节点要用，开跑时会从项目库重新挂载。
+      if (agent.memory.length) await discardMemoryChanges(cwd);
       await insertEvent(db, args.taskId, 'pi_spawn', { role: 'agent', station: node.name, agent: agent.id, ...r.spawn });
       await rec(args.taskId, 'agent', r.usage, {
         modelRef: agent.model.id, harness: agent.harness, agentId: agent.id, durationMs: Date.now() - t0, ok: o.kind === 'deliver',
@@ -1007,6 +1105,39 @@ export async function createTask(db: DbHandle, title: string, acceptanceCriteria
 // 签收=人工节点的通过/打回（整笔单事务＋行锁）；继续=停下的任务回到执行，
 // 停在通用节点上的留在原节点、说明作为《人工说明》交给它。任何人工决定之后回退次数重新计数。
 // ---------------------------------------------------------------------------
+
+/** 工具审批：Agent 申请用一个没放行的工具（permission_policy: always_ask），人批准或拒绝。
+ *  批准：记一条批准事件——节点重跑时放行那一个工具，跑完（记了节点结果）即失效，不记住；任务回到执行中，下一拍重跑该节点。
+ *  拒绝：意见（可选）作为《人工说明》交给节点，任务回到执行中，节点不带那个工具重跑。
+ *  只对「因工具待批停下」的任务有效；并发审批由任务行锁串行化。 */
+export async function resolveToolApproval(
+  db: DbHandle, taskId: string, action: 'approve' | 'reject', note: string, repoRoot?: string, actor?: HumanActor,
+): Promise<{ task: TaskRow; outcome: 'approved' | 'rejected' }> {
+  return db.d.transaction(async (tx) => {
+    const tdb = txHandle(db, tx);
+    await tx.execute(sql`select id from ${db.t.tasks} where id = ${taskId} for update`);
+    const task = await getTask(tdb, taskId);
+    if (!task) throw new Error(`任务不存在：${taskId}`);
+    if (task.status !== 'awaiting_human') throw new Error(`只有「等人」状态可以审批工具（当前 ${task.status}）`);
+    const hold = await latestHold(tdb, taskId);
+    if (!hold || hold.kind !== 'tool_approval') throw new Error(`当前停下的原因不是工具待批（${hold?.kind ?? '未知'}）`);
+    const rows = await listEvents(tdb, taskId, 'hold');
+    const last = rows[rows.length - 1];
+    const tool = typeof last?.payload.tool === 'string' ? last.payload.tool : '';
+    const station = task.station ?? null;
+    if (actor) await recordHumanDecision(tdb, taskId, action === 'approve' ? 'tool_approve' : 'tool_reject', actor, { station, tool });
+    await insertEvent(tdb, taskId, 'tool_approval', { station, tool, decision: action });
+    await insertEvent(tdb, taskId, 'loop_reset', { reason: '人工决定后回退次数重新计数' });
+    if (action === 'reject' && note.trim() && station) {
+      const art = await insertArtifact(tdb, { taskId, name: HUMAN_NOTE_ARTIFACT, kind: 'doc', producer: null, content: `未批准使用工具「${tool}」：${note.trim().slice(0, 7800)}` });
+      await insertEvent(tdb, taskId, 'node_input', { node: station, artifactId: art.id });
+    }
+    const why = action === 'approve' ? `人工批准「${station ?? '?'}」使用工具「${tool}」（只这一步有效）` : `人工拒绝「${station ?? '?'}」使用工具「${tool}」${note.trim() ? `：${note.trim().slice(0, 300)}` : ''}`;
+    await transitionTask(tdb, taskId, 'implementing', why);
+    await autoResolveBriefs(tdb, taskId, why);
+    return { task: (await getTask(tdb, taskId))!, outcome: action === 'approve' ? 'approved' : 'rejected' };
+  });
+}
 
 /** 「继续」：等人/升级的单回到执行中。停在通用节点上的留在原节点（说明交给它）；
  *  停在闸/终点的留在原地（下一拍重跑闸）；停在升级位的沿它的传递出口继续走流程。

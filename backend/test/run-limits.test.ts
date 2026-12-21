@@ -109,7 +109,7 @@ describe('自动重试（limits.maxRetries）', () => {
     return { roles: makeRoles(runs, 'pi'), seen, calls: () => calls };
   }
   const run = (roles: ReturnType<typeof makeRoles>, limits?: { maxCredits?: number; maxRetries?: number }) =>
-    roles.agentNode({ prompt: '写', cwd: tmpdir(), tools: 'none', profile: { name: '写手', modelRef: 'm', ...(limits ? { limits } : {}) } });
+    roles.agentNode({ prompt: '写', cwd: tmpdir(), tools: [], profile: { name: '写手', modelRef: 'm', ...(limits ? { limits } : {}) } });
 
   it('不写＝不自动重试：没跑完一次就交回（现有行为不变）', async () => {
     const f = flaky(9, () => stop('模型调用未完成'));

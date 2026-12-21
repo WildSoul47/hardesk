@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { t, bad, contract, fail, type TrpcCore } from '../base.js';
 import { byIdInput } from '../../../shared/schemas/common.js';
 import {
-  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, addMaterialsInput,
+  askInput, fileTaskInput, idNoteInput, signoffInput, resolveBriefInput, addMaterialsInput, toolApproveInput,
 } from '../../../shared/schemas/tasks.js';
 import {
   TERMINAL_STATUSES, parseIntakeMaterials, getTask, insertArtifact, latestArtifact, INTAKE_PRODUCER,
@@ -12,7 +12,7 @@ import {
 } from '../../db.js';
 import {
   createTask, agentProfileOf, resumeTask, mergeAndCloseAsync, retryTaskMerge, resolveSignoff,
-  transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas,
+  transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas, resolveToolApproval,
 } from '../../engine.js';
 import { collectProjectIssues } from '../../workflow-project.js';
 import { resolveAgentVersion } from '../../agents-library.js';
@@ -68,6 +68,16 @@ export function tasksProcedures(core: TrpcCore) {
         if (!materials.ok) bad(materials.error);
         const tk = await createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials);
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
+      }),
+    /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */
+    toolApprove: t.procedure
+      .input(toolApproveInput)
+      .mutation(async ({ ctx, input }) => {
+        const { proj, viewer } = await open(ctx.viewer, 'approve', input.project);
+        const id = await fullId(proj.db, input.id);
+        if (!id) bad('找不到任务');
+        const r = await resolveToolApproval(proj.db, id, input.action, input.note ?? '', proj.cfg.repoRoot, judgeOf(viewer, proj));
+        return { id: r.task.id, status: r.task.status, outcome: r.outcome };
       }),
     /** 补交材料（批 2 新 procedure，取代已删 REST POST /tasks/:id/materials）：任务因缺进件材料停下时补上；
      *  这次停下列出的缺项都齐了，就从停下的节点继续。权限=file（成员级）。 */

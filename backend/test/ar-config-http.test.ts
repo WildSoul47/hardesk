@@ -4,6 +4,8 @@
 // 跨站写入被拒属 HTTP 层，归 http-surface.test.ts。
 // 支柱模型的项目供应商走真路径：临时仓根写 hardesk.json（readProjectHarnessConfig 读它）——
 // 「供应商没了」这类运行条件变化也用改文件模拟，与生产改配置同效。
+// 2026-12-21 起三支柱各是库里一份带版本的 Agent：三份先经真产道 saveLibraryAgent 存进临时仓的 agents/，
+// 草稿只存库引用，启用把验证过的版本钉进 enabled；解析走真 resolver（项目库 + agents/ 文件）。
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,10 +13,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTRPCProxyClient, httpBatchLink } from '@trpc/client';
 import { makeIdentity, type Viewer } from '../auth.js';
-import { openDb } from '../db.js';
+import { openDb, type DB } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { createHardeskServer } from '../serve.js';
 import { createArConfigStore, type ArConfigPort, type ArConfigStore } from '../ar-config.js';
+import { saveLibraryAgent } from '../agents-library.js';
 import type { ArRun } from '../ar.js';
 import type { AppRouter } from '../trpc/router.js';
 import { callerOf, rest } from './serve-fixture.js';
@@ -26,6 +29,7 @@ const relayKeyEnv = 'HARDESK_PI_KEY_RELAY_TEST'; // hardesk.json 里 relay 供�
 const servers: Server[] = [];
 let app: Server;
 let base: string;
+let db: DB;
 let port: ArConfigPort;
 let store: ArConfigStore;
 const checked: { role: string; model: string }[] = [];
@@ -34,6 +38,17 @@ const checkRun: ArRun = async (role, _input, pillar) => {
   checked.push({ role, model: pillar.modelRef });
   if (role === failRole) throw new Error('boom');
   return JSON.stringify({ message: `${role} 的验证结论` });
+};
+/** 三份支柱 Agent 经真产道存进临时仓的 agents/（id 固定，模型各用 relay 供应商里的一个） */
+const savePillarAgents = async () => {
+  const pillars = [
+    { id: 'arbp', name: 'ARBP · Business Partner', model: 'm-arbp' },
+    { id: 'coe', name: 'Agent CoE', model: 'm-coe' },
+    { id: 'ssc', name: 'SSC', model: 'm-services' },
+  ] as const;
+  for (const { id, name, model } of pillars) {
+    await saveLibraryAgent({ repoRoot: root, db, patch: { id, name, model: { id: model }, harness: 'pi', mode: 'ask', tools: [], system: `职责（${id}）` }, actor: 'admin', via: 'test' });
+  }
 };
 /** 项目 hardesk.json 的 harnesses.pi.providers： relay 有=三根可解析；没了=运行条件缺失 */
 const writeProviders = (models: string[]) => {
@@ -83,10 +98,12 @@ beforeAll(async () => {
   vi.stubEnv(relayKeyEnv, 'test-relay-key');
   mkdirSync(path.join(root, '.git'), { recursive: true });
   const identity = makeIdentity({ secret: 'fake-test-only-ar-config-session-secret' });
-  port = memoryArConfigPort();
+  db = await openDb(':memory:');
+  // 端口带上项目句柄：默认 env 的库 Agent 解析走真 resolver（agents/ 文件 + 项目库快照）
+  port = memoryArConfigPort({}, db);
   store = createArConfigStore(port, root); // 真实环境探针：供应商从临时仓的 hardesk.json 现读
   app = await createHardeskServer({
-    db: await openDb(':memory:'), cfg: { repoRoot: root, baseBranch: 'main', checks: [] },
+    db, cfg: { repoRoot: root, baseBranch: 'main', checks: [] },
     identity: {
       ...identity,
       viewer: async headers => viewerOf(headers.get('x-test-user') ?? undefined),
@@ -148,6 +165,7 @@ it('verifies each pillar on its own model and enables only after all three pass'
   expect(checked).toEqual([]);
   expect((await call('/ar-config/check', 'POST', 'admin', { role: 'nope' })).status).toBe(400);
   writeProviders(['m-arbp', 'm-coe', 'm-services']);
+  await savePillarAgents(); // 草稿引用的三份 Agent 存进临时仓的 agents/（第 1 版）
   failRole = 'coe';
   expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'arbp' })).json()).toMatchObject({ ok: true, message: 'arbp 的验证结论', revision: 4 });
   expect(await (await call('/ar-config/check', 'POST', 'admin', { role: 'coe' })).json()).toMatchObject({ ok: false, message: '规划执行器未返回有效结果' });
@@ -165,15 +183,17 @@ it('verifies each pillar on its own model and enables only after all three pass'
   const enabled = await call('/ar-config/enable', 'POST', 'admin', { revision: view.revision });
   expect(enabled.status).toBe(200);
   const enabledBody = await enabled.json();
-  expect(enabledBody).toMatchObject({ state: { enabled: { version: 1, pillars: testPillars(), verifiedBy: 'admin' } }, readiness: { ready: true, version: 1 } });
+  // 启用即钉版：草稿没写版本，enabled 里写的是验证过的第 1 版
+  const pinned = { arbp: { id: 'arbp', version: 1 }, coe: { id: 'coe', version: 1 }, services: { id: 'ssc', version: 1 } };
+  expect(enabledBody).toMatchObject({ state: { enabled: { version: 1, pillars: pinned, verifiedBy: 'admin' } }, readiness: { ready: true, version: 1 } });
   // 就绪之后：新建工作流、开建线会话都放行
   expect((await call('/workflow', 'PUT', 'admin', doc('locked'))).status).toBe(200);
   const session = await call('/ar', 'POST', 'admin', { goal: '新线', name: 'after' });
   expect(session.status).toBe(200);
   const { session: created } = await session.json();
   expect(created.configVersion).toBe(1);
-  // 改草稿不动已启用的那套，旧验证随之作废
-  const next = { ...testPillars(), arbp: { harness: 'pi' as const, modelRef: 'm-coe' } };
+  // 改草稿不动已启用的那套，旧验证随之作废（这次给 arbp 钉住第 1 版）
+  const next = { ...testPillars(), arbp: { id: 'arbp' as const, version: 1 } };
   state = (await (await call('/ar-config/draft', 'PUT', 'admin', { config: next, revision: enabledBody.state.revision })).json()).state;
   expect(state).toMatchObject({ draft: next, enabled: { version: 1 }, checks: {} });
   expect((await (await call('/ar-config', 'GET', 'admin')).json()).readiness).toEqual({ ready: true, version: 1 });

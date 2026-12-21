@@ -30,7 +30,8 @@ export type HoldKind =
   | 'gate_failed' // 闸（自检/复跑/门禁）反复失败，停下等人
   | 'merge_failed' // 合并失败（内容冲突/环境故障），停下等人
   | 'input_missing' // 要接收的产物还没人交
-  | 'command_missing'; // 脚本节点选的命令没有登记
+  | 'command_missing' // 脚本节点选的命令没有登记
+  | 'tool_approval'; // Agent 申请使用一个没放行的工具（always_ask），等人批准或拒绝
 
 /** 通用节点类型：停在它们上面的任务，「继续」时留在原节点（老开发线的节点照旧回施工） */
 export const GENERIC_NODES = new Set<string>([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
@@ -64,6 +65,7 @@ export interface AgentNodeArgs {
   humanNotes: NodeInput[]; // 人点「继续」时写的说明
   previous: NodeInput[]; // 自己上一版交付的产物
   reminder: string | null; // 上一次没交齐时提醒的话
+  grantedTool: string | null; // 人刚批准的这一步可用的那一个工具（只这一步有效；没有＝null）
 }
 
 export interface AgentNodeRun {
@@ -125,6 +127,21 @@ export async function holdForHuman(db: DbHandle, taskId: string, kind: HoldKind,
     }
   }
   await insertEvent(db, taskId, 'hold', { kind, reason: reason.slice(0, 1000), ...extra });
+}
+
+/** 人刚批准、还没用掉的工具：这个节点最近一次 relevant 事件若是「批准」（之后还没有新的节点结果），就放行那一个工具。
+ *  节点跑完会记 node_result，批准随之失效——只对批准后的那一次运行有效，不记住。 */
+export async function pendingToolGrant(db: DbHandle, taskId: string, nodeName: string): Promise<string | null> {
+  const events = await listEvents(db, taskId);
+  let tool: string | null = null;
+  for (const e of events) {
+    if (e.kind === 'tool_approval' && e.payload.station === nodeName) {
+      tool = e.payload.decision === 'approve' && typeof e.payload.tool === 'string' ? e.payload.tool : null;
+    } else if (e.kind === 'node_result' && e.payload.node === nodeName) {
+      tool = null;
+    }
+  }
+  return tool;
 }
 
 // —— 出口与回退上限 ——
@@ -299,9 +316,10 @@ export async function runAgentStep(args: {
   const previous: NodeInput[] = [];
   if (rework) for (const d of spec.delivers) { const a = await latestArtifact(db, taskId, d.name); if (a) previous.push(toInput(a)); }
   const startedFrom = writesWorkspace && before ? await before() : null;
+  const grantedTool = await pendingToolGrant(db, taskId, node.name);
   let reminder: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder });
+    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder, grantedTool });
     const o = r.outcome;
     if (o.kind === 'failed') {
       await holdForHuman(db, taskId, 'run_failed', `「${node.name}」没有跑完：${o.reason}`, { station: node.name });
@@ -309,6 +327,10 @@ export async function runAgentStep(args: {
     }
     if (o.kind === 'ask') {
       await holdForHuman(db, taskId, 'ask', `「${node.name}」要问你：${o.question}`, { station: node.name, question: o.question });
+      return { held: true };
+    }
+    if (o.kind === 'ask_tool') {
+      await holdForHuman(db, taskId, 'tool_approval', `「${node.name}」申请使用工具「${o.tool}」：${o.reason || '（没说原因）'}`, { station: node.name, tool: o.tool, reason: o.reason });
       return { held: true };
     }
     if (o.kind === 'missing') {

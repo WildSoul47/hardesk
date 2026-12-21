@@ -52,8 +52,8 @@ function AgentsPage() {
 
   // ===== 清单与选项数据面 =====
   const listRes = useQuery(api.agentsList.queryOptions())
-  // 选项清单（执行器/技能/MCP）的取数与拼装抽在 useAgentOptions——画布节点浮层用的是同一份
-  const { harnessOptions, skillOptions, mcpOptions, harnessReady, hasProviderModel } = useAgentOptions()
+  // 选项清单（执行器/技能/MCP/记忆库）的取数与拼装抽在 useAgentOptions——画布节点浮层用的是同一份
+  const { harnessOptions, skillOptions, mcpOptions, memoryStores, harnessReady, hasProviderModel } = useAgentOptions()
 
   const agents = listRes.data?.agents ?? []
   const broken = listRes.data?.broken ?? []
@@ -356,7 +356,7 @@ function AgentsPage() {
                 idLocked
                 harnesses={harnessOptions}
                 skills={skillOptions}
-                mcps={mcpOptions}
+                mcps={mcpOptions} memoryStores={memoryStores}
                 onAddMcp={isAdmin ? () => openMcp('edit') : undefined}
               />
             </div>
@@ -483,7 +483,7 @@ function AgentsPage() {
               idLocked={false}
               harnesses={harnessOptions}
               skills={skillOptions}
-              mcps={mcpOptions}
+              mcps={mcpOptions} memoryStores={memoryStores}
               onAddMcp={isAdmin ? () => openMcp('create') : undefined}
             />
           )}

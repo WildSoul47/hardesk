@@ -7,13 +7,14 @@ import { t, bad, contract, contractSync, type TrpcCore } from '../base.js';
 import { projectOnly, byIdInput } from '../../../shared/schemas/common.js';
 import { boardInput, knowledgeInput, gitgraphInput, briefsInput, workflowInput, artifactIdInput } from '../../../shared/schemas/board.js';
 import { relationsSaveInput } from '../../../shared/schemas/relations.js';
-import { desc, isNotNull, sql } from 'drizzle-orm';
+import { asc, desc, isNotNull, sql } from 'drizzle-orm';
 import {
   listBriefs, openUrgentBriefs, listEvents, listArtifacts, getArtifact,
 } from '../../db.js';
 import { boardJson, statsJson, digestJson, buildGitGraph, fullId, creditsOf, portsSnapshot } from '../../serve.js';
 import { listWorkflowView, readWorkflowView } from '../../workflow-files.js';
-import { loadSkills } from '../../skills.js';
+import { loadSkills, retireSkill, snapshotSkillVersions, uploadSkillVersion } from '../../skills.js';
+import { skillRetireInput, skillVersionUploadInput } from '../../../shared/schemas/skills.js';
 import { parseKnowledge, searchKnowledge } from '../../knowledge.js';
 import { classifyPort } from '../../ports.js';
 import { readRelationsFile, writeRelationsFile, legalEndpointsOf, parseRelations } from '../../relations.js';
@@ -120,16 +121,45 @@ export function boardProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'read', input.project);
         return contract(() => readWorkflowView(proj.cfg.repoRoot, proj.db, input.name));
       }),
+    /** 技能库清单（2026-12-21 甲档加版本）：每个技能带现版本 + 已记录的快照版本；首见录快照（幂等），
+     *  快照与文件不一致的告警随 warnings 回（界面如实展示）。读=项目 read；写（上传/摘牌）单独的 mutation=manage。 */
     skills: t.procedure
       .input(projectOnly)
       .query(async ({ ctx, input }) => {
         const { proj } = await open(ctx.viewer, 'read', input.project);
-        const skills = loadSkills(proj.cfg.repoRoot);
+        const warnings: string[] = [];
+        const skills = loadSkills(proj.cfg.repoRoot, { warn: m => warnings.push(m) });
+        await snapshotSkillVersions(proj.db, skills, { warn: m => warnings.push(m) });
+        const sv = proj.db.t.skill_versions;
+        const rows = await proj.db.d.select({ skill_id: sv.skill_id, version: sv.version }).from(sv).orderBy(asc(sv.id));
+        const recorded = new Map<string, string[]>();
+        for (const r of rows) recorded.set(r.skill_id, [...(recorded.get(r.skill_id) ?? []), r.version]);
         return {
-          skills: skills.map(s => ({ identifier: s.identifier, name: s.name, description: s.description, resources: s.resources })),
+          skills: skills.map(s => ({ identifier: s.identifier, name: s.name, description: s.description, resources: s.resources, version: s.version, versions: recorded.get(s.identifier) ?? [] })),
           bindings: [],
           pool: skills.map(s => s.identifier),
+          warnings,
         };
+      }),
+    /** 上传新版本（设置页技能库）：整份 SKILL.md 落盘 + 录快照。版本以文件 frontmatter 为准，缺省 '1'。权限=manage。 */
+    skillVersionUpload: t.procedure
+      .input(skillVersionUploadInput)
+      .mutation(async ({ ctx, input }) => {
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return contract(async () => {
+          const saved = await uploadSkillVersion(proj.cfg.repoRoot, proj.db, input.identifier, input.content, input.version);
+          return { ...saved };
+        });
+      }),
+    /** 摘牌（设置页技能库）：技能目录移出 SKILLS/，快照留存——钉住该技能的 Agent 照常解析。权限=manage。 */
+    skillRetire: t.procedure
+      .input(skillRetireInput)
+      .mutation(async ({ ctx, input }) => {
+        const { proj } = await open(ctx.viewer, 'manage', input.project);
+        return contractSync(() => {
+          retireSkill(proj.cfg.repoRoot, input.identifier);
+          return { retired: input.identifier };
+        });
       }),
     opsInsights: t.procedure
       .input(projectOnly)

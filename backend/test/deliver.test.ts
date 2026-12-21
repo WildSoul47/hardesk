@@ -20,6 +20,15 @@ describe('Agent 节点交付块解析', () => {
     expect(parseDeliver('```hardesk-deliver\n{"ask":"日志目录要先建吗？"}\n```')).toEqual({ kind: 'ask', question: '日志目录要先建吗？' });
   });
 
+  it('ask_tool：申请用一个没放行的工具，认出来停下等人批准；提问仍优先于它，它优先于交付', () => {
+    expect(parseDeliver('```hardesk-deliver\n{"ask_tool":"bash","reason":"要跑测试"}\n```')).toEqual({ kind: 'ask_tool', tool: 'bash', reason: '要跑测试' });
+    expect(parseDeliver('{"ask_tool":"edit"}')).toEqual({ kind: 'ask_tool', tool: 'edit', reason: '' }); // 没说原因也算申请（任务台写「没说原因」）
+    // 同一个对象里既有 ask 又有 ask_tool：先问人
+    expect(parseDeliver('{"ask":"先确认目录？","ask_tool":"bash"}')).toEqual({ kind: 'ask', question: '先确认目录？' });
+    // ask_tool 不是字符串（写坏了）＝没申请，照常按产物判
+    expect(parseDeliver('{"ask_tool":["bash"],"artifacts":[]}')).toMatchObject({ kind: 'deliver', artifacts: [] });
+  });
+
   it('文件类产物保留路径清单；坏产物被丢弃', () => {
     const out = parseDeliver('{"artifacts":[{"name":"改动","files":["a.c","b.c",7]},{"nope":1},null]}');
     expect(out).toMatchObject({ kind: 'deliver', outlet: null, summary: '', artifacts: [{ name: '改动', files: ['a.c', 'b.c'] }] });
@@ -50,6 +59,26 @@ describe('Agent 节点提示词', () => {
     expect(p).toContain('你被「内核构建」退回来了');
     expect(p).toContain('storage.c:88 error');
     expect(p).toContain('缺《内核接口说明》');
+  });
+
+  it('需要批准才能用的工具点名列出并教怎么申请；人批准后那一步写明已批准、只这一步有效；都没有时两段都不出现', () => {
+    const plain = agentNodePrompt({ ...base, tools: 'write' });
+    expect(plain).not.toContain('【需要批准才能用的工具】');
+    expect(plain).not.toContain('【本次已批准的工具】');
+    expect(plain).toContain('{"ask_tool": "工具名", "reason": "为什么需要"}'); // 结尾那句怎么申请是常驻的
+    const withheld = agentNodePrompt({ ...base, tools: 'write', withheldTools: [{ name: 'bash' }, { name: 'edit' }] });
+    expect(withheld).toContain('【需要批准才能用的工具】');
+    expect(withheld).toContain('「bash」、「edit」');
+    expect(withheld).toContain('{"ask_tool": "工具名", "reason": "为什么需要"}');
+    expect(withheld).toContain('不要用别的方式绕过');
+    // 引擎传进来的是「仍没放行的」和「刚批准的」两拨（见 engine.toolsOf）：两个都为空＝这次没有需要批准的工具
+    const granted = agentNodePrompt({ ...base, tools: 'write', grantedTool: 'bash' });
+    expect(granted).toContain('【本次已批准的工具】');
+    expect(granted).toContain('工具「bash」这一步已获批准使用（只这一步有效');
+    expect(granted).not.toContain('【需要批准才能用的工具】');
+    const both = agentNodePrompt({ ...base, tools: 'write', withheldTools: [{ name: 'edit' }], grantedTool: 'bash' });
+    expect(both).toContain('【本次已批准的工具】');
+    expect(both).toContain('「edit」');
   });
 
   it('超长产物内联时截断并注明', () => {

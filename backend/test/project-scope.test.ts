@@ -1,5 +1,7 @@
 // 项目化收口（2026-12-20）：AR 三支柱配置与 MCP 登记各自按项目隔离——两个项目互不可见；
 // 三张退役的实例级 public 表在开库引导后被幂等 DROP（不迁移数据）。
+// 2026-12-21 起三支柱各是库里一份带版本的 Agent：先各自存进本项目的 agents/（模型选本项目的），
+// 草稿只存库引用，启用把验证过的版本钉进 enabled——两个项目同名 id（arbp/coe/ssc）互不相干。
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { getIdentitySql, shutdownPool } from '../db/pg.js';
+import { AR_RESPONSIBILITIES } from '../ar.js';
 import { createHardeskServer } from '../serve.js';
 import { callerOf } from './serve-fixture.js';
 
@@ -18,12 +21,22 @@ let beta: ReturnType<typeof callerOf>;
 let s: Server;
 
 const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
-const pillars = {
-  arbp: { harness: 'pi' as const, modelRef: 'm' },
-  coe: { harness: 'pi' as const, modelRef: 'm' },
-  services: { harness: 'pi' as const, modelRef: 'm' },
-};
+/** 草稿＝三根对库里固定 id 那份的引用（不钉版本＝跟随最新） */
+const pillars = { arbp: { id: 'arbp' as const }, coe: { id: 'coe' as const }, services: { id: 'ssc' as const } };
+/** 启用后 enabled 钉住验证过的版本（两边各自第 1 版） */
+const pinned = { arbp: { id: 'arbp', version: 1 }, coe: { id: 'coe', version: 1 }, services: { id: 'ssc', version: 1 } };
 const providers = { harnesses: { pi: { providers: { local: { baseURL: 'https://example.test/v1', apiKeyEnv: 'SCOPE_TEST_KEY', models: ['m'] } } } } };
+/** 三支柱的内置定义存进本项目的 Agent 库（id 固定；模型选本项目的，职责说明＝内置文案） */
+const saveAgents = async (project: string) => {
+  const who = project === 'alpha' ? alpha : beta;
+  for (const [id, name, responsibility] of [
+    ['arbp', 'ARBP · Business Partner', AR_RESPONSIBILITIES.arbp],
+    ['coe', 'Agent CoE', AR_RESPONSIBILITIES.coe],
+    ['ssc', 'SSC', AR_RESPONSIBILITIES.services],
+  ] as const) {
+    await who.agentsSave({ project, agent: { id, name, model: { id: 'm' }, harness: 'pi', mode: 'ask', tools: [], system: responsibility } });
+  }
+};
 /** 存草稿→三根验证→启用（「验证并启用」的模型调用是测试替身，不真调 Pi） */
 // 多项目模式下 createCaller 没有 projectLink：入参显式带 project
 const enablePillars = async (project: string) => {
@@ -64,9 +77,10 @@ afterAll(async () => {
 });
 
 it('两个项目的 AR 三支柱配置互不相干：A 启用后 B 仍是未配置，B 自己启用不动 A', async () => {
-  // A 配供应商、验证、启用；B 什么都没有
+  // A 配供应商、把三份支柱 Agent 存进自己的 agents/、验证、启用；B 什么都没有
   writeFileSync(path.join(roots[0]!, 'hardesk.json'), JSON.stringify(providers));
-  expect(await enablePillars('alpha')).toMatchObject({ enabled: { version: 1 } });
+  await saveAgents('alpha');
+  expect(await enablePillars('alpha')).toMatchObject({ enabled: { version: 1, pillars: pinned } });
   expect((await alpha.arConfig({ project: 'alpha' })).readiness).toMatchObject({ ready: true, version: 1 });
   expect((await beta.arConfig({ project: 'beta' })).readiness).toEqual({ ready: false, problems: [{ text: '尚未配置并启用 AR 三支柱' }] });
   // B 连供应商都没有：草稿检查直接指路 B 自己的项目设置（A 的供应商帮不了 B）
@@ -74,11 +88,13 @@ it('两个项目的 AR 三支柱配置互不相干：A 启用后 B 仍是未配�
   await expect(beta.arConfigCheck({ project: 'beta', role: 'arbp' })).resolves.toMatchObject({
     ok: false, message: '本项目还没有配任何模型供应商——到项目设置的「模型」分区配一个（名字、API 地址、模型列表、钥匙）',
   });
-  // B 补上自己的供应商并启用：A 的已启用版本原样
+  // B 补上自己的供应商、存自己那份 Agent 库并启用：A 的已启用版本原样
   writeFileSync(path.join(roots[1]!, 'hardesk.json'), JSON.stringify(providers));
-  expect(await enablePillars('beta')).toMatchObject({ enabled: { version: 1 } });
+  await saveAgents('beta');
+  expect(await enablePillars('beta')).toMatchObject({ enabled: { version: 1, pillars: pinned } });
   expect((await alpha.arConfig({ project: 'alpha' })).readiness).toMatchObject({ ready: true, version: 1 });
-  expect((await alpha.arConfig({ project: 'alpha' })).state.enabled?.pillars).toEqual(pillars);
+  expect((await alpha.arConfig({ project: 'alpha' })).state.enabled?.pillars).toEqual(pinned);
+  expect((await beta.arConfig({ project: 'beta' })).state.enabled?.pillars).toEqual(pinned);
 }, 60_000);
 
 it('两个项目的 MCP 登记互不相干：A 登记并启用，B 的清单为空；同 id 在 B 可另建', async () => {

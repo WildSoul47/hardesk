@@ -26,14 +26,16 @@ export function SettingRow({
   className?: string
 }) {
   return (
-    <div className={cn('flex items-center justify-between gap-6 border-b py-3.5', className)}>
-      <div className="min-w-0 flex-1">
+    // 窄屏（<sm）：标题与右侧控件放不下一行时，控件换到下一行（以前不换行也不收缩，整页被撑出横向滚动）；
+    // ≥sm 起照旧一行：左标题、右控件。
+    <div className={cn('flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b py-3.5 sm:flex-nowrap', className)}>
+      <div className="min-w-0 flex-1 basis-40">
         <div className="text-sm font-medium">{title}</div>
         {desc != null && desc !== '' && (
           <p className="mt-0.5 text-[13px] leading-normal text-muted-foreground">{desc}</p>
         )}
       </div>
-      {children != null && <div className="shrink-0">{children}</div>}
+      {children != null && <div className="max-w-full shrink-0">{children}</div>}
     </div>
   )
 }

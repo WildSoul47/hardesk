@@ -19,7 +19,7 @@ export const AGENT_READ_TIMEOUT_MS = 20 * 60_000; // 只读：要在工作区里
 export type RoleRun = (
   prompt: string,
   opts: RunOpts & { timeoutMs: number },
-) => Promise<{ text: string; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
+) => Promise<{ text: string; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }>;
 
 /** 执行原语注册表 + 全局默认；Agent 定义的 harness 可逐调用覆盖 */
 export interface RoleRunnerSet {
@@ -74,15 +74,17 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
     /** 手搭管线 Agent 节点（2026-12-04）：按节点的工作方式执行，最后一条消息是交付块。
      *  执行器没跑完（超时/供应商故障）交回引擎，由它停下等人（用户不要无限循环）；节点上配了运行上限的重试次数
      *  （limits.maxRetries）时，可重试的失败由 makePicker 先自动重跑那么多次，耗尽才回到这里。 */
-    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }> {
-      const { prompt, profile, cwd, tools, mcp } = params;
+    /** tools＝这次放行的内置工具（执行器的工具名）：[] 不带工具；有清单＝白名单。超时按能不能改工作区分。 */
+    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }> {
+      const { prompt, profile, cwd, tools, skillDirs, withheldTools, grantedTool, mcp } = params;
+      const writes = tools.some(t => t === 'write' || t === 'edit' || t === 'bash');
       try {
         const r = await run(prompt, {
           cwd,
-          timeoutMs: tools === 'none' ? AGENT_NONE_TIMEOUT_MS : tools === 'read' ? AGENT_READ_TIMEOUT_MS : IMPL_TIMEOUT_MS,
-          profile, bare: tools === 'none', tools, mcp,
+          timeoutMs: tools.length === 0 ? AGENT_NONE_TIMEOUT_MS : writes ? IMPL_TIMEOUT_MS : AGENT_READ_TIMEOUT_MS,
+          profile, bare: tools.length === 0, tools, skillDirs, mcp,
         });
-        return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn };
+        return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn, ...(r.notices?.length ? { notices: r.notices } : {}) };
       } catch (err) {
         return { outcome: { kind: 'failed', reason: String((err as Error)?.message || err).slice(0, 600) }, usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
@@ -119,6 +121,6 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
 /** 通用角色集形状（显式契约；makeRoles 产出，adapter 复用为 HarnessAdapter） */
 export interface Roles {
   /** 手搭管线 Agent 节点：执行一次，返回交付结果（deliver/ask/missing/failed 四种） */
-  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: 'none' | 'read' | 'write'; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta }>;
+  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }>;
   askCard(params: { question: string; context: string; profile: HarnessProfileSpec }): Promise<{ answer: string; usage: { input: number; output: number } }>;
 }

@@ -160,14 +160,16 @@ export interface McpRun {
   call(name: string, args: unknown): Promise<string>;
 }
 
-export async function openMcpRun(db: DbHandle, readPicks: () => Promise<string[]>, audit: (evidence: McpCallEvidence) => void | Promise<void>): Promise<McpRun> {
+export async function openMcpRun(db: DbHandle, readPicks: () => Promise<string[]>, audit: (evidence: McpCallEvidence) => void | Promise<void>, allow?: (serverId: string, tool: { name: string }) => boolean): Promise<McpRun> {
   const registry = db.t.mcp_server;
   const ids = (await readPicks()).filter(isMcpId);
   const rows = ids.length ? await db.d.select({ ...serverCols(db.t), verified: registry.verified_tools }).from(registry)
     .where(and(eq(registry.enabled, true), inArray(registry.id, ids))).orderBy(asc(registry.id)) : [];
   const grants = new Map<string, { row: RuntimeRow; tool: VerifiedTool }>();
   const tools: McpRunTool[] = [];
+  // allow：Agent 工具条目里逐工具的开关与审批（关掉的和「每次先问」的这次不给执行器；待批的由 Agent 申请、人批准后放行那一个）
   for (const row of rows) for (const tool of verifiedTools(row)) {
+    if (allow && !allow(row.id, tool)) continue;
     const name = `hardesk_mcp_${tools.length + 1}`;
     grants.set(name, { row, tool });
     tools.push({ name, label: tool.name, description: `${tool.name}: ${tool.description ?? 'Read-only MCP query'}`, parameters: tool.inputSchema });

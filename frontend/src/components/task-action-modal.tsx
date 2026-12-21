@@ -412,6 +412,9 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const [resumeNote, setResumeNote] = useState('')
   // 补交材料：停在「缺进件材料」的任务，展开后为每份缺的材料出一行
   const [submitOpen, setSubmitOpen] = useState(false)
+  // 工具审批：拒绝时可选填一句说明（说明与签字打回共用一份草稿——同一个弹窗里同一时间只有一种停留）
+  const [toolRejectOpen, setToolRejectOpen] = useState(false)
+  // 钩子一律声明在 `if (!task) return null` 之前：之后声明的钩子会在任务出现时多渲染一个，React 直接崩（2026-12-21 真 浏览器验收抓到过）
 
   // 引擎状态：复用看板同一份 stats 缓存，只在弹窗打开时取（关着不请求、不轮询）
   const statsRes = useQuery(api.stats.queryOptions(undefined, { enabled: open && !!task, staleTime: 10_000 }))
@@ -528,6 +531,13 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const onSignoffReject = () =>
     run(t('page.components.taskEvents.signoffRejectedToast'), () =>
       trpc.signoff.mutate({ id: task.id, action: 'reject', note: rejectNote.trim() }))
+  // 工具审批：Agent 申请用一个没放行的工具——批准（放行那一个工具重跑）／拒绝（说明可选，交给节点不带它重跑）
+  const onToolApprove = () =>
+    run(t('page.components.taskEvents.toolApproveToast'), () =>
+      trpc.toolApprove.mutate({ id: task.id, action: 'approve' }))
+  const onToolReject = () =>
+    run(t('page.components.taskEvents.toolRejectToast'), () =>
+      trpc.toolApprove.mutate({ id: task.id, action: 'reject', ...(rejectNote.trim() ? { note: rejectNote.trim() } : {}) }))
   // 继续（其余 hold 种类）：说明可选，填了就交给停着的那个节点
   const onResumeHold = () =>
     run(t('page.components.taskEvents.resumedToast'), () =>
@@ -768,6 +778,21 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
                   {t('page.components.taskEvents.signoffReject')}
                 </Button>
               </div>
+            ) : holdKind === 'tool_approval' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={busy || !auth.canApprove} data-testid="tool-approve" onClick={onToolApprove}>
+                  {t('page.components.taskEvents.toolApprove')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy || !auth.canApprove}
+                  data-testid="tool-reject"
+                  onClick={() => setToolRejectOpen(v => !v)}
+                >
+                  {t('page.components.taskEvents.toolReject')}
+                </Button>
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 {missingMaterials.length > 0 && (
@@ -803,6 +828,17 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
                     onClick={onSignoffReject}
                   >
                     {t('page.components.taskEvents.signoffConfirm')}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {holdKind === 'tool_approval' && toolRejectOpen && (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">{t('page.components.taskEvents.toolRejectNoteLabel')}</p>
+                <Textarea value={rejectNote} onChange={(e) => setRejectNote(e.target.value)} rows={3} className="max-w-[460px]" />
+                <div className="flex justify-end">
+                  <Button size="sm" variant="destructive" disabled={busy} data-testid="tool-reject-confirm" onClick={onToolReject}>
+                    {t('page.components.taskEvents.toolRejectConfirm')}
                   </Button>
                 </div>
               </div>

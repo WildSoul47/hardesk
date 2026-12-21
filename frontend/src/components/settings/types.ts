@@ -40,7 +40,8 @@ export interface ProviderDraft {
   thinking: ModelThinking
 }
 
-/** tRPC skills → skills[]（技能清单；卡绑定已随老开发线退役，bindings 恒为空） */
+/** tRPC skills → skills[]（技能清单；卡绑定已随老开发线退役，bindings 恒为空。版本=SKILL.md frontmatter 的
+ *  version 键（缺省 1）；versions=库里已记录的快照版本（首见录快照，版本不可变）） */
 export type SkillInfo = Outputs['skills']['skills'][number]
 
 /** tRPC stats（平台参数 + 使用统计用到的字段子集） */
@@ -56,3 +57,9 @@ export type RegisteredCommand = z.infer<typeof projectCommandSchema>
 
 /** Agent 库清单条目（tRPC agentsList；Harness 分区「使用者」统计只用到这两项） */
 export type AgentHarnessRef = Pick<Outputs['agentsList']['agents'][number], 'id' | 'harness'>
+
+/** tRPC memoryStores → stores[]（记忆库清单：库名 + 文件数 + 文件相对路径） */
+export type MemoryStoreInfo = Outputs['memoryStores']['stores'][number]
+
+/** tRPC memoryVersions → versions[]（一条写回版本：脱敏过=redacted 且 content=null） */
+export type MemoryVersionInfo = Outputs['memoryVersions']['versions'][number]

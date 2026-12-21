@@ -99,10 +99,17 @@ describe('Agent 自己选档位', () => {
     }
   }, 60_000);
 
-  it('AR 三支柱：支柱可带 thinking（只认档位名），不认的拒', () => {
+  it('AR 三支柱只存库引用（2026-12-21 起三根支柱＝库里的 Agent）：档位不写在支柱上，旧形状整个不认；三根的 id 按约定一一对应', () => {
+    const refs = { arbp: { id: 'arbp' }, coe: { id: 'coe' }, services: { id: 'ssc' } };
+    expect(pillarSet.safeParse(refs).success).toBe(true);
+    expect(pillarSet.safeParse({ ...refs, coe: { id: 'coe', version: 2 } }).success).toBe(true); // 钉版本
+    // 旧形状（每根自带 harness/modelRef/thinking）不认——档位现在在库 Agent 的 model.effort 上，由保存 Agent 时的项目检查管（见下一条）
     const base = { harness: 'pi', modelRef: 'glm-5.4' };
-    expect(pillarSet.safeParse({ arbp: { ...base, thinking: 'low' }, coe: base, services: base }).success).toBe(true);
-    expect(pillarSet.safeParse({ arbp: { ...base, thinking: 'ultra' }, coe: base, services: base }).success).toBe(false);
+    expect(pillarSet.safeParse({ arbp: { ...base, thinking: 'low' }, coe: base, services: base }).success).toBe(false);
+    expect(pillarSet.safeParse({ arbp: { id: 'arbp', thinking: 'low' }, coe: { id: 'coe' }, services: { id: 'ssc' } }).success).toBe(false);
+    // 不按位置猜：arbp 这根必须引用 arbp，services 这根的库 id 是 ssc
+    expect(pillarSet.safeParse({ arbp: { id: 'coe' }, coe: { id: 'coe' }, services: { id: 'ssc' } }).success).toBe(false);
+    expect(pillarSet.safeParse({ arbp: { id: 'arbp' }, coe: { id: 'coe' }, services: { id: 'services' } }).success).toBe(false);
   });
 
   it('Agent 定义的档位不对：保存即拦（agentDefinitionProblems）；供应商的 thinking 段键不是自己的模型 → resolveCfg 拒', async () => {

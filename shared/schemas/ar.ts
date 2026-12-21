@@ -2,11 +2,11 @@
 // 规则本体在这里——前端经 tRPC 入参推导类型，服务层用同一份 schema 校验。
 // 入口是真校验还是只取类型，逐项注明：服务层已有既定整句文案的（建线、三支柱），入口只取类型，
 // 由服务层用它校验，文案不变；其余的在入口直接校验。
-// 实例级供应商登记（arProvider*）已随 2026-12-20 项目化删除：支柱模型从本项目的供应商清单里选。
+// 实例级供应商登记（arProvider*）已随 2026-12-20 项目化删除；2026-12-21 起三支柱各是 Agent 库里
+// 一份带版本的 Agent，配置只存库引用——模型在本项目里选、验证后随启用钉住版本。
 // 约束同 shared/schemas/common.ts：只依赖 zod 与 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { z } from 'zod';
 import { P } from './common.js';
-import { isThinkingLevel } from './thinking.js';
 
 export const AR_ROLES = ['arbp', 'coe', 'services'] as const;
 export type ArRole = (typeof AR_ROLES)[number];
@@ -62,14 +62,17 @@ export type ArDocument = z.input<typeof arDocumentSchema>;
 
 // —— 三支柱配置 ——
 
-/** 每根支柱：执行器（首版只有 Pi 支持只读建线）、模型、可选的职责说明（缺省用内置文案）、可选的思考档位。
- *  模型从本项目的供应商清单里选（项目供应商声明了档位，照 runner 的规则走）；没选档位＝执行器缺省 */
+/** 每根支柱＝对 Agent 库里一份带版本定义的引用（2026-12-21 起三支柱各是库里一份 Agent，见
+ *  docs/agent-definition/04-workflow.md §九）：id 按约定固定（arbp／coe／ssc），version 不写＝跟随最新。
+ *  执行器、模型、推理强度、职责说明都在库里的那份定义上（三支柱只带方法不带模型），配置里不再重复。 */
 export const arPillarSchema = z.strictObject({
-  harness: z.literal('pi'), modelRef: z.string().trim().min(1).max(200),
-  responsibility: z.string().trim().min(1).max(2000).optional(),
-  thinking: z.string().refine(isThinkingLevel, { message: '不是思考档位' }).optional(),
+  id: z.enum(['arbp', 'coe', 'ssc']),
+  version: z.number().int().positive().optional(),
 });
-export const arPillarSetSchema = z.strictObject({ arbp: arPillarSchema, coe: arPillarSchema, services: arPillarSchema });
+/** 一套草稿：三根各引用自己那份；id 与角色一一对应（services 这根的库 id 是 ssc），不按位置猜 */
+export const arPillarSetSchema = z.strictObject({ arbp: arPillarSchema, coe: arPillarSchema, services: arPillarSchema })
+  .refine(set => set.arbp.id === 'arbp' && set.coe.id === 'coe' && set.services.id === 'ssc',
+    { message: '三根支柱引用的库 id 按约定固定：arbp、coe、ssc' });
 export type ArPillarConfig = z.output<typeof arPillarSchema>;
 export type ArPillarSet = z.output<typeof arPillarSetSchema>;
 

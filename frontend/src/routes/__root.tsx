@@ -118,9 +118,10 @@ function AppShell() {
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-2 !h-4" />
           <span className="text-sm font-medium tracking-tight">hardesk</span>
-          <div className="ml-auto flex items-center gap-2">
-            <Badge variant="outline" className="max-w-[150px] truncate">{roleLabel}</Badge>
-            <span className="max-w-[160px] truncate text-sm font-medium" title={user.email}>
+          {/* 手机上只留操作按钮：角色徽章与用户名把顶栏撑到五百多像素、整页跟着横向溢出（2026-12-21 手机走查抓到） */}
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            <Badge variant="outline" className="hidden max-w-[150px] truncate sm:inline-flex">{roleLabel}</Badge>
+            <span className="hidden max-w-[160px] truncate text-sm font-medium sm:inline" title={user.email}>
               {user.name}
             </span>
             <Button

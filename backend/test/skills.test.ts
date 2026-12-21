@@ -32,7 +32,7 @@ function repoWithSkills(): string {
   mkdirSync(path.join(repo, 'SKILLS', 'bare-skill'), { recursive: true }); // 无 frontmatter → H1+首段兜底
   writeFileSync(path.join(repo, 'SKILLS', 'bare-skill', 'SKILL.md'), `# 裸技能标题\n\n首段当描述。正文内容。`);
   mkdirSync(path.join(repo, 'SKILLS', 'with-res'), { recursive: true });
-  writeFileSync(path.join(repo, 'SKILLS', 'with-res', 'SKILL.md'), `---\nname: 带资源\ndescription: 有参考文件\n---\n正文`);
+  writeFileSync(path.join(repo, 'SKILLS', 'with-res', 'SKILL.md'), `---\nname: 带资源\ndescription: 有参考文件\nversion: 2\n---\n正文`);
   writeFileSync(path.join(repo, 'SKILLS', 'with-res', 'checklist.md'), '- 项');
   return repo;
 }
@@ -45,10 +45,13 @@ describe('技能解析（Anthropic 格式 + hub 兜底规则）', () => {
     expect(tdd.name).toBe('TDD 红绿');
     expect(tdd.description).toBe('施工纪律');
     expect(tdd.content).toContain('红→绿→重构');
+    expect(tdd.version).toBe('1'); // 版本缺省 '1'（甲档）
     const bare = skills.find(s => s.identifier === 'bare-skill')!;
     expect(bare.name).toBe('裸技能标题');
     expect(bare.description).toContain('首段当描述');
-    expect(skills.find(s => s.identifier === 'with-res')!.resources).toEqual(['checklist.md']);
+    const withRes = skills.find(s => s.identifier === 'with-res')!;
+    expect(withRes.resources).toEqual(['checklist.md']);
+    expect(withRes.version).toBe('2'); // frontmatter 的 version 键
     expect(loadSkills('/nonexistent')).toEqual([]); // 无目录不炸
   });
 
@@ -67,16 +70,19 @@ describe('技能解析（Anthropic 格式 + hub 兜底规则）', () => {
   });
 });
 
-describe('tRPC skills（2026-12-21 卡绑定退役）：列表+池', () => {
-  it('列表=项目技能库；绑定段恒空（卡层退役），池=全部已知技能', async () => {
+describe('tRPC skills（2026-12-21 卡绑定退役）：列表+池+版本', () => {
+  it('列表=项目技能库（带现版本与已记录快照）；绑定段恒空（卡层退役），池=全部已知技能', async () => {
     invalidateSkillsCache();
     const repo = repoWithSkills();
     const db: DB = await openDb(':memory:');
     const s = await boot({ db, cfg: { repoRoot: repo, baseBranch: 'master', checks: [] }, policy: { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 1 }, overrides: {} });
     const r = await callerOf(s).skills();
-    expect(r.skills.map((s: any) => s.identifier)).toContain('tdd-red-green');
+    const tdd = r.skills.find((s: any) => s.identifier === 'tdd-red-green');
+    expect(tdd).toMatchObject({ version: '1', versions: ['1'] }); // 查询即首见录快照
+    expect(r.skills.find((s: any) => s.identifier === 'with-res')!.version).toBe('2');
     expect(r.bindings).toEqual([]);
     expect(r.pool).toContain('tdd-red-green');
+    expect(Array.isArray(r.warnings)).toBe(true);
   });
 });
 

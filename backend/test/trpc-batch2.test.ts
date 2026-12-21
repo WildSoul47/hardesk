@@ -139,7 +139,8 @@ describe('tRPC AR 三支柱配置（7 个新 procedure）', () => {
 
     await expect(caller.arConfigDraft({ config: testPillars(), revision: 99 }))
       .rejects.toMatchObject({ code: 'CONFLICT', message: '三支柱配置已被更新，请刷新后重试' });
-    const saved = await caller.arConfigDraft({ config: testPillars(['a', 'b', 'c']), revision: 1 });
+    // 2026-12-21 起草稿只存库引用：换一份真不同的草稿（给 CoE 钉住第 2 版）才会前进版本号
+    const saved = await caller.arConfigDraft({ config: { ...testPillars(['a', 'b', 'c']), coe: { id: 'coe' as const, version: 2 } }, revision: 1 });
     expect(saved.state.revision).toBe(2);
 
     // 入参类型已由 tRPC 给出（规则在 shared/schemas/ar.ts 与 provider.ts）：下面故意传坏值测校验，显式标明

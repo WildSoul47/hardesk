@@ -12,6 +12,13 @@ export const fileTaskInput = z.object({
   workflow: z.string({ error: '提单要选一条流程（workflow）' }).min(1, { error: '提单要选一条流程（workflow）' }),
   materials: z.array(z.object({ name: z.string(), content: z.string() })).optional(),
 });
+/** 工具审批：Agent 申请用一个没放行的工具，人批准或拒绝（意见可选） */
+export const toolApproveInput = z.object({
+  ...P,
+  id: z.string().min(1),
+  action: z.enum(['approve', 'reject'], { message: "action 只认 approve/reject" }),
+  note: z.string().optional(),
+});
 /** 打回重做 / 废弃共用：短 ID + 可选意见 */
 export const idNoteInput = z.object({ ...P, id: z.string().min(1), note: z.string().optional() });
 export const signoffInput = z.object({

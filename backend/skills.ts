@@ -1,14 +1,20 @@
 // 技能库（Slice 2.8，格式照抄 Anthropic Claude Skills / hub 同构）：
-// 仓根 SKILLS/<identifier>/SKILL.md = frontmatter（name/description 必填）+ markdown 正文。
+// 仓根 SKILLS/<identifier>/SKILL.md = frontmatter（name/description 必填，version 可选）+ markdown 正文。
 // 无 frontmatter 时兜底：name=首个 H1，description=首段（截 300 字）——兼容裸技能文件。
+// 版本（2026-12-21 甲档）：版本=SKILL.md frontmatter 的 version 键，缺省 '1'。首次见到某版本就把全文记进
+// skill_versions 快照表（幂等，版本不可变——同版本内容不一致时保留首份并告警）。钉住（pinned）的挂载解析到
+// 快照并把 SKILL.md 物化到 .hardesk/skill-versions/<id>/<version>/，摘牌（目录移出 SKILLS/）不影响它们。
 // 消费（v1）：pinned 技能正文全文进该卡 systemPrompt（hub SkillContextProvider 同款语义）；
 // auto 技能进军团技能池（界面展示，activateSkill 惰性加载随 Slice 3 工具层）。
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { and, asc, eq } from 'drizzle-orm';
 import { formatZodError } from '../shared/schemas/format.js';
-import { skillBindingSchema, type NormalizedSkillBinding, type SkillBinding } from '../shared/schemas/skills.js';
+import { normalizeSkillVersion, skillBindingSchema, type NormalizedSkillBinding, type SkillBinding, type SkillMode } from '../shared/schemas/skills.js';
+import type { DbHandle } from './db/pg.js';
+import { ContractError } from './contract-error.js';
 
-export type { NormalizedSkillBinding, SkillBinding };
+export type { NormalizedSkillBinding, SkillBinding, SkillMode };
 
 const RETIRED_SKILLS = new Set(['plane-tools', 'plane-signoff']);
 
@@ -21,10 +27,17 @@ export interface SkillManifest {
   identifier: string; // 目录名（绑定键）
   name: string;
   description: string;
+  version: string; // frontmatter 的 version 键；缺省 '1'（规格 03 §5：省略或 latest=跟随最新）
   dir: string;
   content: string; // 正文（不含 frontmatter）
+  raw: string; // SKILL.md 全文（含 frontmatter）——快照与钉版物化都抄它
   resources: string[]; // 同目录非 SKILL.md 文件（参考材料名册）
 }
+
+/** 一条技能挂载（Agent 定义里的 skills[] 条目，规格 03 §5）：version 省略=跟随最新，具体版本=钉住 */
+export interface SkillMountRef { id: string; version?: string; mode?: SkillMode }
+/** 解析结果：text 一律是不含 frontmatter 的正文（latest=现文件；钉版=快照）；钉版的 dir 指向物化副本；name＝frontmatter 的 name（钉旧版时取自快照自己） */
+export interface ResolvedSkillMount { id: string; name: string; version: string; text: string; dir: string; mode?: SkillMode }
 
 /** 极简 frontmatter：--- 块内 key: value（零依赖；值不跨行，够用） */
 function parseFrontmatter(text: string): { fm: Record<string, string>; body: string } {
@@ -49,19 +62,177 @@ function deriveFromContent(body: string): { name: string; description: string } 
   };
 }
 
-// 进程级缓存（键=repoRoot）：resolveSlot/profileOf 高频调，不反复读盘；
-// 配置落盘（PUT /api/config）后 invalidate 重读——技能文件改动走配置保存或重启。
-const cache = new Map<string, SkillManifest[]>();
+/** 技能文件里的版本：frontmatter 的 version 键；缺省/空='1'（规格 03 §5） */
+export function skillFileVersion(text: string): string {
+  return parseFrontmatter(text).fm.version?.trim() || '1';
+}
+
+/** 标识/版本要当目录名用（钉版物化在 .hardesk/skill-versions/<id>/<version>/），挡掉路径分隔与相对跳转 */
+function assertPathSafe(kind: string, value: string): void {
+  if (!/^[\w][\w.-]*$/.test(value) || value === '.' || value === '..') {
+    throw new ContractError(400, `技能${kind}「${value}」不合法——只能用字母、数字、点、连字符、下划线（它要当目录名用）`);
+  }
+}
+
+/** 快照输入：技能身份 + 全文（loadSkills 的清单或上传的整份文件都能给） */
+type SnapshotInput = { identifier: string; version: string; raw: string };
+
+/** 首见录快照（幂等）：该版本还没有快照就记全文；已有且内容不同=不一致——保留首份（版本不可变）并经 warn 告警。
+ *  调用点：tRPC skills 查询（界面每次开技能库）与 resolveSkillMounts（引擎解析挂载）——都是「见到技能」的地方。 */
+export async function snapshotSkillVersions(db: DbHandle, skills: SnapshotInput[], opts: { warn?: (msg: string) => void } = {}): Promise<void> {
+  const sv = db.t.skill_versions;
+  for (const s of skills) {
+    const rows = await db.d.select({ content: sv.content }).from(sv)
+      .where(and(eq(sv.skill_id, s.identifier), eq(sv.version, s.version))).limit(1);
+    if (rows.length > 0) {
+      if (rows[0]!.content !== s.raw) {
+        opts.warn?.(`技能「${s.identifier}」第 ${s.version} 版的快照已存在且与 SKILLS/ 现文不一致——保留首份快照（版本不可变），跟随最新的挂载以文件为准`);
+      }
+      continue;
+    }
+    await db.d.insert(sv).values({ skill_id: s.identifier, version: s.version, content: s.raw }).onConflictDoNothing();
+  }
+}
+
+/** 已记录的版本（按入库先后）：钉版报错时点名「有哪些可钉」用 */
+async function recordedVersions(db: DbHandle, skillId: string): Promise<string[]> {
+  const sv = db.t.skill_versions;
+  return (await db.d.select({ version: sv.version }).from(sv).where(eq(sv.skill_id, skillId)).orderBy(asc(sv.id))).map(r => r.version);
+}
+
+/** 把钉版快照物化成目录（<repoRoot>/.hardesk/skill-versions/<id>/<version>/SKILL.md，缺文件才写）：
+ *  摘牌移走 SKILLS/<id> 后，钉住的 Agent 照常拿得到一个能交给执行器的目录。已存在则原样复用（幂等）。 */
+function materializePinned(repoRoot: string, id: string, version: string, fullText: string): string {
+  assertPathSafe('标识', id);
+  assertPathSafe('版本', version);
+  const dir = path.join(repoRoot, '.hardesk', 'skill-versions', id, version);
+  const file = path.join(dir, 'SKILL.md');
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, fullText);
+  }
+  return dir;
+}
+
+/** 解析技能挂载（规格 03 §5：版本在创建会话时固定——引擎开工前对每个挂载调这里）：
+ *  跟随最新 → 现文件（dir=SKILLS/<id>），顺带首见录快照；钉住 → 快照全文 + 物化目录。
+ *  未知技能 / 不存在的钉版都抛人话（钉版报错点名该技能已记录的全部版本）。 */
+export async function resolveSkillMounts(repoRoot: string, db: DbHandle, mounts: SkillMountRef[], opts: { warn?: (msg: string) => void } = {}): Promise<ResolvedSkillMount[]> {
+  const warn = opts.warn ?? ((msg: string) => console.warn(`[skills] ${msg}`));
+  const skills = loadSkills(repoRoot, { warn });
+  const out: ResolvedSkillMount[] = [];
+  for (const mount of mounts) {
+    const wanted = normalizeSkillVersion(mount.version);
+    if (wanted === undefined) {
+      const s = skills.find(x => x.identifier === mount.id);
+      if (!s) throw new ContractError(404, `技能「${mount.id}」不在技能库——SKILLS/ 目录查名，或先建目录（摘了牌的技能只能钉住已记录的版本）`);
+      await snapshotSkillVersions(db, [s], { warn });
+      out.push({ id: s.identifier, name: s.name, version: s.version, text: s.content, dir: s.dir, ...(mount.mode ? { mode: mount.mode } : {}) });
+    } else {
+      const sv = db.t.skill_versions;
+      const rows = await db.d.select({ content: sv.content }).from(sv)
+        .where(and(eq(sv.skill_id, mount.id), eq(sv.version, wanted))).limit(1);
+      if (rows.length === 0) {
+        const known = await recordedVersions(db, mount.id);
+        throw new ContractError(404, `技能「${mount.id}」没有钉住的版本「${wanted}」——已记录的版本：${known.length ? known.join('、') : '（无）'}；改成 latest 或已记录的版本，或先在技能库上传该版本`);
+      }
+      const parsed = parseFrontmatter(rows[0]!.content); // 快照存全文（含 frontmatter）；注入提示词用正文，与 latest 同规
+      out.push({
+        id: mount.id,
+        name: parsed.fm.name || mount.id, // 钉的是旧版时技能库里的现文件已是别的版本，名字只能从快照自己取
+        version: wanted,
+        text: parsed.body.trim(),
+        dir: materializePinned(repoRoot, mount.id, wanted, rows[0]!.content),
+        ...(mount.mode ? { mode: mount.mode } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** 钉版核对（保存期兄弟函数，agentDefinitionProblems 一族）：钉住的具体版本必须已有快照；跟随最新不用查。
+ *  返回人话列表（空=放行），不抛——保存入口要一次列全所有问题。 */
+export async function skillVersionProblems(db: DbHandle, mounts: SkillMountRef[], at: string): Promise<string[]> {
+  const problems: string[] = [];
+  for (const mount of mounts) {
+    const wanted = normalizeSkillVersion(mount.version);
+    if (wanted === undefined) continue; // 省略或 latest=跟随最新，没有「必须已存在」一说
+    const sv = db.t.skill_versions;
+    const rows = await db.d.select({ version: sv.version }).from(sv)
+      .where(and(eq(sv.skill_id, mount.id), eq(sv.version, wanted))).limit(1);
+    if (rows.length > 0) continue;
+    const known = await recordedVersions(db, mount.id);
+    problems.push(`${at}的技能「${mount.id}」钉住的版本「${wanted}」还没有记录——已记录的版本：${known.length ? known.join('、') : '（无）'}；改成 latest 或已记录的版本，或先在技能库上传该版本`);
+  }
+  return problems;
+}
+
+/** 上传新版本（设置页技能库）：整份 SKILL.md 落盘 + 首见录快照。版本以文件 frontmatter 为准
+ *  （入参 version 与之不一致=拒收；两者都缺='1'）；同版本快照已存在且内容不同=拒收（版本不可变）。
+ *  落盘后失效技能缓存——同进程立刻读到新文。 */
+export async function uploadSkillVersion(repoRoot: string, db: DbHandle, identifier: string, content: string, version?: string): Promise<{ identifier: string; version: string }> {
+  assertPathSafe('标识', identifier);
+  const skillDir = path.join(repoRoot, 'SKILLS', identifier);
+  if (!existsSync(skillDir)) throw new ContractError(404, `技能「${identifier}」不在 SKILLS/——上传新版本前先建目录（新技能直接建目录放 SKILL.md）`);
+  const fileVersion = skillFileVersion(content);
+  if (version !== undefined && version !== fileVersion) {
+    throw new ContractError(400, `上传的版本号（${version}）与 SKILL.md frontmatter 里的 version（${fileVersion}）不一致——改成一致，或省略 version 让文件说了算`);
+  }
+  const sv = db.t.skill_versions;
+  const rows = await db.d.select({ content: sv.content }).from(sv)
+    .where(and(eq(sv.skill_id, identifier), eq(sv.version, fileVersion))).limit(1);
+  if (rows.length > 0 && rows[0]!.content !== content) {
+    throw new ContractError(409, `技能「${identifier}」第 ${fileVersion} 版已有快照且内容不同——版本不可变，请换一个新的版本号再传`);
+  }
+  writeFileSync(path.join(skillDir, 'SKILL.md'), content);
+  invalidateSkillsCache(repoRoot);
+  await snapshotSkillVersions(db, [{ identifier, version: fileVersion, raw: content }]);
+  return { identifier, version: fileVersion };
+}
+
+/** 摘牌（设置页技能库）：把技能目录移出 SKILLS/；快照留存，钉住该技能的 Agent 照常解析（物化目录照给）。
+ *  跟随最新的挂载会解析失败——引擎入口报「不在技能库」。 */
+export function retireSkill(repoRoot: string, identifier: string): void {
+  assertPathSafe('标识', identifier);
+  const dir = path.join(repoRoot, 'SKILLS', identifier);
+  if (!existsSync(dir)) throw new ContractError(404, `技能「${identifier}」不在 SKILLS/——没有可摘牌的目录`);
+  rmSync(dir, { recursive: true, force: true });
+  invalidateSkillsCache(repoRoot);
+}
+
+// 进程级缓存（键=repoRoot），按指纹失效（2026-12-21）：指纹＝SKILLS/ 目录、每个技能目录与 SKILL.md 的修改时间与大小。
+// 指纹对上才用缓存——人在仓库里直接改 SKILLS/、或合并带进来新的技能，下一次解析读到的就是新的，不用重启；
+// 上传/摘牌落盘后照旧 invalidate。算指纹只要十几次 stat，比每个节点开跑都重读全部技能文件便宜得多。
+const cache = new Map<string, { fingerprint: string; skills: SkillManifest[] }>();
 
 export function invalidateSkillsCache(repoRoot?: string): void {
   if (repoRoot) cache.delete(repoRoot);
   else cache.clear();
 }
 
-/** 载入仓根 SKILLS/：目录不存在=空数组不炸；坏技能跳过并带警告（不拦引擎） */
+/** SKILLS/ 的现状指纹：目录与文件的修改时间、大小；技能目录里增删文件（参考材料）也会变。目录不存在＝空串 */
+function skillsFingerprint(root: string): string {
+  const dir = path.join(root, 'SKILLS');
+  if (!existsSync(dir)) return '';
+  const parts: string[] = [`${statSync(dir).mtimeMs}`];
+  for (const name of readdirSync(dir).sort()) {
+    const sub = path.join(dir, name);
+    const st = statSync(sub, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (!st.isDirectory()) { parts.push(`${name}:${st.mtimeMs}:${st.size}`); continue; }
+    parts.push(`${name}:${st.mtimeMs}`);
+    const file = statSync(path.join(sub, 'SKILL.md'), { throwIfNoEntry: false });
+    if (file) parts.push(`${name}/SKILL.md:${file.mtimeMs}:${file.size}`);
+  }
+  return parts.join('|');
+}
+
+/** 载入仓根 SKILLS/：目录不存在=空数组不炸；坏技能跳过并带警告（不拦引擎）。
+ *  版本随文件读（frontmatter 的 version 键，缺省 '1'）；进程级缓存按指纹失效（见 cache）。 */
 export function loadSkills(repoRoot: string, opts: { warn?: (msg: string) => void } = {}): SkillManifest[] {
+  const fingerprint = skillsFingerprint(repoRoot);
   const hit = cache.get(repoRoot);
-  if (hit) return hit;
+  if (hit && hit.fingerprint === fingerprint) return hit.skills;
   const dir = path.join(repoRoot, 'SKILLS');
   if (!existsSync(dir)) return [];
   const out: SkillManifest[] = [];
@@ -82,12 +253,14 @@ export function loadSkills(repoRoot: string, opts: { warn?: (msg: string) => voi
       identifier: name,
       name: derived.name,
       description: derived.description,
+      version: skillFileVersion(raw),
       dir: sub,
       content: body.trim(),
+      raw,
       resources: readdirSync(sub).filter(f => f !== 'SKILL.md' && !f.startsWith('.')),
     });
   }
-  cache.set(repoRoot, out);
+  cache.set(repoRoot, { fingerprint, skills: out });
   return out;
 }
 

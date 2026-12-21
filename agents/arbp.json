@@ -1,0 +1,19 @@
+{
+  "id": "arbp",
+  "name": "ARBP · Business Partner",
+  "description": "",
+  "metadata": {},
+  "model": {
+    "id": "glm-5.3-flash",
+    "effort": "low",
+    "params": {}
+  },
+  "harness": "pi",
+  "mode": "ask",
+  "tools": [],
+  "system": "业务伙伴：把真实业务边界、目标、分流与人工取舍落实成入口、出口和要求。不要替人改变业务结果。",
+  "skills": [],
+  "memory": [],
+  "limits": {},
+  "version": 2
+}

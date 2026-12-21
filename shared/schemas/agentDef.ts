@@ -19,6 +19,9 @@ export const BUILTIN_TOOLS = ['read', 'search', 'list', 'write', 'edit', 'bash']
 export type BuiltinTool = (typeof BUILTIN_TOOLS)[number];
 /** 会改到工作区的三个；行为档 plan／ask 的预设不开它们 */
 export const WRITE_TOOLS: readonly string[] = ['write', 'edit', 'bash'];
+/** Hardesk 的内置工具名 → 执行器 Pi 的工具名（Pi 公开 CLI 的 --tools 白名单用 Pi 的名字）。
+ *  一个 Hardesk 工具可以对应 Pi 的几个：list（列目录／找文件）＝Pi 的 ls 与 find 两个。 */
+export const PI_TOOL_NAMES: Record<BuiltinTool, readonly string[]> = { read: ['read'], search: ['grep'], list: ['ls', 'find'], write: ['write'], edit: ['edit'], bash: ['bash'] };
 
 /** 工具的权限策略（同智谱）：自动执行，或每次先问人 */
 export const PERMISSION_POLICIES = ['always_allow', 'always_ask'] as const;
@@ -81,10 +84,33 @@ export function presetBuiltinTools(mode: AgentMode): BuiltinTool[] {
   return BUILTIN_TOOLS.filter(tool => mode === 'auto' || mode === 'implement' || !WRITE_TOOLS.includes(tool));
 }
 
-/** 这个 Agent 能不能改工作区：带了内置工具集，且行为档是 auto 或 implement。
- *  能改的 Agent 完成一步后，引擎替它提交改动，并自动多交一份「本步改动」给下游。 */
+/** 这个 Agent 能不能改工作区：带了内置工具集，行为档是 auto 或 implement，且逐工具开关没把写工具全关掉。
+ *  审批（always_ask）不算关——人批准后就能用。能改的 Agent 完成一步后，引擎替它提交改动，并自动多交一份「本步改动」给下游。 */
 export function agentWritesWorkspace(agent: Pick<AgentDefinition, 'tools' | 'mode'>): boolean {
-  return builtinEntryOf(agent) !== undefined && (agent.mode === 'auto' || agent.mode === 'implement');
+  const entry = builtinEntryOf(agent);
+  if (!entry) return false;
+  const off = new Set((entry.configs ?? []).filter(c => c.enabled === false).map(c => c.name));
+  return presetBuiltinTools(agent.mode).some(tool => WRITE_TOOLS.includes(tool) && !off.has(tool));
+}
+
+export interface BuiltinToolConfig { name: string; enabled?: boolean; permission_policy?: { type: PermissionPolicy } }
+
+/** 这个 Agent 这次实际能用的内置工具：行为档先出预设，再按 tools 里内置条目的 configs 逐工具改——
+ *  enabled: false 的拿掉；permission_policy 是 always_ask 的这次不放行（列进 withheld，等人批准后
+ *  这次放行那一个：grantedTool）。返回的是 Hardesk 的工具名；给执行器时用 PI_TOOL_NAMES 换成 Pi 的名字。 */
+export function effectiveBuiltinTools(agent: Pick<AgentDefinition, 'tools' | 'mode'>, grantedTool?: string | null): { allowed: BuiltinTool[]; withheld: BuiltinTool[] } {
+  const entry = builtinEntryOf(agent);
+  if (!entry) return { allowed: [], withheld: [] };
+  const configs = new Map((entry.configs ?? []).map(c => [c.name, c]));
+  const allowed: BuiltinTool[] = [];
+  const withheld: BuiltinTool[] = [];
+  for (const tool of presetBuiltinTools(agent.mode)) {
+    const cfg = configs.get(tool);
+    if (cfg?.enabled === false) continue;
+    if (cfg?.permission_policy?.type === 'always_ask' && grantedTool !== tool) { withheld.push(tool); continue; }
+    allowed.push(tool);
+  }
+  return { allowed, withheld };
 }
 
 /** 引用并覆盖：写出来的字段整体替换，没写的跟随库里的；只作用于本节点 */

@@ -38,9 +38,20 @@ export function taskWorktreePath(cfg: RepoConfig, taskId: string): string {
   return path.join(worktreeRoot(cfg), taskId.slice(0, 8));
 }
 
-function git(args: string[], opts: { cwd: string; timeout?: number }) {
+/** 在指定目录跑 git（与项目命令同一套环境——git 会跑项目的钩子与过滤器） */
+export function git(args: string[], opts: { cwd: string; timeout?: number }) {
   // Git can run project hooks and filters, so use the same environment as project commands.
   return execProject('git', args, { cwd: opts.cwd, timeout: opts.timeout ?? 30_000 });
+}
+
+/** 收回任务工作区里 memory/ 下的全部改动：已跟踪的回到 HEAD，未跟踪的删掉（被忽略的留着，反正不进状态）。
+ *  记忆库不走任务分支——可写挂载的改动在写回项目库之后工作区里那份就没用了，只读挂载的不该有改动；
+ *  收回之后这一步的提交与「本步改动」里都没有记忆文件，合并闸也就碰不到它们。目录不存在＝没事。 */
+export async function discardMemoryChanges(worktreePath: string): Promise<void> {
+  if (!existsSync(path.join(worktreePath, 'memory'))) return;
+  // checkout 在 memory/ 下没有已跟踪文件时会报 pathspec 不匹配——那正是干净的情况
+  await git(['checkout', '--', 'memory'], { cwd: worktreePath }).catch(() => {});
+  await git(['clean', '-fd', '--', 'memory'], { cwd: worktreePath });
 }
 
 export function isWorktreeListed(porcelain: string, wtPath: string): boolean {

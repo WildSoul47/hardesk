@@ -1184,8 +1184,8 @@ function AgentNodeSection(p: NodeSectionProps) {
   const api = useTRPC()
   const qc = useQueryClient()
   const { node, deliverables, onChange } = p
-  // 选项清单（执行器/技能/MCP）与 Agent 库清单：与 Agent 库页同一份数据面（useAgentOptions）
-  const { harnessOptions, skillOptions, mcpOptions, loading: optionsLoading } = useAgentOptions()
+  // 选项清单（执行器/技能/MCP/记忆库）与 Agent 库清单：与 Agent 库页同一份数据面（useAgentOptions）
+  const { harnessOptions, skillOptions, mcpOptions, memoryStores, loading: optionsLoading } = useAgentOptions()
   const agentsRes = useQuery(api.agentsList.queryOptions())
   const agents = agentsRes.data?.agents ?? []
 
@@ -1357,7 +1357,7 @@ function AgentNodeSection(p: NodeSectionProps) {
                   idLocked={false}
                   harnesses={harnessOptions}
                   skills={skillOptions}
-                  mcps={mcpOptions}
+                  mcps={mcpOptions} memoryStores={memoryStores}
                   onAddMcp={() => setMcpOpen(true)}
                   nameOptional
                 />
@@ -1417,7 +1417,7 @@ function AgentNodeSection(p: NodeSectionProps) {
                       idLocked
                       harnesses={harnessOptions}
                       skills={skillOptions}
-                      mcps={mcpOptions}
+                      mcps={mcpOptions} memoryStores={memoryStores}
                       onAddMcp={() => setMcpOpen(true)}
                     />
                   ) : null}

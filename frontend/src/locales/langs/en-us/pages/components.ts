@@ -82,8 +82,17 @@ const components: typeof zhComponents = {
       unmerged: 'Unmerged changes',
       run_failed: 'Run failed',
       input_missing: 'Missing input',
-      command_missing: 'Unregistered command'
+      command_missing: 'Unregistered command',
+      gate_failed: 'Gate keeps failing',
+      merge_failed: 'Merge failed',
+      tool_approval: 'Tool approval'
     },
+    toolApprove: 'Approve tool',
+    toolReject: 'Refuse',
+    toolRejectNoteLabel: 'Reason (optional — handed to the node, which reruns without the tool)',
+    toolRejectConfirm: 'Confirm refusal',
+    toolApproveToast: 'Approved: the node reruns with this tool (this step only)',
+    toolRejectToast: 'Refused (the reason was handed to the node)',
     signoffApprove: 'Approve',
     signoffReject: 'Reject',
     signoffNoteLabel: 'Reject note (required)',

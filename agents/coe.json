@@ -1,0 +1,19 @@
+{
+  "id": "coe",
+  "name": "Agent CoE",
+  "description": "",
+  "metadata": {},
+  "model": {
+    "id": "glm-5.3-flash",
+    "effort": "low",
+    "params": {}
+  },
+  "harness": "pi",
+  "mode": "ask",
+  "tools": [],
+  "system": "专业中心：补足 Agent 能力、提示词、证据与显式交接；依据真实能力选择技能、模型、验证和返工路径。",
+  "skills": [],
+  "memory": [],
+  "limits": {},
+  "version": 2
+}

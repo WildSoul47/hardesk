@@ -9,7 +9,7 @@ import { shutdownPool } from '../db/pg.js';
 import { writeTestProject } from './project-fixture.js';
 import { archiveLibraryAgent, saveLibraryAgent } from '../agents-library.js';
 import { collectProjectIssues, resolveNodeAgent } from '../workflow-project.js';
-import { agentProfileOf, presetToolsOf } from '../engine.js';
+import { agentProfileOf, toolsOf } from '../engine.js';
 import { agentWritesWorkspace, applyAgentOverrides, readAgentRef, type AgentDefinition, type AgentInline } from '../../shared/schemas/agentDef.js';
 import { collectWorkflowIssues, agentSpecOf, deliverablesOf, type WorkflowDoc, type WorkflowNode } from '../workflow.js';
 
@@ -94,9 +94,18 @@ describe('合同层：节点参数里的 agent 三种写法', () => {
     expect(names({ agent: { ...inline, tools: [] } })).toEqual(['稿']);
     expect(names({ agent: { type: 'agent', id: 'writer' } })).toEqual(['稿', '本步改动（甲）']);
     expect(agentWritesWorkspace(inline)).toBe(true);
-    expect(presetToolsOf({ ...inline, id: 'x', version: 1 } as unknown as AgentDefinition)).toBe('write');
-    expect(presetToolsOf({ ...inline, id: 'x', version: 1, mode: 'ask' } as unknown as AgentDefinition)).toBe('read');
-    expect(presetToolsOf({ ...inline, id: 'x', version: 1, tools: [] } as unknown as AgentDefinition)).toBe('none');
+    // 给执行器的是 Pi 的工具名：list 对应 Pi 的 ls 与 find 两个（与改造前只读预设的 read,grep,find,ls 一致）
+    expect(toolsOf({ ...inline, id: 'x', version: 1 } as unknown as AgentDefinition)).toEqual({ access: 'write', allowed: ['read', 'grep', 'ls', 'find', 'write', 'edit', 'bash'], withheld: [] });
+    expect(toolsOf({ ...inline, id: 'x', version: 1, mode: 'ask' } as unknown as AgentDefinition)).toEqual({ access: 'read', allowed: ['read', 'grep', 'ls', 'find'], withheld: [] });
+    expect(toolsOf({ ...inline, id: 'x', version: 1, tools: [] } as unknown as AgentDefinition).access).toBe('none');
+    // 逐工具开关与审批：enabled:false 的拿掉；always_ask 的这次不放行（列进 withheld），人批准后放行那一个
+    const gated = { ...inline, id: 'x', version: 1, tools: [{ type: 'builtin', configs: [{ name: 'edit', enabled: false }, { name: 'bash', permission_policy: { type: 'always_ask' } }] }] } as unknown as AgentDefinition;
+    expect(toolsOf(gated)).toEqual({ access: 'write', allowed: ['read', 'grep', 'ls', 'find', 'write'], withheld: [{ name: 'bash' }] });
+    expect(toolsOf(gated, 'bash')).toEqual({ access: 'write', allowed: ['read', 'grep', 'ls', 'find', 'write', 'bash'], withheld: [] });
+    // 只读档里把三个写工具都关掉＝只读（能不能改工作区按这次实际放行的算）；全关＝不带工具
+    const readOnly = { ...inline, id: 'x', version: 1, tools: [{ type: 'builtin', configs: ['write', 'edit', 'bash'].map(name => ({ name, enabled: false })) }] } as unknown as AgentDefinition;
+    expect(toolsOf(readOnly).access).toBe('read');
+    expect(agentWritesWorkspace(readOnly)).toBe(false);
   });
 });
 

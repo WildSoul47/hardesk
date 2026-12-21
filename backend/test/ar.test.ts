@@ -361,8 +361,8 @@ describe('AR 建线会话', () => {
       providers.b = { apiKeyEnv: 'HARDESK_PI_KEY_B_TEST', baseURL: 'https://example.test/v1', models: ['m-coe'] };
       const s = await createArSession(ctx, { goal: '新线', name: 'gated' });
       expect(s.configVersion).toBe(1);
-      // 启用第 2 版：换执行条件之外还改了 CoE 的职责说明，下一轮就该按新的来
-      const next = { ...testPillars(), coe: { harness: 'pi' as const, modelRef: 'm-coe', responsibility: '只负责证据' } };
+      // 启用第 2 版：换执行条件之外还给 CoE 钉住库里第 2 版，下一轮就该按新的引用来
+      const next = { ...testPillars(), coe: { id: 'coe' as const, version: 2 } };
       await config.saveDraft(next, (await config.state()).revision);
       for (const role of AR_ROLES) await config.recordCheck(role, pillarSetHash(next), { ok: true, message: '通过' }, 'admin');
       await config.enable('admin', (await config.state()).revision);
@@ -377,9 +377,11 @@ describe('AR 建线会话', () => {
       const round = await updateArSession(ctx, saved.id, { action: 'round', revision: saved.revision });
       expect(round.configVersion).toBe(2);
       expect(round.messages.filter(m => m.role === 'system')).toEqual([{ role: 'system', text: '本轮起使用第 2 版三支柱配置。' }]);
-      expect(used.map(u => [u.role, u.model, u.responsibility])).toEqual([
-        ['arbp', 'm-arbp', undefined], ['coe', 'm-coe', '只负责证据'], ['services', 'm-services', undefined],
+      expect(used.map(u => [u.role, u.model])).toEqual([
+        ['arbp', 'm-arbp'], ['coe', 'm-coe'], ['services', 'm-services'],
       ]);
+      // 职责说明不再随配置行走：来自库里那份 Agent 的 system（夹具替身的占位文案）
+      expect(used.map(u => u.responsibility?.slice(0, 2))).toEqual(['职责', '职责', '职责']);
       const again = await updateArSession(ctx, round.id, { action: 'round', revision: round.revision });
       expect(again.messages.filter(m => m.role === 'system')).toHaveLength(1); // 版本没变就不再重复提示
     } finally { rmSync(repoRoot, { recursive: true, force: true }); }

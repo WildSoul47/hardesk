@@ -2,8 +2,6 @@
 // 系统提示词/技能/记忆挂载/运行上限」九段分节。自包含：不吃页面状态、不发请求——模型/技能/MCP 选项、
 // 执行器显示名与 onAddMcp（「添加 MCP」按钮）都由宿面传入；批 2 的画布节点浮层直接内嵌本组件。
 // 字段含义见 docs/agent-definition/02-agent.md、03-model-harness-mode-tools.md。
-// 「未接通」徽标（params 透传、逐工具开关与审批、逐工具 MCP 设置、技能版本、记忆库）＝配置可以先写、
-// 执行还没接上的部分——只提示，不拦保存。
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
@@ -16,7 +14,6 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ThinkingSelect } from '@/components/thinking-select'
 import { cn } from 'cn'
 import {
@@ -47,6 +44,7 @@ export interface AgentHarnessOption {
 }
 export interface AgentSkillOption { id: string; label: string }
 export interface AgentMcpOption { id: string; name: string }
+export interface AgentMemoryStoreOption { id: string }
 
 export interface AgentFieldsProps {
   /** 定义形状的对象（编辑＝agentsGet 回包；新建＝页面拼的缺省） */
@@ -58,33 +56,14 @@ export interface AgentFieldsProps {
   skills: AgentSkillOption[]
   /** 已启用、可选挂载的 MCP 服务器 */
   mcps: AgentMcpOption[]
+  /** 项目里已建的记忆库（挂载只认已建的库——所以这里从清单里选，不手打名字） */
+  memoryStores: AgentMemoryStoreOption[]
   /** 「添加 MCP」按钮的回调（当场登记并选中——宿面决定是否提供，如仅管理员） */
   onAddMcp?: () => void
   /** true＝画布上的内联 Agent（批 2）：名称选填，空＝用节点名（库里那份名称必填，不传本开关） */
   nameOptional?: boolean
 }
 
-const NOT_WIRED_CLASS =
-  'border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-400'
-
-/** 「未接通」徽标：悬停看解释——配置先写、执行未接，不拦保存 */
-function NotWired({ tip }: { tip: string }) {
-  const { t } = useTranslation()
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span className="inline-flex cursor-help items-center" aria-label={tip}>
-            <Badge variant="outline" className={NOT_WIRED_CLASS}>{t('page.agents.fields.notWired')}</Badge>
-          </span>
-        }
-      />
-      <TooltipContent side="top" className="max-w-72">
-        <span className="leading-5">{tip}</span>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
 
 function Section({ title, extra, hint, children }: {
   title: string
@@ -264,7 +243,7 @@ const SKILL_MODE_META: Record<SkillMode, 'skillModePinned' | 'skillModeAuto' | '
   disabled: 'skillModeDisabled',
 }
 
-export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps, onAddMcp, nameOptional }: AgentFieldsProps) {
+export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps, memoryStores, onAddMcp, nameOptional }: AgentFieldsProps) {
   const { t } = useTranslation()
   const f = (key: string) => t(`page.agents.fields.${key}`)
   const set = (patch: Partial<AgentDefinition>) => onChange({ ...value, ...patch })
@@ -408,7 +387,6 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <Label id="agent-def-params-label">{f('paramsLabel')}</Label>
-            <NotWired tip={f('noteParams')} />
           </div>
           <KeyValueRows
             record={value.model.params ?? {}}
@@ -418,6 +396,7 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
             addLabel={f('paramsAdd')}
             removeLabel={f('remove')}
           />
+          <p className="text-xs text-muted-foreground">{f('noteParams')}</p>
         </div>
       </Section>
 
@@ -514,16 +493,12 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
                 </div>
               )
             })}
-            <div className="flex items-center gap-2 border-t bg-muted/30 px-3 py-1.5">
-              <NotWired tip={f('builtinNote')} />
-            </div>
           </div>
         )}
 
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <Label id="agent-def-mcp-label">{f('mcpLabel')}</Label>
-            <NotWired tip={f('mcpNote')} />
             {onAddMcp && (
               <Button type="button" size="sm" variant="outline" className="ml-auto" onClick={onAddMcp}>
                 <Plus />
@@ -565,9 +540,6 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
                 ))}
               </SelectContent>
             </Select>
-          )}
-          {builtin && mcpEntries.length > 0 && (
-            <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{f('toolsConflict')}</p>
           )}
         </div>
       </Section>
@@ -613,7 +585,6 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
                   className="w-24 font-mono text-xs"
                   onChange={e => setSkill(i, { version: e.target.value.trim() || undefined })}
                 />
-                <NotWired tip={f('skillVersionNote')} />
               </div>
               <div className="w-44 shrink-0">
                 <Select
@@ -647,17 +618,30 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
       </Section>
 
       {/* ⑧ 记忆挂载 */}
-      <Section title={f('memoryTitle')} extra={<NotWired tip={f('memoryNote')} />}>
+      <Section title={f('memoryTitle')}>
         <div className="flex flex-col gap-1.5">
           {value.memory.map((m, i) => (
             <div key={i} className="flex flex-wrap items-center gap-1.5">
-              <Input
-                aria-label={f('memoryStoreLabel')}
-                value={m.store}
-                placeholder={f('memoryStorePlaceholder')}
-                className="min-w-36 flex-1 font-mono text-xs"
-                onChange={e => setMemory(i, { store: e.target.value })}
-              />
+              <div className="min-w-36 flex-1">
+                <Select
+                  items={Object.fromEntries([
+                    ...memoryStores.map(o => [o.id, o.id]),
+                    // 库被删了、定义里还挂着它：照实显示出来（保存时项目检查会点名）
+                    ...(m.store && !memoryStores.some(o => o.id === m.store) ? [[m.store, t('page.agents.fields.memoryStoreMissing', { store: m.store })]] : []),
+                  ])}
+                  value={m.store || null}
+                  onValueChange={v => setMemory(i, { store: String(v ?? '') })}
+                >
+                  <SelectTrigger size="sm" className="w-full font-mono text-xs" aria-label={f('memoryStoreLabel')}>
+                    <SelectValue placeholder={f('memoryStorePickPlaceholder')} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {memoryStores.map(o => (
+                      <SelectItem key={o.id} value={o.id} className="font-mono text-xs">{o.id}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="w-28 shrink-0">
                 <Select
                   items={{ read_only: f('memoryAccessReadOnly'), read_write: f('memoryAccessReadWrite') }}
@@ -684,6 +668,9 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
               <RemoveRowButton label={f('remove')} onClick={() => set({ memory: value.memory.filter((_, j) => j !== i) })} />
             </div>
           ))}
+          {memoryStores.length === 0 && (
+            <p className="text-xs text-muted-foreground">{f('memoryNoStores')}</p>
+          )}
           <Button
             type="button"
             variant="outline"

@@ -138,7 +138,11 @@ export interface RunOpts {
   bare?: boolean;
   attachFiles?: string[];
   mcp?: McpRun;
-  tools?: 'none' | 'read' | 'write'; // 手搭管线 Agent 节点的工作方式（见 runPi 注释）；缺省=内建工具全开
+  /** 允许的内置工具（执行器自己的工具名）：缺省＝执行器内建工具全开；[]＝不带工具；给了清单＝白名单。
+   *  手搭管线的 Agent 节点按 Agent 的行为档预设＋逐工具开关算出来（effectiveBuiltinTools），再换成执行器的名字。 */
+  tools?: string[];
+  /** 技能目录（Pi 公开 CLI 的 --skill）：Agent 挂的「技能池」方式的技能，交给执行器按需取用 */
+  skillDirs?: string[];
   planningOnly?: boolean; // Pi only: prompt on stdin, no tools, project context, or persistent session.
 }
 
@@ -146,12 +150,14 @@ export interface RunResult {
   text: string;
   usage: { input: number; output: number };
   spawn?: { pid: number; exitCode: number | null; durationMs: number };
+  /** 执行器照实说明的事（如「这个执行器不透传模型参数：temperature」）——引擎记进任务事件，给人看 */
+  notices?: string[];
 }
 
 /** 按 profile.harness 路由到正确的 CLI 并执行 */
 export async function runHarness(opts: RunOpts, prompt: string): Promise<RunResult> {
   const harness = opts.profile.harness ?? 'pi';
-  if (opts.planningOnly && (harness !== 'pi' || (opts.tools !== undefined && opts.tools !== 'none') ||
+  if (opts.planningOnly && (harness !== 'pi' || (opts.tools !== undefined && opts.tools.length > 0) ||
     opts.mcp !== undefined || opts.attachFiles !== undefined)) {
     throw new Error('planningOnly 仅支持 Pi，tools 须为 none 或省略，不接受 mcp 或 attachFiles');
   }
@@ -203,7 +209,17 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // 建线（planningOnly）的支柱上没有这一项。单位与成本页同口径（Pi 直连 1 token＝1 credit）。
   const cap = opts.profile.limits?.maxCredits;
   const budget = cap !== undefined && !opts.planningOnly ? { cap, usage: { input: 0, output: 0 } } : undefined;
+  const notices: string[] = [];
   const piModel: Record<string, unknown> = { id: model };
+  // 模型参数透传（model.params，取超集）：Pi 的 models.json 认 samplingParams（开放键值，OpenAI 兼容接口才生效——
+  // 见 Pi 文档 models.md「Configure sampling」）。供应商是 anthropic-messages 接口时 Pi 不认，照实说明、不拦。
+  const params = opts.profile.params;
+  const paramKeys = params ? Object.keys(params) : [];
+  const anthropicApi = pc.baseURL.includes('/anthropic');
+  if (paramKeys.length && !opts.planningOnly) {
+    if (anthropicApi) notices.push(`当前执行器不透传模型参数（Pi 只在 OpenAI 兼容接口上认 samplingParams）：${paramKeys.join('、')}`);
+    else piModel.samplingParams = params;
+  }
   if (thinking !== undefined) {
     // 选了档位才告诉 Pi 这个模型会思考：Pi 才会把档位翻成供应商的参数（OpenAI 兼容接口即 reasoning_effort）。
     // 不配映射时 Pi 最高只发到 high、max 会被压掉，所以按声明（没声明就全档位）给它一张 1:1 的映射表。
@@ -235,17 +251,22 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
     for (const f of opts.attachFiles) args.push(`@${f}`);
   }
   const useMcp = opts.mcp && opts.mcp.tools.length > 0;
-  // 裸模式（无工具——评审/PM 等纯推理用）；手搭管线的 Agent 节点按工作方式给工具：
-  // none=不带工具；read=只读（Pi 公开 CLI 的 --tools 白名单，只留读类内建工具）；write=缺省内建工具（读/改/写/命令）
+  // 工具（Pi 公开 CLI）：tools 缺省＝内建工具全开；[]＝不带工具；清单＝--tools 白名单（Pi 的工具名）。
+  // 挂 MCP 时靠 Pi 的扩展机制（自带的 pi-mcp-extension 把 Hardesk 核准的工具注册成扩展工具）。两条真 Pi 实测（2026-12-21）：
+  //   ① --no-tools 连扩展注册的工具一起关——带 MCP 时内建全关要用 --no-builtin-tools；
+  //   ② --tools 白名单只自动保留「原生」MCP 工具（mcp__ 前缀），扩展注册的照滤——内建与 MCP 并存时，
+  //      把这次放行的 MCP 工具名一并写进白名单。
   if (opts.planningOnly) {
     args.push('--no-tools', '--no-context-files', '--no-approve');
-  } else if (useMcp) {
-    args.push('--no-builtin-tools', '--no-approve', '--no-context-files',
-      '--extension', fileURLToPath(new URL('./pi-mcp-extension.ts', import.meta.url)));
-  } else if (opts.bare || opts.tools === 'none') {
-    args.push('--no-tools');
-  } else if (opts.tools === 'read') {
-    args.push('--tools', 'read,grep,find,ls');
+  } else {
+    const tools = opts.tools;
+    const list = tools !== undefined && tools.length > 0 ? [...tools, ...(useMcp ? opts.mcp!.tools.map(t => t.name) : [])] : null;
+    if (list) args.push('--tools', list.join(','));
+    else if (useMcp) args.push('--no-builtin-tools'); // 只有 MCP：内建全关（tools 省略＝老调用点，同样是只要 MCP），扩展工具留着
+    else if (opts.bare || (tools !== undefined && tools.length === 0)) args.push('--no-tools');
+    if (useMcp) args.push('--no-approve', '--no-context-files', '--extension', fileURLToPath(new URL('./pi-mcp-extension.ts', import.meta.url)));
+    // 技能池（skills[].mode=auto）：技能目录交给 Pi 的 --skill，用到时再取正文（钉住的仍全文进系统提示词）
+    for (const dir of opts.skillDirs ?? []) args.push('--skill', dir);
   }
   // 无人值守硬化（2026-11-13 血训：pi 无 --cwd 参数——传了会在 stdin 等交互确认，挂满超时窗零产出；
   // 工作目录已由 execTracked 的 opts.cwd 传递。七 flag 与 pi.ts 血泪集对齐）：
@@ -258,7 +279,7 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   try {
     // 每次调用独享 Pi 配置，互不覆盖，也不读写用户桌面的 models.json/auth.json。
     piDir = mkdtempSync(path.join(os.tmpdir(), 'hardesk-pi-'));
-    const anthropic = pc.baseURL.includes('/anthropic');
+    const anthropic = anthropicApi;
     const models = { providers: { [provider]: {
       baseUrl: anthropic ? pc.baseURL : normalizeOpenAIBaseURL(pc.baseURL),
       api: anthropic ? 'anthropic-messages' : 'openai-completions',
@@ -323,7 +344,7 @@ async function runPi(opts: RunOpts, prompt: string): Promise<RunResult> {
   // 解析在 try 外：parsePiJson 的判定性失败（stopReason error/aborted、事件流无 assistant 文本）
   // 必须原样冒泡——上面的 catch 会把它重包成「Pi 执行失败：」并弄丢 spawn 留尸元数据。
   if (opts.planningOnly) return parsePlanningPiJson(r, key);
-  return parsePiJson(r.stdout.replaceAll(key, '[REDACTED]'), r.durationMs, r.pid, useMcp);
+  return { ...parsePiJson(r.stdout.replaceAll(key, '[REDACTED]'), r.durationMs, r.pid, useMcp), ...(notices.length ? { notices } : {}) };
 }
 
 // Never forward free-form diagnostics: these can echo the prompt, keys, or proxy credentials.
@@ -498,6 +519,11 @@ async function runDeepSeek(opts: RunOpts, prompt: string): Promise<RunResult> {
   env.DEEPSEEK_API_KEY = key;
 
   const args: string[] = ['--profile', 'headless', prompt];
+  const notices: string[] = [];
+  const paramKeys = opts.profile.params ? Object.keys(opts.profile.params) : [];
+  if (opts.tools && opts.tools.length > 0) notices.push('当前执行器（dsh）不支持按工具开关：内建工具按 dsh 的缺省');
+  else if (opts.tools && opts.tools.length === 0) notices.push('当前执行器（dsh）不支持去掉内建工具：dsh 的缺省工具照开');
+  if (paramKeys.length) notices.push(`当前执行器不透传模型参数：${paramKeys.join('、')}`);
 
   try {
     const vec = spawnVector('dsh', args);
@@ -511,6 +537,7 @@ async function runDeepSeek(opts: RunOpts, prompt: string): Promise<RunResult> {
       text: r.stdout.trim(),
       usage: { input: 0, output: 0 }, // dsh headless 不报告 usage
       spawn: { pid: r.pid, exitCode: r.exitCode, durationMs: r.durationMs },
+      ...(notices.length ? { notices } : {}),
     };
   } catch (err) {
     const e = err as ExecResult & Error;

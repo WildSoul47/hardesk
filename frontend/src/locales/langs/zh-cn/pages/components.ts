@@ -83,8 +83,17 @@ const components = {
       unmerged: '有未合并改动',
       run_failed: '没跑完',
       input_missing: '缺输入',
-      command_missing: '命令没登记'
+      command_missing: '命令没登记',
+      gate_failed: '闸反复失败',
+      merge_failed: '合并失败',
+      tool_approval: '工具待批'
     },
+    toolApprove: '批准使用',
+    toolReject: '拒绝',
+    toolRejectNoteLabel: '拒绝说明（可选——会交给节点，它不带这个工具重跑）',
+    toolRejectConfirm: '确认拒绝',
+    toolApproveToast: '已批准：节点带着这个工具重跑（只这一步有效）',
+    toolRejectToast: '已拒绝（说明已交给节点）',
     signoffApprove: '通过',
     signoffReject: '打回',
     signoffNoteLabel: '打回意见（必填）',

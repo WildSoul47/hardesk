@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ArSession } from '../ar.js';
-import { createArConfigStore, type ArConfigStore } from '../ar-config.js';
+import { createArConfigStore, libraryAgentResolver, type ArConfigStore } from '../ar-config.js';
+import { saveLibraryAgent } from '../agents-library.js';
 import { readProjectHarnessConfig } from '../harness/registry.js';
 import { openDb, getTask, listArtifacts, listTasks } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
@@ -63,13 +64,18 @@ it('uses real Pi with each pillar on its own instance model, publishes the revie
     git('add', 'hardesk.json');
     git('commit', '-m', 'fixture');
     vi.stubEnv('AR_TEST_KEY', 'not-a-real-key');
-    const pillars = testPillars(['m-arbp', 'm-coe', 'm-services']);
+    const db = await openDb(':memory:');
+    // 三支柱先落进本项目的 Agent 库（真产道 saveLibraryAgent；模型各选各的，职责说明在 system 上），
+    // 配置只存库引用，解析照生产一样走项目库 + agents/ 文件。
+    for (const [id, model] of [['arbp', 'm-arbp'], ['coe', 'm-coe'], ['ssc', 'm-services']] as const) {
+      await saveLibraryAgent({ repoRoot: root, db, patch: { id, name: `${id.toUpperCase()} 支柱`, model: { id: model }, harness: 'pi', mode: 'ask', tools: [], system: `职责（${id}）` }, actor: 'test', via: 'test' });
+    }
+    const pillars = testPillars();
     // 供应商探针照生产一样读项目 hardesk.json（key 恒可用由 testEnv 保证，真实调用走 runner 自己的 key 解析）
     const arConfig: ArConfigStore = createArConfigStore(memoryArConfigPort({
       draft: pillars,
       enabled: { version: 1, pillars, verifiedAt: '2026-12-09T00:00:00.000Z', verifiedBy: 'test' },
-    }), root, { ...testEnv, providers: () => readProjectHarnessConfig(root, 'pi').providers });
-    const db = await openDb(':memory:');
+    }), root, { ...testEnv, providers: harness => readProjectHarnessConfig(root, harness).providers, resolveAgent: libraryAgentResolver(db, root) });
     const cfg = { repoRoot: root, baseBranch: 'master', checks: [] };
     const policy = { autoMerge: false, sensitivePaths: [], maxAutoDiffChars: 20000 };
     app = await createTestServer({ db, cfg, policy, arConfig: () => arConfig });

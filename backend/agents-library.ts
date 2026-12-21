@@ -3,7 +3,7 @@
 // REST 与 tRPC 同名 procedure 共用这一份，错误只抛 ContractError，由两个面各自折算成回包。
 // 新项目空白起步：没有 agents/ 目录就是空库，不种任何默认 Agent。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
 import { formatZodError } from '../shared/schemas/format.js';
@@ -14,6 +14,7 @@ import { insertEvent } from './db.js';
 import { readProjectHarnessConfig } from './harness/registry.js';
 import { loadSkills } from './skills.js';
 import { enabledMcpIds } from './mcp.js';
+import { memoryDir } from './memory-stores.js';
 import { checkAgentThinking } from './thinking.js';
 import { ContractError } from './contract-error.js';
 
@@ -198,6 +199,12 @@ export async function agentDefinitionProblems(repoRoot: string, db: DbHandle, ag
   const enabled = mcpIds.length ? await enabledMcpIds(db, mcpIds) : new Set<string>();
   for (const id of mcpIds) {
     if (!enabled.has(id)) problems.push(`${at}的工具里引用的 MCP「${id}」没有在本项目登记或已停用——到设置的 MCP 分区登记或启用，或去掉它`);
+  }
+  // 记忆库挂载只认项目里已建的库（目录即库：memory/<store>/）——开跑前挂不上就白跑一趟，保存时就拦
+  for (const mount of agent.memory) {
+    if (!statSync(path.join(memoryDir(repoRoot), mount.store), { throwIfNoEntry: false })?.isDirectory()) {
+      problems.push(`${at}挂载的记忆库「${mount.store}」不在本项目里——到设置的「记忆库」分区建库，或去掉这条挂载`);
+    }
   }
   return problems;
 }

@@ -55,9 +55,12 @@ export const deliveredArtifactSchema = z.object({
 });
 export type DeliveredArtifact = z.infer<typeof deliveredArtifactSchema>;
 
-/** 交付对象：{"outlet","summary","artifacts":[…]} 或 {"ask":"要问人的问题"}（容错：类型不对的字段当没给） */
+/** 交付对象：{"outlet","summary","artifacts":[…]} 或 {"ask":"要问人的问题"}，或 {"ask_tool":"工具名","reason":"为什么需要"}
+ *  （申请使用一个没放行的工具——人批准后这一步重跑）。容错：类型不对的字段当没给。 */
 export const deliverDocSchema = z.object({
   ask: optionalString,
+  ask_tool: optionalString,
+  reason: optionalString,
   outlet: optionalString,
   summary: optionalString,
   artifacts: z.unknown().transform((value) => (Array.isArray(value) ? value : undefined)).optional(),

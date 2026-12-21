@@ -83,19 +83,20 @@ describe('Agent 库：起步、新建、项目里的检查', () => {
     expect((await bad.json()).error).toContain('id 只能用小写字母、数字、连字符');
   });
 
-  it('项目里的检查一次列全：模型没绑供应商、推理强度不是声明过的档位、技能不存在、MCP 没登记', async () => {
+  it('项目里的检查一次列全：模型没绑供应商、推理强度不是声明过的档位、技能不存在、MCP 没登记、记忆库没建', async () => {
     const r = await rest(c.agentsSave({ agent: {
       id: 'broken', name: '坏样', harness: 'pi', mode: 'auto',
       model: { id: 'no-such-model', effort: 'ultra' }, skills: [{ id: 'ghost' }],
-      tools: [{ type: 'mcp', server: 'ghost-mcp' }],
+      tools: [{ type: 'mcp', server: 'ghost-mcp' }], memory: [{ store: 'ghost-store', access: 'read_write' }],
     } }));
     expect(r.status).toBe(400);
     const { error, errors } = await r.json();
-    expect(errors).toHaveLength(4);
+    expect(errors).toHaveLength(5);
     expect(error).toContain('模型「no-such-model」没有绑定供应商');
     expect(error).toContain('推理强度「ultra」不是思考档位');
     expect(error).toContain('不存在的技能「ghost」');
     expect(error).toContain('MCP「ghost-mcp」没有在本项目登记或已停用');
+    expect(error).toContain('挂载的记忆库「ghost-store」不在本项目里');
     expect(existsSync(path.join(repoRoot, 'agents', 'broken.json'))).toBe(false); // 不过＝文件零接触
   });
 

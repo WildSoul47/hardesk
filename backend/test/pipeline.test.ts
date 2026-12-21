@@ -6,8 +6,8 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb, getTask, listEvents, listArtifacts, getArtifact, listTasks, insertArtifact, taskSheetContent } from '../db.js';
-import { createTask, engineTick, resolveSignoff, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
-import type { AgentNodeArgs, AgentNodeRun } from '../pipeline.js';
+import { createTask, engineTick, resolveSignoff, resolveToolApproval, resumeTask, type EngineAdapter, type TickPolicy } from '../engine.js';
+import { pendingToolGrant, type AgentNodeArgs, type AgentNodeRun } from '../pipeline.js';
 import { collectWorkflowIssues, type WorkflowNode } from '../workflow.js';
 import { resolveChecks } from '../config.js';
 import { saveLibraryAgent, archiveLibraryAgent } from '../agents-library.js';
@@ -612,5 +612,70 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     expect(((await trpcErr.json()) as { error: string }).error).toBe(restMsg);
     const again = await c.workflows() as { workflows: { file: string }[] };
     expect(again.workflows.some(w => w.file === '散架')).toBe(false);
+  });
+});
+
+describe('工具审批（permission_policy: always_ask）：Agent 申请→停下等人→任务台批准或拒绝→这一步重跑', () => {
+  /** bash 设了 always_ask 的实施 Agent：别的内置工具照常放行 */
+  const gated = () => agent('甲', { agent: { type: 'inline', name: '甲', model: { id: 'm1' }, harness: 'pi', mode: 'implement',
+    tools: [{ type: 'builtin', configs: [{ name: 'bash', permission_policy: { type: 'always_ask' } }] }] } });
+  const line = () => repo({ p: doc('p', [INTAKE(), gated(), DONE()], { 进件: to('甲'), 甲: to('完成') }) });
+  const askTool = (tool: string, reason = '要跑测试'): AgentNodeRun => ({ outcome: { kind: 'ask_tool', tool, reason }, usage: { input: 0, output: 0 } });
+  /** 第一次申请 bash，之后交付 */
+  const asker = (seen: AgentNodeArgs[]) => fake({ runAgentNode: async (a: AgentNodeArgs) => { seen.push(a); return seen.length === 1 ? askTool('bash') : ok([docArt('甲稿')]); } });
+
+  it('申请：停下等人（工具待批），等人期间不重跑；批准后节点带着那一个工具重跑并交付；用掉就失效', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '要跑测试', '验收', 'p');
+    const seen: AgentNodeArgs[] = [];
+    const adapter = asker(seen);
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    expect(await holdOf(db, t.id)).toMatchObject({ kind: 'tool_approval', station: '甲', tool: 'bash', reason: '要跑测试' });
+    expect(await pendingToolGrant(db, t.id, '甲')).toBeNull(); // 人还没批：什么都不放行
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(seen).toHaveLength(1); // 等人期间不自己重跑
+    expect(seen[0]!.grantedTool).toBeNull();
+    expect((await resolveToolApproval(db, t.id, 'approve', '', r)).outcome).toBe('approved');
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'implementing', station: '甲' });
+    expect(await pendingToolGrant(db, t.id, '甲')).toBe('bash');
+    expect((await listEvents(db, t.id, 'tool_approval')).map(e => e.payload)).toEqual([{ station: '甲', tool: 'bash', decision: 'approve' }]);
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.grantedTool).toBe('bash');
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'completed' });
+    // 这一步交付完，这次批准就用掉了：同一节点再跑（比如被下游退回来）不再带着它
+    expect(await pendingToolGrant(db, t.id, '甲')).toBeNull();
+  });
+
+  it('拒绝：可以带一句说明，作为《人工说明》交给这一步；节点不带那个工具重跑', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '不许跑测试', '验收', 'p');
+    const seen: AgentNodeArgs[] = [];
+    const adapter = asker(seen);
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect((await resolveToolApproval(db, t.id, 'reject', '别跑命令，按文档写', r)).outcome).toBe('rejected');
+    expect(await pendingToolGrant(db, t.id, '甲')).toBeNull();
+    await engineTick(db, adapter, noAuto, { repoRoot: r });
+    expect(seen[1]!.grantedTool).toBeNull();
+    expect(seen[1]!.humanNotes.map(n => [n.name, n.content])).toEqual([['人工说明', '未批准使用工具「bash」：别跑命令，按文档写']]);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'completed' });
+    expect((await listEvents(db, t.id, 'tool_approval')).map(e => e.payload.decision)).toEqual(['reject']);
+  });
+
+  it('不在「工具待批」上不能审批：执行中、停在别的停下等人（如提问）都人话拒，状态不动', async () => {
+    const r = line();
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '先问一句', '验收', 'p');
+    await expect(resolveToolApproval(db, t.id, 'approve', '', r)).rejects.toThrow(/只有「等人」状态可以审批工具/);
+    const seen: AgentNodeArgs[] = [];
+    const asking = fake({ runAgentNode: async (a: AgentNodeArgs) => { seen.push(a); return { outcome: { kind: 'ask', question: '先确认目录？' }, usage: { input: 0, output: 0 } }; } });
+    await engineTick(db, asking, noAuto, { repoRoot: r });
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    await expect(resolveToolApproval(db, t.id, 'approve', '', r)).rejects.toThrow(/当前停下的原因不是工具待批（ask）/);
+    expect(await getTask(db, t.id)).toMatchObject({ status: 'awaiting_human', station: '甲' });
+    expect(await listEvents(db, t.id, 'tool_approval')).toEqual([]);
   });
 });

@@ -1,0 +1,19 @@
+{
+  "id": "ssc",
+  "name": "SSC",
+  "description": "",
+  "metadata": {},
+  "model": {
+    "id": "glm-5.4",
+    "effort": "low",
+    "params": {}
+  },
+  "harness": "pi",
+  "mode": "ask",
+  "tools": [],
+  "system": "SSC：核对配置、访问、预算和运行前提；未知是未知，不允许把有名字当作已验证，也不替人授权。",
+  "skills": [],
+  "memory": [],
+  "limits": {},
+  "version": 3
+}

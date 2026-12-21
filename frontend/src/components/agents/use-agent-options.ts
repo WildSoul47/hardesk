@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { AGENT_HARNESSES } from '@shared/schemas/agentDef'
 import { useAuth } from '@/lib/auth'
 import { useTRPC, type Outputs } from '@/lib/trpc'
-import type { AgentHarnessOption, AgentMcpOption, AgentSkillOption } from '@/components/agents/agent-fields'
+import type { AgentHarnessOption, AgentMcpOption, AgentMemoryStoreOption, AgentSkillOption } from '@/components/agents/agent-fields'
 
 /** Agent 库清单条目（tRPC agentsList 回包，形状由后端推导） */
 export type AgentLibraryEntry = Outputs['agentsList']['agents'][number]
@@ -26,13 +26,14 @@ export function defaultModelIdOf(harnessOptions: AgentHarnessOption[]): string {
   return ''
 }
 
-/** Agent 编辑面共用的选项清单：执行器（模型已按 provider 摊平去重、efforts＝该模型声明的思考档位）、技能、MCP */
+/** Agent 编辑面共用的选项清单：执行器（模型已按 provider 摊平去重、efforts＝该模型声明的思考档位）、技能、MCP、记忆库 */
 export function useAgentOptions() {
   const api = useTRPC()
   const { isAdmin } = useAuth()
   const skillsRes = useQuery(api.skills.queryOptions())
   const harnessRes = useQuery(api.harnessList.queryOptions())
   const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin }))
+  const memoryRes = useQuery(api.memoryStores.queryOptions())
 
   const harnessOptions = useMemo<AgentHarnessOption[]>(() => {
     const list = harnessRes.data?.harnesses ?? []
@@ -61,6 +62,11 @@ export function useAgentOptions() {
     () => (mcpRes.data?.servers ?? []).filter((s) => s.enabled).map((s) => ({ id: s.id, name: s.name })),
     [mcpRes.data],
   )
+  /** 项目里已建的记忆库（挂载只认已建的库；所有成员都读得到清单） */
+  const memoryStores = useMemo<AgentMemoryStoreOption[]>(
+    () => (memoryRes.data?.stores ?? []).map((s) => ({ id: s.store })),
+    [memoryRes.data],
+  )
   /** 项目里有没有至少一个「配了模型的供应商」——没有的话新建/内联 Agent 存不了（模型须绑到唯一供应商） */
   const hasProviderModel = (harnessRes.data?.harnesses ?? []).some((h) =>
     (h.providers ?? []).some((p) => (p.models ?? []).length > 0),
@@ -70,6 +76,7 @@ export function useAgentOptions() {
     harnessOptions,
     skillOptions,
     mcpOptions,
+    memoryStores,
     /** 选项清单是否还在首载（AgentFields 的选项不全时先不催人） */
     loading: skillsRes.isPending || harnessRes.isPending,
     /** harnessList 已就绪（空态文案「先去设置加模型」只在就绪后出现） */

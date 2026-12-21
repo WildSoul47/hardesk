@@ -15,7 +15,7 @@ export interface HarnessProfileSpec {
   systemPrompt?: string; // Agent 定义的 system（人设/职责），前置注入
   harness?: string; // Agent 级执行器（'pi' | 'dsh'）；不写＝全局缺省
   thinking?: string; // 思考档位（2026-12-13）：这个 Agent 自己选的，如 'low'；没选＝执行器的缺省
-  params?: Record<string, unknown>; // 模型参数，随 profile 带着传；目前没有执行器读它（规格第二步甲档接通）
+  params?: Record<string, unknown>; // 模型参数：runner 原样交给执行器（Pi 在 OpenAI 兼容接口上当 samplingParams）；执行器用不上的键由 runner 照实说明
   limits?: RunLimits; // 运行上限：预算（maxCredits）在 runner 里边跑边盯，重试（maxRetries）在 makePicker 里做
 }
 
@@ -59,7 +59,11 @@ export function agentNodePrompt(args: {
   task: HarnessTaskSpec;
   nodeName: string;
   instruction: string;
-  tools: 'none' | 'read' | 'write';
+  tools: 'none' | 'read' | 'write'; // 工作方式：none 不带工具／read 只读／write 可改工作区（按这次实际放行的工具算）
+  /** 这次没放行、需要人批准才能用的工具（permission_policy: always_ask） */
+  withheldTools?: { name: string }[];
+  /** 人刚批准的这一步可用的那一个工具（只这一步有效） */
+  grantedTool?: string | null;
   systemPrompt?: string;
   outlets: string[];
   delivers: { name: string; kind: string }[];
@@ -95,6 +99,12 @@ ${section('你的设定', args.systemPrompt)}
 ${section('本步要做的事', args.instruction)}
 【工作方式】
 ${accessLine}
+${args.grantedTool ? `【本次已批准的工具】
+工具「${args.grantedTool}」这一步已获批准使用（只这一步有效，下次再要用需再申请）。
+` : ''}
+${args.withheldTools?.length ? `【需要批准才能用的工具】
+以下工具这次没有放行：${args.withheldTools.map(t => `「${t.name}」`).join('、')}。确需使用时不要硬做、也不要用别的方式绕过：改输出 {"ask_tool": "工具名", "reason": "为什么需要"}，流程会停下等人批准；批准后这一步重跑并放行那一个工具。
+` : ''}
 ${section('收到的产物', args.inputs.map(render).join('\n\n'))}
 ${section('返工材料', args.rework ? `你被「${args.rework.from}」退回来了。先看材料，针对性修改，不要重做无关的部分。\n\n${args.rework.materials.map(render).join('\n\n')}` : undefined)}
 ${section('人工说明', args.humanNotes?.map(render).join('\n\n'))}
@@ -110,5 +120,6 @@ ${args.delivers.map(d => `- ${d.name}（${kindLabel(d.kind)}）`).join('\n')}
 ${deliverSpec}
 - ${args.outlets.length > 1 ? `outlet 从这几个出口里选一个：${args.outlets.map(o => `「${o}」`).join('、')}。` : `本步只有一个出口，outlet 写「${args.outlets[0]}」。`}
 - 遇到必须由人决定的事，不要硬做：改输出 {"ask": "你要问的问题"}，流程会停下等人。
+- 需要用一个没放行的工具时：改输出 {"ask_tool": "工具名", "reason": "为什么需要"}，同样停下等人批准。
 代码块之外不要再写别的内容。`;
 }

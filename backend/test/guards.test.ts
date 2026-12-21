@@ -178,3 +178,21 @@ describe('守卫⑥：前端不再手抄服务端的形状', () => {
     for (const name of derived) expect(src, name).toMatch(new RegExp(`\\btype\\s+${name}\\b`));
   });
 });
+
+describe('守卫⑦：界面文案的插值只用单花括号', () => {
+  // 本项目 i18next 的插值写法是 {name}。2026-12-21 真 浏览器验收抓到过写成 {{name}} 的：界面上原样显示占位符，
+  // 类型检查与构建都放行。写成守卫：两份文案里再出现双花括号即败。
+  const localeFiles = ['zh-cn', 'en-us'].flatMap(lang => walk(path.join(root, 'frontend', 'src', 'locales', 'langs', lang), ['.ts']));
+
+  it('两份文案文件里没有 {{…}}', () => {
+    const offenders = localeFiles
+      .filter(file => /\{\{[^}]*\}\}/.test(readFileSync(file, 'utf8')))
+      .map(file => `${rel(file)}: ${readFileSync(file, 'utf8').match(/\{\{[^}]*\}\}/)![0]}`);
+    expect(offenders).toEqual([]);
+  });
+
+  it('守卫不空转：两份文案都扫到了（各不少于十个文件），且确实有用到 {x} 插值的键', () => {
+    expect(localeFiles.length).toBeGreaterThanOrEqual(20);
+    expect(localeFiles.some(file => /:\s*'[^']*\{[a-zA-Z]+\}[^']*'/.test(readFileSync(file, 'utf8')))).toBe(true);
+  });
+});
