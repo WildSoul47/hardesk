@@ -49,7 +49,8 @@ function SettingsPage() {
   const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: isAdmin }))
   const statsRes = useQuery(api.stats.queryOptions())
   const insightsRes = useQuery(api.opsInsights.queryOptions())
-  const agentsRes = useQuery(api.agents.queryOptions())
+  // Agent 库清单：Harness 分区的「使用者」统计按在役（未归档）Agent 聚合
+  const agentsRes = useQuery(api.agentsList.queryOptions())
   const configRes = useQuery(api.config.queryOptions())
 
   const navGroups: { titleKey: string; items: NavItem[] }[] = [
@@ -98,6 +99,8 @@ function SettingsPage() {
     statsRes.isPending || insightsRes.isPending || agentsRes.isPending || configRes.isPending
 
   const harnesses = harnessList.data?.harnesses ?? []
+  // 在役（未归档）Agent：Harness 分区「使用者」的统计口径——归档的不算在用
+  const activeAgents = (agentsRes.data?.agents ?? []).filter((a) => !a.archived)
 
   return (
     <div className="flex h-full gap-5">
@@ -171,11 +174,9 @@ function SettingsPage() {
             {active === 'general' && <GeneralSection config={configRes.data?.config} />}
             {active === 'models' && <ModelsSection harnesses={harnesses} />}
             {active === 'platform' && <PlatformSection stats={statsRes.data} />}
-            {active === 'skills' && (
-              <SkillsSection skills={skillsRes.data?.skills ?? []} bindings={skillsRes.data?.bindings ?? []} />
-            )}
+            {active === 'skills' && <SkillsSection skills={skillsRes.data?.skills ?? []} />}
             {active === 'commands' && <CommandsSection config={configRes.data?.config} />}
-            {active === 'harness' && <HarnessSection harnesses={harnesses} agents={agentsRes.data ?? []} />}
+            {active === 'harness' && <HarnessSection harnesses={harnesses} agents={activeAgents} />}
             {active === 'usage' && <UsageSection stats={statsRes.data} insightRows={insightsRes.data?.rows ?? []} />}
           </>
         )}

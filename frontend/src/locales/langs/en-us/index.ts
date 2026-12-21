@@ -5,7 +5,6 @@ import settings from './pages/settings';
 import legion from './pages/legion';
 import agents from './pages/agents';
 import flow from './pages/flow';
-import auto from './pages/auto';
 import ask from './pages/ask';
 import daily from './pages/daily';
 import insights from './pages/insights';
@@ -25,7 +24,6 @@ const local: App.I18n.Schema = {
     legion,
     agents,
     flow,
-    auto,
     ask,
     daily,
     insights,

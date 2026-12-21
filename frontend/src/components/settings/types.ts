@@ -40,20 +40,19 @@ export interface ProviderDraft {
   thinking: ModelThinking
 }
 
-/** tRPC skills → skills[]（技能清单）与 bindings[]（哪张卡绑了哪个技能、怎么用） */
+/** tRPC skills → skills[]（技能清单；卡绑定已随老开发线退役，bindings 恒为空） */
 export type SkillInfo = Outputs['skills']['skills'][number]
-export type SkillBinding = Outputs['skills']['bindings'][number]
 
 /** tRPC stats（平台参数 + 使用统计用到的字段子集） */
 export type StatsInfo = Pick<Outputs['stats'],
-  'projectName' | 'agentCards' | 'workflow' | 'heartbeat' | 'loopRunning' | 'lastOpAt' | 'openUrgent' | 'autoOff' | 'ops24h' | 'credits24h' | 'tokens24h'>
+  'projectName' | 'heartbeat' | 'loopRunning' | 'lastOpAt' | 'openUrgent' | 'autoOff' | 'ops24h' | 'credits24h' | 'tokens24h'>
 
-/** tRPC opsInsights → rows[]（使用统计表取前 10）。工位（stage）在库里是可空列——没记工位的台账行界面显示「—」。 */
+/** tRPC opsInsights → rows[]（使用统计表取前 10）。执行者（stage=Agent 库 id/seat）在库里是可空列——没记的台账行界面显示「—」。 */
 export type InsightRow = Outputs['opsInsights']['rows'][number]
 export type InsightsResponse = Outputs['opsInsights']
 
 /** hardesk.json 里登记的命令（config.commands；脚本节点从这里按名称选）。形状取自 shared 的 schema（后端校验用同一份） */
 export type RegisteredCommand = z.infer<typeof projectCommandSchema>
 
-/** 军团卡（tRPC agents；Harness 分区「使用者」统计只用到这两项） */
-export type AgentHarnessRef = Pick<Outputs['agents'][number], 'slug' | 'harness'>
+/** Agent 库清单条目（tRPC agentsList；Harness 分区「使用者」统计只用到这两项） */
+export type AgentHarnessRef = Pick<Outputs['agentsList']['agents'][number], 'id' | 'harness'>

@@ -1,14 +1,14 @@
-// Ask page messages (en) — typed against the zh-cn module.
+// Ask an Agent page messages (en) — typed against the zh-cn module.
 import zhAsk from '../../zh-cn/pages/ask';
 
 const ask: typeof zhAsk = {
-  title: 'Chat',
+  title: 'Ask an Agent',
   fileBtn: 'File task',
   askWho: 'Ask',
-  pickCard: 'Pick an agent card',
-  emptyHint: '(Empty) Pick a card and ask away — it answers from its own ledger, and says "I don\'t know" when the material isn\'t there.',
+  pickAgent: 'Pick an Agent',
+  emptyHint: "(Empty) Pick an Agent and ask away — it answers with its own definition (model/persona/harness).",
   you: 'You',
-  card: 'Card',
+  agent: 'Agent',
   inputPh: 'Ask something? (Enter to send)',
   send: 'Ask',
   fileModalTitle: 'File directly (acceptance criteria must be hard: verifiable, with commands, with boundaries)',
@@ -16,17 +16,13 @@ const ask: typeof zhAsk = {
   fileTitlePh: 'e.g. Add YY feature to page XX',
   fileAcceptLabel: 'Acceptance criteria (one per line; verifiable, with commands, with boundaries)',
   fileAcceptPh: '1. …\n2. pnpm test all green\n3. Do not touch XX (boundary)',
-  workflowLabel: 'Workflow',
-  workflowDefault: 'Default dev line',
+  workflowLabel: 'Workflow (required — a filing must name the flow it runs)',
+  workflowNeedPick: 'Pick a workflow first',
   cancel: 'Cancel',
   fileConfirm: 'File task',
-  filedToast: 'Filed {id}: {title} (standard chain: PM→plan→implement→review→T0/human sign-off)',
+  filedToast: 'Filed {id}: {title}',
   filedWorkflow: 'via workflow {name}',
-  agentReply: '—— {name} ({role}) answered ——',
-  optSkills: '·skills:{list}',
-  optModePlan: '/plan only',
-  optModeAsk: '/ask only',
-  optModeImplement: '/implementation focus'
+  agentReply: '—— {name} answered ——'
 };
 
 export default ask;

@@ -1,4 +1,4 @@
-// 日报页（React 版）：战报收件箱（urgent 红框/技能徽章/知悉-处理）+ 24h 日报摘要。
+// 日报页（React 版）：战报收件箱（urgent 红框/知悉-处理）+ 24h 日报摘要。
 import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -49,13 +49,6 @@ function DailyPage() {
   const briefs = useQuery(api.briefs.queryOptions({ status: 'open' }))
   const digest = useQuery(api.digest.queryOptions())
   const stats = useQuery(api.stats.queryOptions())
-  // Slice 3.5：技能徽章数据源（任务→最近工位技能）
-  const board = useQuery(api.board.queryOptions())
-
-  const skillsByTask: Record<string, string[]> = {}
-  for (const task of board.data ?? []) {
-    if (task.skills.length > 0) skillsByTask[task.id] = task.skills
-  }
 
   const resolve = async (id: number, action: 'ack' | 'done') => {
     setResolving(id)
@@ -119,11 +112,6 @@ function DailyPage() {
                   <Badge variant="destructive">{t('page.daily.urgent')}</Badge>
                 )}
                 <b className="text-sm">{b.title}</b>
-                {(b.task_id ? (skillsByTask[b.task_id] ?? []) : []).map((s) => (
-                  <Badge key={s} variant="secondary">
-                    {s}
-                  </Badge>
-                ))}
                 <span className="ml-auto text-xs text-muted-foreground">
                   {b.created_at.slice(5, 16).replace('T', ' ')}
                 </span>

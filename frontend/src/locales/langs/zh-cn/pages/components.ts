@@ -1,4 +1,4 @@
-// 公共组件词条：任务台弹窗 + 拆解草案抽屉 + 布局杂项（项目切换器/页脚）。
+// 公共组件词条：任务台弹窗 + 进件材料 + 布局杂项（项目切换器/页脚）。
 const components = {
   taskAction: {
     title: '任务台',
@@ -51,12 +51,10 @@ const components = {
   taskStatus: {
     intake: '进件',
     planning: '规划中',
-    awaiting_decompose: '等拆解',
     implementing: '施工中',
     reviewing: '评审中',
     awaiting_merge: '待签字合并',
     merged: '已合并',
-    blocked: '阻塞',
     escalated: '已升级',
     abandoned: '已废弃',
     awaiting_human: '等人',
@@ -120,21 +118,7 @@ const components = {
       diff: '代码改动'
     }
   },
-  decompose: {
-    title: '拆解草案人审',
-    waiting: '等拆解',
-    pmOpinion: 'PM 意见：{reason}',
-    noDraft: '无未决草案（可能已裁决过）',
-    subPh: '子单标题',
-    remove: '删',
-    acceptPh: '验收标准（必须写硬：可验证、带命令、划边界）',
-    rejectBtn: '毙（退回重拆）',
-    approveBtn: '放行（按当前稿件建子单）',
-    noValid: '无有效子单（标题与验收均非空）——加子单或毙单',
-    dropConfirm: '有 {n} 个空壳子单将被丢弃，继续放行？',
-    rejectConfirm: '毙掉这份拆解草案？父单将退回（P1 升级等 PM 重拆或人接管）'
-  },
-  // 进件材料（聊天页进件、画布提单、任务台补交共用）
+  // 进件材料（问 Agent 页进件、画布提单、任务台补交共用）
   intake: {
     materialsLabel: '附带材料',
     materialsOptional: '（可选）',
@@ -156,11 +140,6 @@ const components = {
     submitAddedToast: '已补交材料：{names}',
     submitResumedToast: '已补交材料，任务继续',
     cancel: '取消'
-  },
-  layout: {
-    projectLabel: '项目：{name}',
-    projectBadge: '📦 项目：{name}',
-    footer: 'hardesk · 军团执行核（Business OS harness）'
   }
 };
 

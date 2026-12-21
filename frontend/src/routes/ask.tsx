@@ -1,6 +1,5 @@
-// 对话页（M12 React 版）：选卡直接问——多轮消息列表（客户端历史，无服务端会话——YAGNI）。
-// 问谁带谁的上下文（后端 askContextFor）：PM 带看板、评审带打回意见、实现者带反馈线。
-// 进件走直表单（标题+硬验收标准，人写人负责）。
+// 问 Agent 页（React 版）：选库里的某份 Agent 直接问——多轮消息列表（客户端历史，无服务端会话——YAGNI）。
+// 问谁带谁的定义（模型/人设/执行器，后端按 Agent 库解析）；进件走直表单（标题+硬验收标准+点名流程）。
 import { useEffect, useRef, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -36,7 +35,7 @@ export const Route = createFileRoute('/ask')({
   component: () => <AskPage />,
 })
 
-type AgentCard = Outputs['agents'][number]
+type LibraryAgent = Outputs['agentsList']['agents'][number]
 
 interface ChatMsg {
   role: 'user' | 'agent'
@@ -47,18 +46,16 @@ function AskPage() {
   const { t } = useTranslation()
   const vt = useVt()
   const api = useTRPC()
-  const agents = useQuery(api.agents.queryOptions())
-  // 进件可选工作流（后端手搭管线列表）
+  // Agent 库清单：只问没归档的（归档=只读留档，不再接客）
+  const library = useQuery(api.agentsList.queryOptions())
+  // 进件必选工作流（后端手搭管线清单）
   const workflows = useQuery(api.workflows.queryOptions())
 
-  const cards = agents.data ?? []
-  const [slug, setSlug] = useState<string | null>(null)
+  const agents = (library.data?.agents ?? []).filter((a) => !a.archived)
+  const [agentId, setAgentId] = useState<string | null>(null)
   useEffect(() => {
-    if (!slug && cards.length > 0) {
-      const pm = cards.find((c) => c.role === 'pm') ?? cards[0]
-      setSlug(pm.slug)
-    }
-  }, [cards, slug])
+    if (!agentId && agents.length > 0) setAgentId(agents[0]!.id)
+  }, [agents, agentId])
 
   const [q, setQ] = useState('')
   const [messages, setMessages] = useState<ChatMsg[]>([])
@@ -80,33 +77,33 @@ function AskPage() {
     empty: t('page.components.intake.rowEmpty'),
   })
 
-  // 工作流选项：首项默认开发线（value=''→POST 不带 workflow），其余=非 dev 的手搭管线
-  const workflowItems = [
-    { value: '', label: t('page.ask.workflowDefault') },
-    ...(workflows.data?.workflows ?? [])
-      .filter((w) => w.file !== 'dev')
-      .map((w) => ({ value: w.file, label: w.name })),
-  ]
+  // 工作流选项：清单里每条流程（提单必选一条，没有「默认线」这一说了）
+  const workflowItems = (workflows.data?.workflows ?? []).map((w) => ({ value: w.file, label: w.name }))
   const selectedWorkflow = (workflows.data?.workflows ?? []).find((w) => w.file === fileWorkflow)
+  // 清单到了还没有选中项就默认第一条（对话框一打开就有的选；不改人不满意的手选）
+  useEffect(() => {
+    if (!fileWorkflow && workflowItems.length > 0) setFileWorkflow(workflowItems[0]!.value)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- workflowItems 每次渲染都是新数组，认 fileWorkflow 与清单长度即可
+  }, [fileWorkflow, workflowItems.length])
 
   useEffect(() => {
     listEl.current?.scrollTo({ top: listEl.current.scrollHeight })
   }, [messages, loading])
 
   const send = async () => {
-    if (!q.trim() || !slug || loading) return
+    if (!q.trim() || !agentId || loading) return
     const question = q.trim()
     setMessages((prev) => [...prev, { role: 'user', text: question }])
     setQ('')
     setLoading(true)
-    const card = cards.find((c) => c.slug === slug)
+    const agent = agents.find((a) => a.id === agentId)
     try {
-      const r = await trpc.ask.mutate({ q: question, slug })
+      const r = await trpc.ask.mutate({ q: question, agentId })
       setMessages((prev) => [
         ...prev,
         {
           role: 'agent',
-          text: `${vt('page.ask.agentReply', { name: card?.name ?? slug, role: card?.role ?? '' })}\n${r.answer}`,
+          text: `${vt('page.ask.agentReply', { name: agent?.name ?? agentId })}\n${r.answer}`,
         },
       ])
     } catch (e) {
@@ -119,23 +116,20 @@ function AskPage() {
   }
 
   const file = async () => {
-    if (!fileTitle.trim() || !fileAccept.trim() || filing || fileMaterialProblems.some(Boolean)) return
+    if (!fileTitle.trim() || !fileAccept.trim() || !fileWorkflow || filing || fileMaterialProblems.some(Boolean)) return
     setFiling(true)
     try {
       const materials = filledMaterials(fileMaterials)
       const r = await trpc.fileTask.mutate({
         title: fileTitle.trim(),
         acceptanceCriteria: fileAccept.trim(),
-        // 选了手搭管线才带 workflow；空串=默认开发线（不带字段）
-        ...(fileWorkflow ? { workflow: fileWorkflow } : {}),
+        workflow: fileWorkflow,
         ...(materials.length ? { materials } : {}),
       })
       const wfName = selectedWorkflow?.name
       toast.success(
         vt('page.ask.filedToast', { id: r.filed.slice(0, 8), title: r.title }) +
-          (fileWorkflow && wfName
-            ? ` · ${vt('page.ask.filedWorkflow', { name: wfName })}`
-            : ''),
+          (wfName ? ` · ${vt('page.ask.filedWorkflow', { name: wfName })}` : ''),
       )
       setShowFile(false)
       setFileTitle('')
@@ -148,22 +142,9 @@ function AskPage() {
     setFiling(false)
   }
 
-  // 选项文案随语言即时重译（与 Vue options computed 同构）
-  const optionLabel = (c: AgentCard) => {
-    const skills = (c.skills ?? [])
-      .map((s) => (typeof s === 'string' ? s : s.identifier))
-      .join(',')
-    const mode =
-      c.mode && c.mode !== 'auto'
-        ? c.mode === 'plan'
-          ? t('page.ask.optModePlan')
-          : c.mode === 'ask'
-            ? t('page.ask.optModeAsk')
-            : t('page.ask.optModeImplement')
-        : ''
-    const skillSuffix = skills ? vt('page.ask.optSkills', { list: skills }) : ''
-    return `${c.name}（${c.slug}${mode}${skillSuffix}）`
-  }
+  // 选项文案：名字（id · 行为档非自主时标注）
+  const optionLabel = (a: LibraryAgent) =>
+    a.mode && a.mode !== 'auto' ? `${a.name}（${a.id} · ${a.mode}）` : `${a.name}（${a.id}）`
 
   return (
     <div className="space-y-4">
@@ -176,27 +157,27 @@ function AskPage() {
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
-          {agents.isPending && <Skeleton className="h-9 w-96" />}
-          {agents.isError && (
+          {library.isPending && <Skeleton className="h-9 w-96" />}
+          {library.isError && (
             <Badge variant="destructive">
-              {agents.error instanceof Error ? agents.error.message : String(agents.error)}
+              {library.error instanceof Error ? library.error.message : String(library.error)}
             </Badge>
           )}
-          {cards.length > 0 && (
+          {agents.length > 0 && (
             <div className="flex items-center gap-2">
               <Badge variant="secondary">{t('page.ask.askWho')}</Badge>
               <Select
-                value={slug}
-                onValueChange={(v) => v && setSlug(String(v))}
-                items={cards.map((c) => ({ value: c.slug, label: optionLabel(c) }))}
+                value={agentId}
+                onValueChange={(v) => v && setAgentId(String(v))}
+                items={agents.map((a) => ({ value: a.id, label: optionLabel(a) }))}
               >
                 <SelectTrigger className="w-full max-w-[340px]">
-                  <SelectValue placeholder={t('page.ask.pickCard')} />
+                  <SelectValue placeholder={t('page.ask.pickAgent')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {cards.map((c) => (
-                    <SelectItem key={c.slug} value={c.slug}>
-                      {optionLabel(c)}
+                  {agents.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {optionLabel(a)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -213,7 +194,7 @@ function AskPage() {
             {messages.map((m, i) => (
               <div key={i} className="mb-2.5">
                 <Badge variant={m.role === 'user' ? 'default' : 'secondary'}>
-                  {m.role === 'user' ? t('page.ask.you') : t('page.ask.card')}
+                  {m.role === 'user' ? t('page.ask.you') : t('page.ask.agent')}
                 </Badge>
                 <div
                   className={`mt-1 ml-1.5 rounded-md px-2.5 py-2 text-sm whitespace-pre-wrap ${
@@ -238,7 +219,7 @@ function AskPage() {
               placeholder={t('page.ask.inputPh')}
               className="max-w-[560px]"
             />
-            <Button disabled={!slug || loading} onClick={() => void send()}>
+            <Button disabled={!agentId || loading} onClick={() => void send()}>
               {loading ? '…' : t('page.ask.send')}
             </Button>
           </div>
@@ -273,12 +254,12 @@ function AskPage() {
             <div className="space-y-2">
               <Label htmlFor="ask-file-workflow">{t('page.ask.workflowLabel')}</Label>
               <Select
-                value={fileWorkflow}
-                onValueChange={(v) => setFileWorkflow(String(v ?? ''))}
+                value={fileWorkflow || null}
+                onValueChange={(v) => v && setFileWorkflow(String(v))}
                 items={workflowItems}
               >
                 <SelectTrigger id="ask-file-workflow" className="w-full">
-                  <SelectValue placeholder={t('page.ask.workflowDefault')} />
+                  <SelectValue placeholder={t('page.ask.workflowNeedPick')} />
                 </SelectTrigger>
                 <SelectContent>
                   {workflowItems.map((w) => (
@@ -300,7 +281,7 @@ function AskPage() {
                 {t('page.ask.cancel')}
               </Button>
               <Button
-                disabled={!fileTitle.trim() || !fileAccept.trim() || filing || fileMaterialProblems.some(Boolean)}
+                disabled={!fileTitle.trim() || !fileAccept.trim() || !fileWorkflow || filing || fileMaterialProblems.some(Boolean)}
                 onClick={() => void file()}
               >
                 {t('page.ask.fileConfirm')}

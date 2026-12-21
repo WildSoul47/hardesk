@@ -174,8 +174,8 @@ function issueOf(e: TaskEvent): TaskIssue | undefined {
     case 'engine_tick_timeout':
       return { kind: 'tickTimeout', phase: str(p.phase), elapsedS: secs(p.elapsedMs), limitS: secs(p.timeoutMs), text: '' }
     case 'transition_note':
-      // 转入阻塞/升级的备注 = 原因（拍超时等路径把人话写在这里）
-      return (p.to === 'escalated' || p.to === 'blocked') && str(p.note)
+      // 转入升级的备注 = 原因（拍超时等路径把人话写在这里）
+      return p.to === 'escalated' && str(p.note)
         ? { kind: 'toState', status: str(p.to), text: str(p.note) }
         : undefined
     default:
@@ -383,12 +383,10 @@ const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | '
   planning: 'secondary',
   implementing: 'secondary',
   reviewing: 'secondary',
-  awaiting_decompose: 'outline',
   awaiting_merge: 'outline',
   awaiting_human: 'outline',
   merged: 'default',
   completed: 'default',
-  blocked: 'outline',
   escalated: 'destructive',
   abandoned: 'outline',
 }

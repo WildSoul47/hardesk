@@ -1,7 +1,7 @@
 // 日报页（战报收件箱+日报）词条。
 const daily = {
   inboxTitle: '战报收件箱',
-  urgentOpen: '{n} 条紧急未决——自动提案已暂停',
+  urgentOpen: '{n} 条紧急未决',
   noUrgent: '无紧急待办',
   inboxEmpty: '收件箱是空的——军团有要紧事会写在这里',
   tDecision: '决策',

@@ -13,8 +13,7 @@ const local: Record<App.I18n.I18nRouteKey, string> = {
   agents: 'Agent',
   members: '项目成员',
   settings: '平台设置',
-  ask: '对话',
-  auto: '自主循环',
+  ask: '问 Agent',
   knowledge: '知识库',
   ports: '端口',
   flow: '工作流画布'

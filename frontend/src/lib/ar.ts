@@ -6,9 +6,8 @@ import { trpc, type Inputs, type Outputs } from '@/lib/trpc'
 /** 连线目标（本地草稿允许缺 type/index——引擎与校验器按 main/0 补齐） */
 export type ConnTarget = Omit<WorkflowConnection, 'type' | 'index'> & Partial<Pick<WorkflowConnection, 'type' | 'index'>>
 
-/** GET 视图在每个节点上附带的派生字段（解析好的挂卡），文件里没有——所以可选 */
-type WorkflowApi = Outputs['workflow']
-export type WorkflowNodeDoc = WorkflowNode & { resolvedCard?: WorkflowApi['nodes'][number]['resolvedCard'] }
+/** 画布上的节点=文件原样（批 3 后端起 GET 不再附带解析好的挂卡——「卡」这一层已退役） */
+export type WorkflowNodeDoc = WorkflowNode
 
 /** 工作流文档：文件形状以 shared 的合同为准。GET 派生字段 edgeKinds/issues 不在文件里——新建草稿没有，故为可选；
  *  connections 用宽松的 ConnTarget */

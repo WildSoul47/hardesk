@@ -1,4 +1,4 @@
-// Harness 工具分区：安装状态 + 使用者（tRPC agents 聚合 harness → slugs）。
+// Harness 工具分区：安装状态 + 使用者（tRPC agentsList 聚合 harness → Agent id）。
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Rows, SectionHeader, SettingRow } from './setting-row'
@@ -9,7 +9,7 @@ export function HarnessSection({ harnesses, agents }: { harnesses: HarnessInfo[]
   const use: Record<string, string[]> = {}
   for (const a of agents) {
     const h = a.harness ?? 'pi'
-    ;(use[h] ??= []).push(a.slug)
+    ;(use[h] ??= []).push(a.id)
   }
   const sep = i18n.language === 'zh-CN' ? '、' : ', '
 

@@ -11,21 +11,22 @@
 // 多出口工位每个出口一个圆点＋名字、从哪个出口拉线就是哪种类型；连线按类型上色，几何猜回弧退役；
 // 一次校验报全部问题（工位挂问题图标＋顶栏问题下拉）；点线看静态信息卡。
 // 批 D（2026-11-25）：改——右侧非模态抽屉（覆盖不挤画布；非打开态收命中区）。工位级：改名（连带 connections
-// 引用重写）｜挂卡（引擎只读侦察/设计/整合的挂卡，其余只读展示并明示不生效）｜出口声明（改边类型的唯一入口：
-// 出口表改为前端从 parameters.outputs 本地投影，改动即时上画布，语义终审仍在后端校验）｜工位技能（引擎当前
-// 只读规划/施工/评审）｜删工位。Agent 定义＝嵌军团页同一份编辑表单，走同一条 saveAgentCard 产道（tRPC putConfig）。
+// 引用重写）｜出口声明（改边类型的唯一入口：出口表改为前端从 parameters.outputs 本地投影，改动即时上画布，
+// 语义终审仍在后端校验）｜删工位。
 // 便签双击就地编辑（contenteditable）；window.prompt 全退役（添加工位改对话框起名）。工位图标 emoji → SVG。
 // 手搭管线（2026-12-04）：调色板加 Agent／脚本／人工三类节点——节点就是 Agent（模型、提示词、技能、MCP、本步任务、
 // 收发的产物、出口都写在节点上，没有「卡」这一层，随工作流保存）；放上去直接开抽屉（照 n8n）。工具栏加
 // 「新建流程」「提单到此流程」：从空白画布搭一条并提单跑通。停在「等人」的任务在节点上亮黄灯。
+// 批 3 后端（2026-12-21）：老开发线七工位随后端退役——调色板只剩 Agent／脚本／人工／合并闸／完成／毙单退回；
+// 「挂卡」「工位技能」连同 saveAgentCard 产道一并拆除（Agent 定义都在 Agent 节点与库页上）。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { createFileRoute, useBlocker } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  BadgeCheck, Ban, Bot, Brain, ChevronDown, FileSearch, Flag, GitMerge, Hammer, Inbox, Loader2 as Loader2Icon, Map as MapIcon,
-  Palette, Plus, Puzzle, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
+  BadgeCheck, Bot, ChevronDown, Flag, GitMerge, Inbox, Loader2 as Loader2Icon,
+  Plus, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react'
 import {
@@ -59,7 +60,6 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { modelThinkingOf } from '@/lib/thinking'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -96,9 +96,6 @@ import { AgentFields } from '@/components/agents/agent-fields'
 import { AgentRefPicker, AgentRefSummary, AgentVersionPicker } from '@/components/agents/agent-ref-controls'
 import { McpRegisterDialog } from '@/components/agents/mcp-register-dialog'
 import { defaultModelIdOf, useAgentOptions, type AgentLibraryEntry } from '@/components/agents/use-agent-options'
-import { AgentEditorForm } from '@/components/legion/agent-editor'
-import { saveAgentCard } from '@/components/legion/save-agent'
-import type { AgentEditPayload } from '@/components/legion/types'
 import type { RegisteredCommand } from '@/components/settings/types'
 import { useVt } from '@/components/task-action-modal'
 import { MaterialsEditor, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
@@ -140,20 +137,13 @@ const isSettled = (task: BoardTask) =>
 // —— 工位色板/图标（批 D：emoji → SVG，lucide 单色线性图标随主题色） ——
 const STATION_KIND: Record<string, { color: string; icon: LucideIcon }> = {
   intake: { color: '#8a6d3b', icon: Inbox },
-  pm: { color: '#2080f0', icon: Brain },
-  planner: { color: '#7c29cd', icon: MapIcon },
-  implementer: { color: '#18a058', icon: Hammer },
-  reviewer: { color: '#d03050', icon: FileSearch },
-  designer: { color: '#e0519a', icon: Palette },
-  integrator: { color: '#d97706', icon: Puzzle },
   done: { color: '#333', icon: Flag },
   escalated: { color: '#999', icon: Undo2 },
   human: { color: '#999', icon: User },
-  // 手搭管线：一个节点一个独立的 Agent（类型色取青绿，与老开发线的角色色区分）
+  // 手搭管线：一个节点一个独立的 Agent
   agent: { color: '#0e9f6e', icon: Bot },
 }
 const GATE_KIND: Record<string, LucideIcon> = {
-  decompose: Ban,
   selfcheck: BadgeCheck,
   rerun: Repeat,
   merge: GitMerge,
@@ -190,7 +180,6 @@ type StationData = {
   /** 停在本节点等人的任务数（人工签收、交付不齐、连续退回达上限……）——亮黄灯，不转圈 */
   waiting: number
   tasksHere: BoardTask[]
-  resolvedCard?: { slug: string; model_ref: string } | null
   /** Agent 节点的显示名（内联 name／引用库里的名字）——盖过节点名画在卡片下面 */
   agentName?: string
   bad?: boolean // 即时校验点名：红框
@@ -259,23 +248,18 @@ function outletsOf(doc: WorkflowDoc, nodeName: string, nodeType: string, overlay
 }
 
 // —— 出口合同（批 D，抽屉用）：哪些出口存在、kind 可选什么、能不能删。引擎现状为准，不造引擎不会走的出口 ——
-const REVIEWER_TYPES = new Set(['hardesk.station.reviewer', 'hardesk.station.designer'])
 const MERGE_GATE = 'hardesk.gate.merge'
 // 手搭管线三类节点（类型串与后端 workflow.ts 的 NODE_TYPES 同步）
 const AGENT_NODE = 'hardesk.station.agent'
 const SCRIPT_NODE = 'hardesk.gate.script'
 const HUMAN_NODE = 'hardesk.human'
-/** 引擎读取 node.parameters.card 的工位（其余类型的挂卡只是旧示例声明，抽屉只读展示） */
-const CARD_BINDABLE = new Set(['hardesk.station.scout', 'hardesk.station.designer', 'hardesk.station.integrator'])
-/** 引擎读取 node.parameters.skills 的工位（规划/施工/评审） */
-const SKILL_STATION_TYPES = new Set(['hardesk.station.planner', 'hardesk.station.implementer', 'hardesk.station.reviewer'])
-/** 该类型最多几个出口（评审/设计评审、合并闸、脚本、人工=2；Agent 不设上限——多个出口由 Agent 交付时选；
+/** 该类型最多几个出口（合并闸、脚本、人工=2；Agent 不设上限——多个出口由 Agent 交付时选；
  *  其余=1——没有假装能执行的多余出口） */
 function maxOutletsOf(type: string): number {
   if (type === AGENT_NODE) return Number.POSITIVE_INFINITY
-  return REVIEWER_TYPES.has(type) || type === MERGE_GATE || type === SCRIPT_NODE || type === HUMAN_NODE ? 2 : 1
+  return type === MERGE_GATE || type === SCRIPT_NODE || type === HUMAN_NODE ? 2 : 1
 }
-/** 新增出口时的缺省声明（评审/设计评审、Agent 第 2 口=驳回；合并闸第 2 口=冲突恢复；脚本第 2 口=失败；
+/** 新增出口时的缺省声明（Agent 第 2 口=驳回；合并闸第 2 口=冲突恢复；脚本第 2 口=失败；
  *  人工第 2 口=打回）。缺省中文名由调用方按当前语言传入（声明字符串会存进工作流文件） */
 function defaultOutletString(
   type: string,
@@ -292,10 +276,9 @@ function defaultOutletString(
  *  脚本/人工按下标固定：第 1 口传递、第 2 口驳回） */
 function outletKindChoices(type: string, oi: number): EdgeKind[] {
   if (type === SCRIPT_NODE || type === HUMAN_NODE) return [oi === 0 ? 'flow' : 'reject']
-  if (REVIEWER_TYPES.has(type) && oi === 1) return ['reject']
   if (type === MERGE_GATE) return ['flow']
   if (type === AGENT_NODE) return ['flow', 'reject']
-  return ['flow', 'approve']
+  return ['flow']
 }
 
 // —— 手搭管线的参数读写：Agent 的三种写法（内联/引用/引用并覆盖）与交付物规则全走 shared
@@ -363,43 +346,6 @@ function agentNodeParams(modelId: string, ar: boolean): Record<string, unknown> 
   }
 }
 
-// —— 生效卡槽：非挂卡工位（PM/规划/施工/评审）的卡由全局配置槽决定（engine autoAssign/各工位按槽解析），
-//    不读 parameters.card。抽屉里「挂卡」对这些角色只读，但 Agent 定义面仍可编辑那张生效的共享卡 ——
-/** 有生效卡槽的工位类型（含可挂卡三种）：抽屉要拉 agents/config 数据面的范围 */
-const SLOT_STATION_TYPES = new Set([
-  ...CARD_BINDABLE,
-  'hardesk.station.pm',
-  'hardesk.station.planner',
-  'hardesk.station.implementer',
-  'hardesk.station.reviewer',
-])
-/** 任务落档时各自记录卡的槽（在途单可能沿用旧卡——编辑面要提醒） */
-const TASK_OVERRIDE_SLOTS = new Set(['hardesk.station.planner', 'hardesk.station.implementer', 'hardesk.station.reviewer'])
-type WfSlots = Partial<Record<'planner' | 'implementer' | 'reviewer' | 'designer' | 'scout', string>>
-/** 工位实际会用到哪张卡（引擎视角）。返回 { slug, slot }——slot 是配置键名（如 workflow.reviewer），null=该类型无卡槽 */
-function effectiveCardOf(
-  type: string,
-  declaredCard: string | null,
-  config: Record<string, unknown> | undefined,
-): { slug: string; slot: string } | null {
-  const wfRaw = config?.workflow
-  const wf = (wfRaw && typeof wfRaw === 'object' ? wfRaw : {}) as WfSlots
-  if (CARD_BINDABLE.has(type)) {
-    if (declaredCard) return { slug: declaredCard, slot: 'parameters.card' }
-    if (type === 'hardesk.station.designer') return wf.designer ? { slug: wf.designer, slot: 'workflow.designer' } : null
-    if (type === 'hardesk.station.scout') return wf.scout ? { slug: wf.scout, slot: 'workflow.scout' } : null
-    if (type === 'hardesk.station.integrator') return { slug: 'integrator', slot: 'integrator' }
-    return null
-  }
-  if (type === 'hardesk.station.pm') {
-    const pm = config?.pm
-    return typeof pm === 'string' ? { slug: pm, slot: 'pm' } : null
-  }
-  if (type === 'hardesk.station.planner') return { slug: wf.planner ?? 'planner', slot: 'workflow.planner' }
-  if (type === 'hardesk.station.implementer') return { slug: wf.implementer ?? 'implementer', slot: 'workflow.implementer' }
-  if (type === 'hardesk.station.reviewer') return { slug: wf.reviewer ?? 'reviewer', slot: 'workflow.reviewer' }
-  return null
-}
 /** 出口下标 → handle id（每个出口一个圆点；连线带 sourceHandle 指回它） */
 const outletHandle = (oi: number) => `out-${oi}`
 
@@ -592,7 +538,7 @@ function locateIssueByMessage(message: string, doc: WorkflowDoc | null): Issue {
   }
 }
 
-/** PUT 与即时校验共用同一份请求体（剥掉 GET 联表附带的 resolvedCard）。
+/** PUT 与即时校验共用同一份请求体。
  *  连线目标补齐 type / index——本地草稿允许缺（引擎与校验器按 main / 0 认）；补完的形状正好是 AR「保存草稿」动作
  *  要的文档（ArDocument，经 tRPC 入参推导），所以两处共用这一个转换。 */
 function toBody(doc: WorkflowDoc): ArDocument {
@@ -619,7 +565,7 @@ function toBody(doc: WorkflowDoc): ArDocument {
   }
 }
 
-/** 两份文档的可保存内容是否相同（GET 联表附带的 resolvedCard 不算） */
+/** 两份文档的可保存内容是否相同 */
 const sameDoc = (a: WorkflowDoc, b: WorkflowDoc) => JSON.stringify(toBody(a)) === JSON.stringify(toBody(b))
 
 /** 把 xyflow 的 select 变更并入本地选中集——受控模式（节点/边由 props 传入）下 xyflow 只回调不应用，
@@ -640,13 +586,12 @@ function applySelect(
   })
 }
 
-// 可放置工位类型（与后端 NODE_TYPES 同步的子集；缺省挂同名卡——integrator 即冲突恢复边的第一案）。
+// 可放置工位类型（与后端 NODE_TYPES 同步的子集；老开发线七工位已随后端退役）。
 // 手搭管线三类排在最前（最常放）：params=放上去时的起始参数（缺省出口名按当前界面语言起，随文件保存）；
 // 它们的名字走 labelKey（新文案中英双写），老条目的中文名保持原样。
 const ADDABLE_STATIONS: {
   type: string
   label: string
-  card?: string
   labelKey?: string
   params?: (t: (k: string) => string, name: string) => Record<string, unknown>
 }[] = [
@@ -677,15 +622,8 @@ const ADDABLE_STATIONS: {
       outputs: [`flow:${t('page.flow.humanPassLabel')}`, `reject:${t('page.flow.humanRejectLabel')}`],
     }),
   },
-  // 手搭流程改了代码要合回主干就用它（出口 1=冲突恢复，须指向整合工位）——以前画布里放不出来
+  // 手搭流程改了代码要合回主干就用它（出口 1=冲突恢复，指回主线上的节点）
   { type: MERGE_GATE, label: '合并闸' },
-  { type: 'hardesk.station.integrator', label: '整合工位', card: 'integrator' },
-  { type: 'hardesk.station.scout', label: '侦察', card: 'scout' },
-  { type: 'hardesk.station.pm', label: 'PM', card: 'pm' },
-  { type: 'hardesk.station.planner', label: '规划', card: 'planner' },
-  { type: 'hardesk.station.implementer', label: '施工', card: 'implementer' },
-  { type: 'hardesk.station.reviewer', label: '评审', card: 'reviewer' },
-  { type: 'hardesk.station.designer', label: '设计', card: 'designer' },
   { type: 'hardesk.station.done', label: '完成' },
   { type: 'hardesk.station.escalated', label: '毙单退回' },
 ]
@@ -777,7 +715,7 @@ function StationNode({ id, data }: NodeProps) {
                     )}
                     {tk.gates && (
                       <span className="ml-1 text-[11px] text-muted-foreground">
-                        {`${t('page.flow.gSelf')}${gateMark(tk.gates.self_check)} ${t('page.flow.gReview')}${gateMark(tk.gates.review)} ${t('page.flow.gRerun')}${gateMark(tk.gates.rerun)}`}
+                        {`${t('page.flow.gSelf')}${gateMark(tk.gates.self_check)} ${t('page.flow.gRerun')}${gateMark(tk.gates.rerun)}`}
                       </span>
                     )}
                   </div>
@@ -1695,22 +1633,17 @@ interface StationDrawerProps {
   arDraft: boolean
   onClose: () => void
   onRename: (from: string, to: string) => void
-  onBindCard: (node: string, card: string | null) => void
   onOutletChange: (node: string, oi: number, patch: { kind?: EdgeKind; label?: string }) => void
   onOutletAdd: (node: string) => void
   onOutletRemove: (node: string, oi: number) => void
-  onSkillsChange: (node: string, skills: string[]) => void
   /** 手搭管线三类节点的参数（Agent／脚本／人工）：浅合并进节点 parameters，空串=删键 */
   onParamsChange: (node: string, patch: Record<string, unknown>) => void
   onDelete: (node: string) => void
-  /** 内嵌 Agent 编辑表单脏态上报（页面层用来拦截关抽屉/换工位/删除） */
-  onAgentDirty: (dirty: boolean) => void
 }
 
 function StationDrawer(p: StationDrawerProps) {
   const { t } = useTranslation()
   const vt = useVt()
-  const qc = useQueryClient()
   const api = useTRPC()
   const node = p.name ? p.doc.nodes.find((n) => n.name === p.name) ?? null : null
   const open = !!node
@@ -1719,7 +1652,6 @@ function StationDrawer(p: StationDrawerProps) {
   const sub = parts[2] ?? ''
   const Icon = stationIconOf(kind, sub)
   const iconColor = stationColorOf(kind, sub)
-  const pipelineNode = node ? node.type === AGENT_NODE || node.type === SCRIPT_NODE || node.type === HUMAN_NODE : false
   // 「接收的产物／验收时查看」的候选：本流程里**其他**节点声明交付的东西（自己交的不在此列）
   const deliverableOptions = useMemo(
     () => (node ? deliverablesInDoc(p.doc).filter((d) => d.from !== node.name) : []),
@@ -1775,42 +1707,8 @@ function StationDrawer(p: StationDrawerProps) {
     }
   }, [node, p.flashOi])
 
-  // —— 本地确认框（删已连线出口 / 删工位 / 放弃卡片改动 / 存共享卡） ——
+  // —— 本地确认框（删已连线出口 / 删工位） ——
   const [confirmAsk, setConfirmAsk] = useState<{ title: string; description: string; confirmLabel: string; action: () => void } | null>(null)
-
-  // —— 挂卡：引擎只读侦察/设计/整合（card 参数对其余类型不生效——只读展示并明示） ——
-  const bindable = node ? CARD_BINDABLE.has(node.type) : false
-  const cardSlug = node && typeof node.parameters.card === 'string' ? node.parameters.card : null
-  /** 有生效卡槽的工位（含可挂卡三种与 PM/规划/施工/评审）：Agent 定义面按生效卡开放 */
-  const slotStation = !p.arDraft && !!node && SLOT_STATION_TYPES.has(node.type)
-  const [agentDirty, setAgentDirty] = useState(false)
-  const reportAgentDirty = useCallback(
-    (d: boolean) => {
-      setAgentDirty(d)
-      p.onAgentDirty(d)
-    },
-    [p.onAgentDirty],
-  )
-  const agentsRes = useQuery(api.agents.queryOptions(undefined, { enabled: open && !!node && SLOT_STATION_TYPES.has(node.type) }))
-  const agents = agentsRes.data ?? []
-  const bindCard = (next: string | null) => {
-    if (!node) return
-    const doBind = () => {
-      setAgentDirty(false)
-      p.onAgentDirty(false)
-      p.onBindCard(node.name, next)
-    }
-    if (agentDirty) {
-      setConfirmAsk({
-        title: t('page.flow.agentDirtyTitle'),
-        description: t('page.flow.agentDirtyCopy'),
-        confirmLabel: t('page.flow.agentDirtyConfirm'),
-        action: doBind,
-      })
-      return
-    }
-    doBind()
-  }
 
   // —— 出口声明（改边类型的唯一入口）——
   const outlets = node ? outletsOf(p.doc, node.name, node.type, p.outletOverlay) : []
@@ -1834,99 +1732,13 @@ function StationDrawer(p: StationDrawerProps) {
     doRemove()
   }
 
-  // —— 工位技能：引擎当前只读规划/施工/评审，其余角色只读说明；Agent 节点的技能写在它的 Agent 定义里（见专用配置） ——
-  const skillsStation = node ? SKILL_STATION_TYPES.has(node.type) : false
-  const skillsRes = useQuery(api.skills.queryOptions(undefined, { enabled: open && (skillsStation || slotStation) }))
-  const boundSkills = new Set(
-    Array.isArray(node?.parameters.skills) ? node!.parameters.skills.filter((s): s is string => typeof s === 'string') : [],
-  )
-  const toggleSkill = (identifier: string, on: boolean) => {
-    if (!node) return
-    const next = new Set(boundSkills)
-    if (on) next.add(identifier)
-    else next.delete(identifier)
-    p.onSkillsChange(node.name, [...next])
-  }
-
-  // —— Agent 定义：嵌军团页同一份编辑表单，同一条 saveAgentCard 产道（tRPC config + putConfig）。
-  //    非挂卡角色（PM/规划/施工/评审）的挂卡选择只读，但生效卡（全局配置槽解析出的那张）仍可在此编辑；
-  //    手搭管线的 Agent 节点不走这里——它的 Agent 定义在 AgentNodeSection 里编辑（选项清单走 useAgentOptions） ——
-  const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && (slotStation || node?.type === SCRIPT_NODE) }))
-  const effective = node ? effectiveCardOf(node.type, cardSlug, configRes.data?.config) : null
-  const card = effective ? agents.find((a) => a.slug === effective.slug) ?? null : null
-  const sharing =
-    node && effective
-      ? p.doc.nodes
-          .filter((n) => {
-            if (n.name === node.name || n.type === 'hardesk.note.sticky') return false
-            const other = effectiveCardOf(
-              n.type,
-              typeof n.parameters.card === 'string' ? n.parameters.card : null,
-              configRes.data?.config,
-            )
-            return other?.slug === effective.slug
-          })
-          .map((n) => n.name)
-      : []
-  const harnessRes = useQuery(api.harnessList.queryOptions(undefined, { enabled: open && !!card }))
-  const modelOptions = useMemo(() => {
-    const models = new Set<string>()
-    const harnesses = configRes.data?.config?.harnesses
-    if (harnesses) {
-      for (const h of Object.values(harnesses)) {
-        for (const prov of Object.values(h?.providers ?? {})) {
-          for (const m of prov?.models ?? []) models.add(m)
-        }
-      }
-    }
-    for (const c of agents) models.add(c.model_ref)
-    return [...models].sort()
-  }, [configRes.data, agents])
-  const agentSkillOptions = useMemo(
-    () => (skillsRes.data?.skills ?? []).map((s) => ({ label: `${s.name}（${s.identifier}）`, value: s.identifier })),
-    [skillsRes.data],
-  )
-  const harnessOptions = useMemo(() => {
-    const list = harnessRes.data?.harnesses?.map((h) => ({ label: h.displayName, value: h.name })) ?? []
-    return list.length ? list : [{ label: 'Pi Coding Agent', value: 'pi' }, { label: 'DeepSeek Harness', value: 'dsh' }]
-  }, [harnessRes.data])
-  // 思考档位声明（生效卡编辑面用）：已合并默认的清单优先，另并上项目文件里直接写的
-  const modelThinking = useMemo(() => modelThinkingOf([
-    ...(harnessRes.data?.harnesses ?? []),
-    { name: 'pi', providers: Object.values(configRes.data?.config?.harnesses?.pi?.providers ?? {}) },
-  ]), [harnessRes.data, configRes.data])
+  // —— 脚本节点的登记命令清单（hardesk.json commands；其余节点不拉配置） ——
+  const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && node?.type === SCRIPT_NODE }))
   const registeredCommands = configRes.data?.config?.commands
-  const saveCard = useMutation({
-    mutationFn: (payload: AgentEditPayload) => saveAgentCard(payload, vt('page.legion.toast.notFound', { slug: payload.slug })),
-    onSuccess: (res) => {
-      if (Array.isArray(res.warnings) && res.warnings.length) toast.warning(res.warnings.join('；'))
-      if (res.restartRequired) toast.warning(t('page.legion.toast.savedRestart', { slug: cardSlug ?? '' }))
-      else toast.success(t('page.legion.toast.savedNoRestart', { slug: cardSlug ?? '' }))
-      void qc.invalidateQueries(api.agents.pathFilter())
-      void qc.invalidateQueries(api.config.pathFilter())
-      void qc.invalidateQueries(api.skills.pathFilter())
-    },
-    onError: (e) => toast.error(toApiError(e).message),
-  })
-  const saveAgent = (payload: AgentEditPayload) => {
-    setConfirmAsk({
-      title: t('page.flow.agentSharedSaveTitle'),
-      description: [
-        vt('page.flow.agentSharedSaveCopy', { slug: payload.slug }),
-        sharing.length ? vt('page.flow.agentSharedUse', { stations: sharing.join(t('page.flow.listSep')) }) : '',
-      ].filter(Boolean).join(' '),
-      confirmLabel: t('page.flow.agentSaveBtn'),
-      action: () => saveCard.mutate(payload),
-    })
-  }
 
   // —— 删工位（复用画布删除产道：快照+toast 撤销；进件不可删） ——
   const askDelete = () => {
     if (!node || node.type === INTAKE) return
-    if (agentDirty) {
-      toast.error(t('page.flow.deleteStationCardDirty'))
-      return
-    }
     setConfirmAsk({
       title: t('page.flow.deleteStationTitle'),
       description: vt('page.flow.deleteStationCopy', { name: node.name }),
@@ -1953,7 +1765,7 @@ function StationDrawer(p: StationDrawerProps) {
               </Button>
             </header>
             <div ref={bodyRef} className="station-drawer-body">
-              {/* 工位设置：名称 + 挂卡 */}
+              {/* 工位设置：名称 */}
               <section className="station-drawer-group">
                 <h3 className="station-drawer-title">{t('page.flow.drawerStation')}</h3>
                 <div className="flex flex-col gap-1.5">
@@ -1981,45 +1793,6 @@ function StationDrawer(p: StationDrawerProps) {
                     </p>
                   )}
                 </div>
-                {/* 手搭管线的三类节点没有「卡」这一层——Agent 就在节点上，不显示挂卡 */}
-                {!pipelineNode && (
-                <div className="mt-3 flex flex-col gap-1.5">
-                  <Label htmlFor="drawer-bind-card">{t('page.flow.cardLabel')}</Label>
-                  {bindable ? (
-                    <Select value={cardSlug ?? '__none__'} onValueChange={(v) => bindCard(String(v) === '__none__' ? null : String(v))}>
-                      <SelectTrigger id="drawer-bind-card" size="sm" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">{t('page.flow.cardNone')}</SelectItem>
-                        {agents.map((a) => (
-                          <SelectItem key={a.slug} value={a.slug}>
-                            {a.name}（{a.slug}）
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <div className="rounded-md border border-input px-2.5 py-1.5 text-sm text-muted-foreground">
-                      {cardSlug || node.resolvedCard ? (
-                        <span className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">
-                            {node.resolvedCard?.slug ?? cardSlug}
-                          </span>
-                          {node.resolvedCard?.model_ref && (
-                            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-400">
-                              {node.resolvedCard.model_ref}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        t('page.flow.cardNoneBound')
-                      )}
-                      <span className="mt-1 block text-xs leading-4">{t('page.flow.cardReadonlyHint')}</span>
-                    </div>
-                  )}
-                </div>
-                )}
               </section>
 
               {/* 手搭管线：三类节点的专用配置（参数写在节点上，随工作流保存） */}
@@ -2120,15 +1893,9 @@ function StationDrawer(p: StationDrawerProps) {
                       )
                     })}
                     <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outletsHint')}</p>
-                    {REVIEWER_TYPES.has(node.type) && (
-                      <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.reviewOutletsHint')}</p>
-                    )}
                     {node.type === MERGE_GATE && (
                       <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.mergeOutletsHint')}</p>
                     )}
-                    {sub === 'implementer' && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.implementerHandoff')}</p>}
-                    {sub === 'planner' && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.plannerHandoff')}</p>}
-                    {sub === 'scout' && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.scoutHandoff')}</p>}
                     {(sub === 'selfcheck' || sub === 'rerun') && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.checkHandoff')}</p>}
                     {node.type === AGENT_NODE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentOutletsHint')}</p>}
                     {node.type === SCRIPT_NODE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.scriptOutletsHint')}</p>}
@@ -2137,84 +1904,7 @@ function StationDrawer(p: StationDrawerProps) {
                 )}
               </section>
 
-              {/* 工位技能：引擎当前读取规划/施工/评审；其余角色只读说明（Agent 节点的技能在它自己的专用配置里） */}
-              {kind === 'station' && node.type !== AGENT_NODE && (
-                <section className="station-drawer-group">
-                  <h3 className="station-drawer-title">{t('page.flow.drawerSkills')}</h3>
-                  {skillsStation ? (
-                    <div className="flex flex-col gap-1">
-                      {(skillsRes.data?.skills ?? []).map((s) => (
-                        <label key={s.identifier} className="flex min-h-7 cursor-pointer items-center gap-2 text-[13px]">
-                          <input
-                            type="checkbox"
-                            className="size-4 accent-[var(--ring)]"
-                            checked={boundSkills.has(s.identifier)}
-                            onChange={(e) => toggleSkill(s.identifier, e.target.checked)}
-                          />
-                          <span className="min-w-0 truncate">{s.name}</span>
-                          <span className="truncate text-xs text-muted-foreground">{s.identifier}</span>
-                        </label>
-                      ))}
-                      {!skillsRes.data && <p className="text-xs text-muted-foreground">{t('page.flow.skillsLoading')}</p>}
-                      <p className="mt-1 text-xs leading-5 text-muted-foreground">{t('page.flow.skillsHint')}</p>
-                    </div>
-                  ) : (
-                    <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.skillsReadonlyHint')}</p>
-                  )}
-                </section>
-              )}
-
-              {/* Agent 定义：共享表单（军团弹窗同款），同一条配置保存产道（tRPC putConfig）。
-                  非挂卡角色按「生效卡槽」开放编辑（不把节点上的旧示例声明当作生效配置） */}
-              {slotStation && (
-                <section className="station-drawer-group station-drawer-agent">
-                  <h3 className="station-drawer-title">{t('page.flow.drawerAgent')}</h3>
-                  {!effective ? (
-                    <p className="text-xs leading-5 text-muted-foreground">
-                      {bindable ? t('page.flow.agentNoneBound') : t('page.flow.agentNoSlot')}
-                    </p>
-                  ) : !card ? (
-                    <p className="text-xs leading-5 text-destructive">{vt('page.flow.agentMissing', { slug: effective.slug })}</p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      <p className="text-xs leading-5 text-muted-foreground">
-                        {sharing.length
-                          ? vt('page.flow.agentSharedUse', { stations: sharing.join(t('page.flow.listSep')) })
-                          : t('page.flow.agentSoloUse')}
-                      </p>
-                      {!bindable && (
-                        <p className="text-xs leading-5 text-muted-foreground">
-                          {cardSlug && cardSlug !== effective.slug
-                            ? vt('page.flow.agentEffectiveDiffers', { declared: cardSlug, effective: effective.slug })
-                            : vt('page.flow.agentEffectiveSlot', { slot: effective.slot })}
-                        </p>
-                      )}
-                      {TASK_OVERRIDE_SLOTS.has(node.type) && (
-                        <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentTaskOverrideHint')}</p>
-                      )}
-                      <AgentEditorForm
-                        key={card.slug}
-                        card={card}
-                        modelOptions={modelOptions}
-                        skillOptions={agentSkillOptions}
-                        harnessOptions={harnessOptions}
-                        modelThinking={modelThinking}
-                        saving={saveCard.isPending}
-                        onSave={saveAgent}
-                        onDirtyChange={reportAgentDirty}
-                        actions={
-                          <Button type="submit" size="sm" disabled={saveCard.isPending} className="self-start">
-                            {saveCard.isPending ? <Loader2Icon className="animate-spin" /> : null}
-                            {t('page.flow.agentSaveBtn')}
-                          </Button>
-                        }
-                      />
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {/* 删除工位（复用画布删除产道；Agent 卡不受影响） */}
+              {/* 删除工位（复用画布删除产道） */}
               {node.type !== INTAKE && (
                 <section className="station-drawer-group">
                   <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={askDelete}>
@@ -2335,36 +2025,18 @@ function FlowPage() {
   const [flashOi, setFlashOi] = useState<number | null>(null)
   // 出口本地编辑覆盖层：改过出口声明/改过名的节点集合——这些节点画布读本地投影（即时变），其余读 GET 派生表
   const [outletOverlay, setOutletOverlay] = useState<Set<string>>(() => new Set())
-  // 抽屉里内嵌的 Agent 编辑表单有未保存改动时：关抽屉/换工位先问（不静默丢）
-  const [agentCardDirty, setAgentCardDirty] = useState(false)
-  const [discardAsk, setDiscardAsk] = useState<{ next: () => void } | null>(null)
   const doCloseDrawer = useCallback(() => {
     setDrawer(null)
     setFlashOi(null)
-    setAgentCardDirty(false)
   }, [])
-  const closeDrawer = useCallback(() => {
-    if (agentCardDirty) {
-      setDiscardAsk({ next: doCloseDrawer })
-      return
-    }
-    doCloseDrawer()
-  }, [agentCardDirty, doCloseDrawer])
+  const closeDrawer = doCloseDrawer
   const openDrawerAt = useCallback(
     (nodeName: string, oi?: number) => {
-      const go = () => {
-        if (drawer?.node !== nodeName) setAgentCardDirty(false)
-        setDrawer({ node: nodeName })
-        setFlashOi(oi ?? null)
-        setInspectEdge(null) // 信息卡与抽屉不同时挂
-      }
-      if (agentCardDirty && drawer?.node !== nodeName) {
-        setDiscardAsk({ next: go })
-        return
-      }
-      go()
+      setDrawer({ node: nodeName })
+      setFlashOi(oi ?? null)
+      setInspectEdge(null) // 信息卡与抽屉不同时挂
     },
-    [agentCardDirty, drawer],
+    [],
   )
   // 双击是抽屉唯一入口；被删的工位（画布键盘删除）让抽屉自己收起
   useEffect(() => {
@@ -2474,13 +2146,13 @@ function FlowPage() {
     // 返回 true=拦下，可 await——等人在确认框里选完。关页/刷新由 enableBeforeUnload 管；同路径跳转直接放行。
     shouldBlockFn: useCallback(
       async ({ current, next }) => {
-        if (!dirty && !agentCardDirty) return false
+        if (!dirty) return false
         if (current.pathname === next.pathname) return false
         return !(await askLeave())
       },
-      [dirty, agentCardDirty, askLeave],
+      [dirty, askLeave],
     ),
-    enableBeforeUnload: dirty || agentCardDirty,
+    enableBeforeUnload: dirty,
   })
 
   // A canvas replacement retires the old selection, drawer and undo snapshots. Keeping this
@@ -2500,7 +2172,7 @@ function FlowPage() {
   }
   const switchArMode = async (next: boolean) => {
     if (saving || arRequest.current || next === arMode) return
-    if ((dirty || agentCardDirty) && !(await askLeave(next ? t('page.flow.ar.title') : activeWf))) return
+    if (dirty && !(await askLeave(next ? t('page.flow.ar.title') : activeWf))) return
     setNewWf(null)
     setArMode(next)
     setArError(null)
@@ -2510,7 +2182,7 @@ function FlowPage() {
     if (!arMode || arRequest.current) return false
     const session = queryClient.getQueryData(arListKey)?.sessions.find((item) => item.id === id)
     if (!session) return false
-    if ((dirty || agentCardDirty) && !(await askLeave(session.name))) return false
+    if (dirty && !(await askLeave(session.name))) return false
     setArId(id)
     setArError(null)
     replaceCanvas(session.doc)
@@ -2526,7 +2198,7 @@ function FlowPage() {
   }
   const goToOpenedWorkflow = async (name: string) => {
     if (arRequest.current) return
-    if ((dirty || agentCardDirty) && !(await askLeave(name))) return
+    if (dirty && !(await askLeave(name))) return
     adoptOpenedWorkflow(name)
   }
 
@@ -2586,7 +2258,7 @@ function FlowPage() {
   }
   const startArSession = async (input: ArCreate) => {
     if (!arMode || arRequest.current) return false
-    if ((dirty || agentCardDirty) && !(await askLeave(input.name))) return false
+    if (dirty && !(await askLeave(input.name))) return false
     const before = canvasNow.current.doc
     return runArRequest('create', () => createArSession(input), (session) => {
       if (canvasNow.current.doc !== before) return
@@ -2800,7 +2472,6 @@ function FlowPage() {
                 active: stationTasks[n.name]?.running.length ?? 0,
                 waiting: stationTasks[n.name]?.waiting.length ?? 0,
                 tasksHere: [...(stationTasks[n.name]?.running ?? []), ...(stationTasks[n.name]?.waiting ?? [])],
-                resolvedCard: n.resolvedCard ?? null,
                 // Agent 节点显示 Agent 的名字（内联 name／库里的名字），不是节点名
                 agentName: n.type === AGENT_NODE ? agentDisplayNameOf(n, libAgents) : undefined,
                 bad: badNodes.has(n.name),
@@ -2857,17 +2528,38 @@ function FlowPage() {
       }
     }
     if (!arMode && showOrgLayer && legion.data && doc) {
-      const names = new Set(doc.nodes.map((n) => n.name))
+      // 关系端点=Agent 库 id（或 human/merge 特殊名）：映射到画布上的节点名——
+      // Agent id → 引用它的 Agent 节点（内联没有 id，不参与）；human → 人工节点；merge → 合并闸。
+      // 画布上没有的端点整条跳过（叠加层只画看得见的）。
+      const byAgent = new Map<string, string[]>()
+      const humanNodes: string[] = []
+      const mergeNodes: string[] = []
+      for (const n of doc.nodes) {
+        if (n.type === AGENT_NODE) {
+          const ref = readAgentRef(n.parameters?.agent).ref
+          if (ref && ref.type !== 'inline') {
+            const list = byAgent.get(ref.id) ?? []
+            if (!list.length) byAgent.set(ref.id, list)
+            list.push(n.name)
+          }
+        } else if (n.type === HUMAN_NODE) humanNodes.push(n.name)
+        else if (n.type === MERGE_GATE) mergeNodes.push(n.name)
+      }
+      const endsOf = (endpoint: string): string[] =>
+        endpoint === 'human' ? humanNodes : endpoint === 'merge' ? mergeNodes : byAgent.get(endpoint) ?? []
       legion.data.relations.forEach((r, i) => {
-        if (!names.has(r.from) || !names.has(r.to)) return
-        out.push({
-          id: `org-${i}`,
-          source: r.from,
-          target: r.to,
-          deletable: false, // 叠加层不是工作流连线：不可删（保持默认边类型，不走 FlowEdge）
-          style: { stroke: ORG_COLOR[r.type] ?? '#999', strokeWidth: 1, opacity: 0.3 },
-          markerEnd: { type: MarkerType.ArrowClosed, color: ORG_COLOR[r.type] ?? '#999' },
-        })
+        for (const from of endsOf(r.from)) {
+          for (const to of endsOf(r.to)) {
+            out.push({
+              id: `org-${i}-${from}-${to}`,
+              source: from,
+              target: to,
+              deletable: false, // 叠加层不是工作流连线：不可删（保持默认边类型，不走 FlowEdge）
+              style: { stroke: ORG_COLOR[r.type] ?? '#999', strokeWidth: 1, opacity: 0.3 },
+              markerEnd: { type: MarkerType.ArrowClosed, color: ORG_COLOR[r.type] ?? '#999' },
+            })
+          }
+        }
       })
     }
     return out
@@ -3111,23 +2803,6 @@ function FlowPage() {
     },
     [],
   )
-  /** 挂卡：引擎只读侦察/设计/整合的 parameters.card；解绑=删键（不留空字符串） */
-  const bindCard = useCallback((nodeName: string, card: string | null) => {
-    setDoc((prev) => {
-      if (!prev) return prev
-      return {
-        ...prev,
-        nodes: prev.nodes.map((n) => {
-          if (n.name !== nodeName) return n
-          const parameters = { ...n.parameters }
-          if (card) parameters.card = card
-          else delete parameters.card
-          return { ...n, parameters }
-        }),
-      }
-    })
-    setDirty(true)
-  }, [])
   /** 改出口声明（改边类型的唯一入口）："<kind>[:<中文名字>]"。没声明的工位第一次编辑=落一份声明 */
   const setOutletDecl = useCallback((nodeName: string, oi: number, patch: { kind?: EdgeKind; label?: string }) => {
     setOutletOverlay((prev) => (prev.has(nodeName) ? prev : new Set(prev).add(nodeName)))
@@ -3207,29 +2882,11 @@ function FlowPage() {
     })
     setDirty(true)
   }, [])
-  /** 工位技能（引擎当前读取规划/施工/评审）：空集=删键 */
-  const setStationSkills = useCallback((nodeName: string, skills: string[]) => {
-    setDoc((prev) => {
-      if (!prev) return prev
-      return {
-        ...prev,
-        nodes: prev.nodes.map((n) => {
-          if (n.name !== nodeName) return n
-          const parameters = { ...n.parameters }
-          if (skills.length) parameters.skills = skills
-          else delete parameters.skills
-          return { ...n, parameters }
-        }),
-      }
-    })
-    setDirty(true)
-  }, [])
   /** 抽屉删工位：走画布删除同一条产道（快照+toast 撤销），抽屉一并收起 */
   const deleteStationFromDrawer = useCallback(
     (nodeName: string) => {
       setDrawer(null)
       setFlashOi(null)
-      setAgentCardDirty(false)
       stageDeletion((d) => removeNodeFromDoc(d, nodeName), { nodeNames: [nodeName] })
     },
     [stageDeletion],
@@ -3340,7 +2997,7 @@ function FlowPage() {
     for (let k = 0; k < 8 && doc.nodes.some((n) => Math.abs(n.position[0] - position[0]) < 120 && Math.abs(n.position[1] - position[1]) < 120); k++) {
       position = [position[0] + 48, position[1] + 72]
     }
-    let params: Record<string, unknown> = preset.params ? preset.params(t, name) : preset.card ? { card: preset.card } : {}
+    let params: Record<string, unknown> = preset.params ? preset.params(t, name) : {}
     if (preset.type === AGENT_NODE) {
       // Agent 节点的起始模型：Pi 第一个供应商登记的第一个模型（清单不在缓存里就取一次，没有＝空串、抽屉里再选）；
       // AR 建线的草稿只出方案不动工作区：mode=ask、不带工具
@@ -3691,14 +3348,11 @@ function FlowPage() {
                 arDraft={arMode}
                 onClose={closeDrawer}
                 onRename={renameStation}
-                onBindCard={bindCard}
                 onOutletChange={setOutletDecl}
                 onOutletAdd={addOutlet}
                 onOutletRemove={removeOutlet}
-                onSkillsChange={setStationSkills}
                 onParamsChange={setNodeParams}
                 onDelete={deleteStationFromDrawer}
-                onAgentDirty={setAgentCardDirty}
               />
             )}
           </div>
@@ -3735,20 +3389,6 @@ function FlowPage() {
         cancelLabel={t('page.flow.stay')}
         onConfirm={() => answerLeave(true)}
         onCancel={() => answerLeave(false)}
-      />
-      {/* 抽屉里 Agent 卡片有未保存改动时：关抽屉/换工位先问（不静默丢） */}
-      <ConfirmDialog
-        open={!!discardAsk}
-        title={t('page.flow.agentDirtyTitle')}
-        description={t('page.flow.agentDirtyCopy')}
-        confirmLabel={t('page.flow.agentDirtyConfirm')}
-        cancelLabel={t('page.flow.stay')}
-        onConfirm={() => {
-          const next = discardAsk?.next
-          setDiscardAsk(null)
-          next?.()
-        }}
-        onCancel={() => setDiscardAsk(null)}
       />
       {/* 添加工位：对话框起名（window.prompt 退役）；默认名=类型中文名+序号（全局唯一） */}
       <Dialog open={addAsk} onOpenChange={setAddAsk}>

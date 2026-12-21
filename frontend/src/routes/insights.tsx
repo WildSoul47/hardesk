@@ -1,5 +1,6 @@
-// 成本对比页（React 版）：台账聚合的仪表盘——credit 口径优先（÷1.5 zcode 加成/÷1.0 pi），
-// 「看表拍板 harness/模型分档」的地基。数据面小：三统计卡 + 表格，不上图表库。
+// 成本对比页（React 版）：台账聚合的仪表盘——credit 口径（1 token = 1 credit），
+// 行按执行者（stage=Agent 库 id / seat）×模型聚合，「看表拍板 harness/模型分档」的地基。
+// 数据面小：三统计卡 + 表格，不上图表库。
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'

@@ -12,7 +12,6 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as AskRouteImport } from './routes/ask'
-import { Route as AutoRouteImport } from './routes/auto'
 import { Route as DailyRouteImport } from './routes/daily'
 import { Route as FlowRouteImport } from './routes/flow'
 import { Route as GraphRouteImport } from './routes/graph'
@@ -37,11 +36,6 @@ const AgentsRoute = AgentsRouteImport.update({
 const AskRoute = AskRouteImport.update({
   id: '/ask',
   path: '/ask',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AutoRoute = AutoRouteImport.update({
-  id: '/auto',
-  path: '/auto',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DailyRoute = DailyRouteImport.update({
@@ -99,7 +93,6 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
-  '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
   '/flow': typeof FlowRoute
   '/graph': typeof GraphRoute
@@ -115,7 +108,6 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
-  '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
   '/flow': typeof FlowRoute
   '/graph': typeof GraphRoute
@@ -132,7 +124,6 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
-  '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
   '/flow': typeof FlowRoute
   '/graph': typeof GraphRoute
@@ -150,7 +141,6 @@ export interface FileRouteTypes {
     | '/'
     | '/agents'
     | '/ask'
-    | '/auto'
     | '/daily'
     | '/flow'
     | '/graph'
@@ -166,7 +156,6 @@ export interface FileRouteTypes {
     | '/'
     | '/agents'
     | '/ask'
-    | '/auto'
     | '/daily'
     | '/flow'
     | '/graph'
@@ -182,7 +171,6 @@ export interface FileRouteTypes {
     | '/'
     | '/agents'
     | '/ask'
-    | '/auto'
     | '/daily'
     | '/flow'
     | '/graph'
@@ -199,7 +187,6 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AgentsRoute: typeof AgentsRoute
   AskRoute: typeof AskRoute
-  AutoRoute: typeof AutoRoute
   DailyRoute: typeof DailyRoute
   FlowRoute: typeof FlowRoute
   GraphRoute: typeof GraphRoute
@@ -233,13 +220,6 @@ declare module '@tanstack/react-router' {
       path: '/ask'
       fullPath: '/ask'
       preLoaderRoute: typeof AskRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/auto': {
-      id: '/auto'
-      path: '/auto'
-      fullPath: '/auto'
-      preLoaderRoute: typeof AutoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/daily': {
@@ -319,7 +299,6 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AgentsRoute: AgentsRoute,
   AskRoute: AskRoute,
-  AutoRoute: AutoRoute,
   DailyRoute: DailyRoute,
   FlowRoute: FlowRoute,
   GraphRoute: GraphRoute,

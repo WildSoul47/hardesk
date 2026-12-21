@@ -1,11 +1,12 @@
-// 成本对比页词条。
+// 成本对比页词条。台账 stage=执行者（Agent 库 id / seat），不是老开发线的七工位。
+
 const insights = {
   statCredits24h: '24h 额度消耗（credit）',
   statOps24h: '24h 执行次数',
   statCreditsTotal: '累计额度消耗',
-  title: '工位 × 模型 成本对比',
+  title: 'Agent × 模型 成本对比',
   workflowTag: '{wf} 线 {n} 单',
-  colStage: '工位',
+  colStage: 'Agent',
   colModel: '模型/轨道',
   colN: '次数',
   colIn: '输入 tokens',

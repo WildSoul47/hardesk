@@ -24,12 +24,6 @@ export function PlatformSection({ stats }: { stats: StatsInfo | undefined }) {
         <SettingRow title={t('page.settings.platform.project')}>
           <MonoValue>{stats?.projectName ?? '—'}</MonoValue>
         </SettingRow>
-        <SettingRow title={t('page.settings.platform.agentCards')}>
-          <MonoValue>{stats?.agentCards ?? '—'}</MonoValue>
-        </SettingRow>
-        <SettingRow title={t('page.settings.platform.workflow')}>
-          <MonoValue>{stats?.workflow ?? '—'}</MonoValue>
-        </SettingRow>
         <SettingRow title={t('page.settings.platform.heartbeat')}>
           <MonoValue>{fmtTime(stats?.heartbeat, locale)}</MonoValue>
         </SettingRow>

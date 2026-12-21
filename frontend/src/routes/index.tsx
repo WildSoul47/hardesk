@@ -1,4 +1,5 @@
-// 看板页：统计三卡 + 单列表（根单/子单两层缩进）+ 闸徽章 + 任务台/拆解草案入口。Plane 桥退役后不再按来源分组。
+// 看板页：统计三卡 + 单列表 + 闸徽章 + 任务台入口。Plane 桥退役后不再按来源分组。
+// 2026-12-21：拆解（父单/子单/拆解草案）、升级单徽章、工位技能徽章随老开发线退役——板面只有一份单层列表。
 // 2026-12 增补：顶部引擎状态条（运行/空闲，/stats）、状态徽章人话、带故障标记的行内「最近问题」——
 // 事件流（tRPC events）只给这些行按需取且不轮询（key 带 updatedAt，行没变不重拉），其余行零请求。
 import { useEffect, useMemo, useState } from 'react'
@@ -14,7 +15,6 @@ import { Toaster } from '@/components/ui/sonner'
 import {
   EngineBadge, TaskActionModal, useIssueLabel, useTaskIssue, useTaskStatusLabel, useVt,
 } from '@/components/task-action-modal'
-import { DecomposeDrawer } from '@/components/decompose-drawer'
 import { useTRPC, type Outputs } from '@/lib/trpc'
 
 export const Route = createFileRoute('/')({
@@ -30,14 +30,12 @@ const TERMINAL = ['merged', 'completed', 'abandoned']
 const STATUS_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   intake: 'outline',
   planning: 'secondary',
-  awaiting_decompose: 'outline',
   implementing: 'secondary',
   reviewing: 'secondary',
   awaiting_merge: 'outline',
   merged: 'default',
   awaiting_human: 'outline',
   completed: 'default',
-  blocked: 'outline',
   escalated: 'destructive',
   abandoned: 'outline',
 }
@@ -96,13 +94,11 @@ function EngineStrip({ stats, offline, active }: { stats: Stats | undefined; off
   )
 }
 
-/** 板面已有「故障标记」的行才去拉事件流：阻塞/升级/等人、open 升级、某闸 fail——其余行零请求 */
+/** 板面已有「故障标记」的行才去拉事件流：等人、升级、某闸 fail——其余行零请求 */
 function needsIssue(task: BoardTask): boolean {
   return (
-    task.status === 'blocked' ||
     task.status === 'awaiting_human' ||
     task.status === 'escalated' ||
-    (task.escalation?.length ?? 0) > 0 ||
     Object.values(task.gates ?? {}).some((g) => g === 'fail')
   )
 }
@@ -137,16 +133,6 @@ function Board() {
     [board.data],
   )
 
-  // 根单+子单两层的深度缩进行（与 Vue rows computed 同构）
-  const rows = useMemo(() => {
-    const out: { task: BoardTask; depth: number }[] = []
-    for (const r of tasks.filter((x) => !x.parent)) {
-      out.push({ task: r, depth: 0 })
-      for (const k of tasks.filter((x) => x.parent === r.id)) out.push({ task: k, depth: 1 })
-    }
-    return out
-  }, [tasks])
-
   // M12b：行内按钮统一开任务台弹窗（签字/打回/回滚都在弹窗内确认与输意见，与合线图同源）
   const [showAction, setShowAction] = useState(false)
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null)
@@ -154,14 +140,6 @@ function Board() {
   const openAction = (task: BoardTask) => {
     setActiveTaskId(task.id)
     setShowAction(true)
-  }
-
-  // 拆解草案抽屉（Slice 1 两段化）：等拆解态出「拆解草案」入口
-  const [showDecompose, setShowDecompose] = useState(false)
-  const [decomposeTaskId, setDecomposeTaskId] = useState<string | null>(null)
-  const openDecompose = (task: BoardTask) => {
-    setDecomposeTaskId(task.id)
-    setShowDecompose(true)
   }
 
   const refresh = () => {
@@ -211,11 +189,7 @@ function Board() {
         <Card className={urgent > 0 ? 'ring-2 ring-destructive/50' : undefined}>
           <CardHeader>
             <CardTitle className="text-xs font-normal text-muted-foreground">
-              {vt('page.home.statLegion', {
-                n: stats.data?.agentCards ?? 0,
-                // 服务端给的是机器值（custom / default），人话在这里翻译——以前直接拼服务端的中文，英文界面里冒出「默认链」
-                wf: stats.data?.workflow === 'custom' ? t('page.home.workflowCustom') : t('page.home.workflowDefault'),
-              })}
+              {t('page.home.statAuto')}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-2xl font-semibold tabular-nums">
@@ -246,16 +220,15 @@ function Board() {
 
       <Card>
         <CardContent>
-          {rows.length === 0 && (
+          {tasks.length === 0 && (
             <p className="py-4 text-center text-sm text-muted-foreground">
               {t('page.home.emptyLocal')}
             </p>
           )}
-          {rows.map(({ task, depth }) => (
+          {tasks.map((task) => (
               <div
                 key={task.id}
                 className="flex items-center gap-2.5 border-b py-1.5 last:border-b-0"
-                style={{ paddingLeft: depth * 28 }}
               >
                 <span className="font-mono text-xs text-muted-foreground">
                   {task.id.slice(0, 8)}
@@ -265,63 +238,22 @@ function Board() {
                   {statusLabel(task.status)}
                 </Badge>
                 {task.merging ? <MergingBadge since={task.merging.since} /> : null}
-                {/* 闸门标记：有过结果才显示。手搭流程的任务不走这三道闸，一排永远的「·」只是噪音（2026-12-04 验收） */}
+                {/* 闸门标记（只有 self_check / rerun 两道）：有过结果才显示——全 pending 的「·」只是噪音 */}
                 {Object.values(task.gates ?? {}).some((g) => g !== 'pending') ? (
                   <span className="whitespace-nowrap text-xs text-muted-foreground">
                     {vt('page.home.gateHead', {
                       s: gate(task.gates?.self_check),
-                      r: gate(task.gates?.review),
-                      x: gate(task.gates?.rerun),
+                      r: gate(task.gates?.rerun),
                     })}
-                    {task.gates?.design_review
-                      ? vt('page.home.gateDesign', { d: gate(task.gates.design_review) })
-                      : ''}
                     ]
                   </span>
                 ) : null}
-                {task.escalation?.map((e) => (
-                  <Badge key={e} variant="destructive">
-                    ⚠{e}
-                  </Badge>
-                ))}
-                {task.integration && (
-                  <Badge
-                    variant={task.integration.strategy === 'escalate' ? 'destructive' : 'secondary'}
-                    title={vt('page.home.integrationTooltip', {
-                      strategy: task.integration.strategy,
-                      base: task.integration.intents.base,
-                      branch: task.integration.intents.branch,
-                      safety: task.integration.safety,
-                      verification: task.integration.verification,
-                      resolution: task.integration.resolution ?? '—',
-                    })}
-                    className="cursor-help"
-                  >
-                    {vt('page.home.integrationBadge', { strategy: task.integration.strategy })}
-                  </Badge>
-                )}
                 <span className="min-w-0 flex-1 truncate text-sm" title={task.title}>
-                  {depth === 1 ? '└ ' : ''}
                   {task.title}
                   {/* 带故障标记的行：接一段「最近问题」（事件流按需取，见 RowIssue） */}
                   {needsIssue(task) ? <RowIssue task={task} /> : null}
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {task.status === 'awaiting_decompose' && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="font-medium"
-                      onClick={() => openDecompose(task)}
-                    >
-                      {t('page.home.decomposeBtn')}
-                    </Button>
-                  )}
-                  {task.skills?.map((s) => (
-                    <Badge key={s} variant="secondary">
-                      {s}
-                    </Badge>
-                  ))}
                   {/* M12b 终态收窄后放开 merged：行内可进弹窗归档（abandoned 原本就有入口） */}
                   <Button size="xs" variant="outline" onClick={() => openAction(task)}>
                     {t('page.home.actionBtn')}
@@ -337,15 +269,6 @@ function Board() {
         onOpenChange={setShowAction}
         task={activeTask}
         onDone={refresh}
-      />
-      <DecomposeDrawer
-        open={showDecompose}
-        onOpenChange={setShowDecompose}
-        taskId={decomposeTaskId}
-        onDone={() => {
-          setDecomposeTaskId(null)
-          refresh()
-        }}
       />
     </div>
   )

@@ -3,7 +3,7 @@ import zhDaily from '../../zh-cn/pages/daily';
 
 const daily: typeof zhDaily = {
   inboxTitle: 'Report Inbox',
-  urgentOpen: '{n} urgent unresolved — auto-proposals paused',
+  urgentOpen: '{n} urgent unresolved',
   noUrgent: 'No urgent items',
   inboxEmpty: 'Inbox is empty — the legion writes here when something matters',
   tDecision: 'Decision',

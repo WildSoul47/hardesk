@@ -1,4 +1,4 @@
-// Shared component messages (en): task action modal + decompose drawer + layout bits — typed against the zh-cn module.
+// Shared component messages (en): task action modal + intake materials + layout bits — typed against the zh-cn module.
 import zhComponents from '../../zh-cn/pages/components';
 
 const components: typeof zhComponents = {
@@ -51,12 +51,10 @@ const components: typeof zhComponents = {
   taskStatus: {
     intake: 'Intake',
     planning: 'Planning',
-    awaiting_decompose: 'Awaiting decompose',
     implementing: 'Implementing',
     reviewing: 'Reviewing',
     awaiting_merge: 'Awaiting sign-off',
     merged: 'Merged',
-    blocked: 'Blocked',
     escalated: 'Escalated',
     abandoned: 'Abandoned',
     awaiting_human: 'Waiting',
@@ -118,21 +116,7 @@ const components: typeof zhComponents = {
       diff: 'Code changes'
     }
   },
-  decompose: {
-    title: 'Decompose Draft Review',
-    waiting: 'Awaiting decompose',
-    pmOpinion: 'PM note: {reason}',
-    noDraft: 'No pending draft (may already be resolved)',
-    subPh: 'Subtask title',
-    remove: 'Remove',
-    acceptPh: 'Acceptance criteria (must be hard: verifiable, with commands, with boundaries)',
-    rejectBtn: 'Reject (back to re-split)',
-    approveBtn: 'Approve (create subtasks from this draft)',
-    noValid: 'No valid subtasks (both title and acceptance required) — add one or reject',
-    dropConfirm: '{n} empty-shell subtasks will be dropped. Continue?',
-    rejectConfirm: 'Reject this decompose draft? The parent goes back (P1 escalation waits for PM re-split or human takeover)'
-  },
-  // Intake materials (shared by chat intake, canvas "file to this flow", and the task console's submit)
+  // Intake materials (shared by the Ask page intake, canvas "file to this flow", and the task console's submit)
   intake: {
     materialsLabel: 'Attached materials',
     materialsOptional: '(optional)',
@@ -154,11 +138,6 @@ const components: typeof zhComponents = {
     submitAddedToast: 'Materials submitted: {names}',
     submitResumedToast: 'Materials submitted; the task continues',
     cancel: 'Cancel'
-  },
-  layout: {
-    projectLabel: 'Project: {name}',
-    projectBadge: '📦 Project: {name}',
-    footer: 'hardesk · Legion Execution Core (Business OS harness)'
   }
 };
 

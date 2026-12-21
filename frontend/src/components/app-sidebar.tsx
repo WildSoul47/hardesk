@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from '@tanstack/react-router'
 import {
   LayoutDashboard, GitMerge, Newspaper, ChartColumn, Users, Settings,
-  MessageSquare, RefreshCcw, BookOpen, Network, Workflow, UserCog,
+  MessageSquare, BookOpen, Network, Workflow, UserCog,
 } from 'lucide-react'
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel,
@@ -24,7 +24,6 @@ const NAV = [
   { to: '/insights', key: 'insights', icon: ChartColumn },
   { to: '/agents', key: 'agents', icon: Users },
   { to: '/ask', key: 'ask', icon: MessageSquare },
-  { to: '/auto', key: 'auto', icon: RefreshCcw },
   { to: '/knowledge', key: 'knowledge', icon: BookOpen },
   { to: '/ports', key: 'ports', icon: GitMerge },
   { to: '/members', key: 'members', icon: UserCog, adminOnly: true },

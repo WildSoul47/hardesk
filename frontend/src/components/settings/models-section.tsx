@@ -272,10 +272,9 @@ export function ModelsSection({ harnesses }: { harnesses: HarnessInfo[] }) {
       setNewName('')
       setCreating(false)
       toast.success(t('page.settings.models.createdToast', { label: name }))
-      // 列表重拉（新行进 rail）+ agent/config 缓存失效（编制页的 modelRef 候选、putConfig 全量校验都按新 provider 重算）
+      // 列表重拉（新行进 rail）+ config 缓存失效（putConfig 全量校验按新 provider 重算；Agent 库里的模型引用随 get 时现算）
       await qc.invalidateQueries(api.harnessList.pathFilter())
       void qc.invalidateQueries(api.config.pathFilter())
-      void qc.invalidateQueries(api.agents.pathFilter())
       setSelected(`${NEW_PROVIDER_HARNESS}/${name}`)
     },
     onError: e => toast.error(t('page.settings.models.saveFailed', { msg: toApiError(e).message })),

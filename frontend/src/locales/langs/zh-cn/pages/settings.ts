@@ -88,8 +88,6 @@ const settings = {
     title: '平台参数',
     desc: '引擎运行实况（只读诊断）——任务板/战报在观察窗首页。',
     project: '项目',
-    agentCards: 'Agent 卡',
-    workflow: '默认工作流',
     heartbeat: '心跳',
     lastOp: '最近执行',
     openUrgent: '未决紧急战报',
@@ -99,10 +97,9 @@ const settings = {
   },
   skills: {
     title: '技能',
-    desc: 'SKILLS/ 目录（Anthropic Claude Skills 格式 100% 兼容）。Agent 设置页每张卡按 pinned/auto/disabled 绑定。',
+    desc: 'SKILLS/ 目录（Anthropic Claude Skills 格式 100% 兼容）。Agent 库里的 Agent 直接在定义里点名技能。',
     searchLabel: '搜索',
     searchPlaceholder: '搜索技能',
-    unbound: '未绑定',
     importHead: '📥 导入：',
     importTail: '——格式兼容零代码'
   },
@@ -139,7 +136,7 @@ const settings = {
   },
   harness: {
     title: 'Harness 工具',
-    desc: 'Agent 的执行运行时——独立 npm CLI（版本锁定、Docker 友好）。每张 Agent 卡自带 harness 字段路由。',
+    desc: 'Agent 的执行运行时——独立 npm CLI（版本锁定、Docker 友好）。每份 Agent 自带 harness 字段路由。',
     users: '——使用者：{list}',
     installed: '已安装',
     notInstalled: '未安装'
@@ -151,7 +148,7 @@ const settings = {
     inTokens: '24h 输入 tokens',
     outTokens: '24h 输出 tokens',
     credits: '24h credit',
-    colStage: '工位',
+    colStage: 'Agent',
     colModel: '模型',
     colHarness: 'harness',
     colCount: '次数',

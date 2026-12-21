@@ -90,8 +90,6 @@ const settings: typeof zhSettings = {
     title: 'Platform',
     desc: 'Live engine status (read-only diagnostics) — task board and reports live on the workbench home.',
     project: 'Project',
-    agentCards: 'Agent cards',
-    workflow: 'Default workflow',
     heartbeat: 'Heartbeat',
     lastOp: 'Last execution',
     openUrgent: 'Open urgent reports',
@@ -101,10 +99,9 @@ const settings: typeof zhSettings = {
   },
   skills: {
     title: 'Skills',
-    desc: 'The SKILLS/ directory (100% compatible with the Anthropic Claude Skills format). Each card binds skills as pinned/auto/disabled on the Agent Settings page.',
+    desc: 'The SKILLS/ directory (100% compatible with the Anthropic Claude Skills format). Agents in the library name their skills directly in the definition.',
     searchLabel: 'Search',
     searchPlaceholder: 'Search skills',
-    unbound: 'Unbound',
     importHead: '📥 Import: ',
     importTail: ' — format-compatible, zero code'
   },
@@ -141,7 +138,7 @@ const settings: typeof zhSettings = {
   },
   harness: {
     title: 'Harness Runtimes',
-    desc: 'Execution runtimes for agents — standalone npm CLIs (version-pinned, Docker-friendly). Each agent card carries its own harness field for routing.',
+    desc: 'Execution runtimes for agents — standalone npm CLIs (version-pinned, Docker-friendly). Each Agent carries its own harness field for routing.',
     users: ' — used by: {list}',
     installed: 'Installed',
     notInstalled: 'Not installed'
@@ -153,7 +150,7 @@ const settings: typeof zhSettings = {
     inTokens: '24h input tokens',
     outTokens: '24h output tokens',
     credits: '24h credits',
-    colStage: 'Station',
+    colStage: 'Agent',
     colModel: 'Model',
     colHarness: 'harness',
     colCount: 'runs',
