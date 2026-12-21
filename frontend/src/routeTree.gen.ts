@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as AskRouteImport } from './routes/ask'
 import { Route as AutoRouteImport } from './routes/auto'
 import { Route as DailyRouteImport } from './routes/daily'
@@ -18,7 +19,6 @@ import { Route as GraphRouteImport } from './routes/graph'
 import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as InviteRouteImport } from './routes/invite'
 import { Route as KnowledgeRouteImport } from './routes/knowledge'
-import { Route as LegionRouteImport } from './routes/legion'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MembersRouteImport } from './routes/members'
 import { Route as PortsRouteImport } from './routes/ports'
@@ -27,6 +27,11 @@ import { Route as SettingsRouteImport } from './routes/settings'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgentsRoute = AgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AskRoute = AskRouteImport.update({
@@ -69,11 +74,6 @@ const KnowledgeRoute = KnowledgeRouteImport.update({
   path: '/knowledge',
   getParentRoute: () => rootRouteImport,
 } as any)
-const LegionRoute = LegionRouteImport.update({
-  id: '/legion',
-  path: '/legion',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -97,6 +97,7 @@ const SettingsRoute = SettingsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
   '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
@@ -105,7 +106,6 @@ export interface FileRoutesByFullPath {
   '/insights': typeof InsightsRoute
   '/invite': typeof InviteRoute
   '/knowledge': typeof KnowledgeRoute
-  '/legion': typeof LegionRoute
   '/login': typeof LoginRoute
   '/members': typeof MembersRoute
   '/ports': typeof PortsRoute
@@ -113,6 +113,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
   '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
@@ -121,7 +122,6 @@ export interface FileRoutesByTo {
   '/insights': typeof InsightsRoute
   '/invite': typeof InviteRoute
   '/knowledge': typeof KnowledgeRoute
-  '/legion': typeof LegionRoute
   '/login': typeof LoginRoute
   '/members': typeof MembersRoute
   '/ports': typeof PortsRoute
@@ -130,6 +130,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/agents': typeof AgentsRoute
   '/ask': typeof AskRoute
   '/auto': typeof AutoRoute
   '/daily': typeof DailyRoute
@@ -138,7 +139,6 @@ export interface FileRoutesById {
   '/insights': typeof InsightsRoute
   '/invite': typeof InviteRoute
   '/knowledge': typeof KnowledgeRoute
-  '/legion': typeof LegionRoute
   '/login': typeof LoginRoute
   '/members': typeof MembersRoute
   '/ports': typeof PortsRoute
@@ -148,6 +148,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/agents'
     | '/ask'
     | '/auto'
     | '/daily'
@@ -156,7 +157,6 @@ export interface FileRouteTypes {
     | '/insights'
     | '/invite'
     | '/knowledge'
-    | '/legion'
     | '/login'
     | '/members'
     | '/ports'
@@ -164,6 +164,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/agents'
     | '/ask'
     | '/auto'
     | '/daily'
@@ -172,7 +173,6 @@ export interface FileRouteTypes {
     | '/insights'
     | '/invite'
     | '/knowledge'
-    | '/legion'
     | '/login'
     | '/members'
     | '/ports'
@@ -180,6 +180,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/agents'
     | '/ask'
     | '/auto'
     | '/daily'
@@ -188,7 +189,6 @@ export interface FileRouteTypes {
     | '/insights'
     | '/invite'
     | '/knowledge'
-    | '/legion'
     | '/login'
     | '/members'
     | '/ports'
@@ -197,6 +197,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AgentsRoute: typeof AgentsRoute
   AskRoute: typeof AskRoute
   AutoRoute: typeof AutoRoute
   DailyRoute: typeof DailyRoute
@@ -205,7 +206,6 @@ export interface RootRouteChildren {
   InsightsRoute: typeof InsightsRoute
   InviteRoute: typeof InviteRoute
   KnowledgeRoute: typeof KnowledgeRoute
-  LegionRoute: typeof LegionRoute
   LoginRoute: typeof LoginRoute
   MembersRoute: typeof MembersRoute
   PortsRoute: typeof PortsRoute
@@ -219,6 +219,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agents': {
+      id: '/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AgentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ask': {
@@ -277,13 +284,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof KnowledgeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/legion': {
-      id: '/legion'
-      path: '/legion'
-      fullPath: '/legion'
-      preLoaderRoute: typeof LegionRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -317,6 +317,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AgentsRoute: AgentsRoute,
   AskRoute: AskRoute,
   AutoRoute: AutoRoute,
   DailyRoute: DailyRoute,
@@ -325,7 +326,6 @@ const rootRouteChildren: RootRouteChildren = {
   InsightsRoute: InsightsRoute,
   InviteRoute: InviteRoute,
   KnowledgeRoute: KnowledgeRoute,
-  LegionRoute: LegionRoute,
   LoginRoute: LoginRoute,
   MembersRoute: MembersRoute,
   PortsRoute: PortsRoute,

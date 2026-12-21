@@ -1,11 +1,6 @@
-// Agent 设置页（军团）词条。
+// 军团遗留词条：只剩画布节点抽屉（flow.tsx 的 saveAgentCard/AgentEditor）与
+// 设置页 models-section 还在引用的键；Agent 库页的新词条在 pages/agents.ts。
 const legion = {
-  title: 'Agent 设置',
-  clickHint: '点击卡片编辑全维度',
-  hrInspect: 'HR 巡检',
-  empty: '军团是空的',
-  noDesc: '（无描述）',
-  editTitle: '编辑 Agent：{slug}',
   tabs: { basic: '基础', prompt: 'Prompt', skills: '技能', mcp: 'MCP', advanced: '高级' },
   form: { name: '名称', role: '角色', model: '模型', harness: 'Harness', mode: '行为模式', thinking: '思考强度', desc: '描述' },
   promptLabel: 'System Prompt（卡的人设与行为指令）',
@@ -26,35 +21,18 @@ const legion = {
   retryLabel: '最大重试次数（空=不自动重试）',
   retryHint: '只对重试有用的没跑完生效：超时、模型调用失败、输出无法解析。预算耗尽、配置错误、Key 被拒或余额不足不重试。',
   paramsLabel: '模型参数（JSON：temperature/maxTokens/topP，空=默认）',
-  cancel: '取消',
   saveBtn: '保存（全链校验后生效）',
-  modeAuto: '自主',
-  modePlan: '方案',
-  modeAsk: '问答',
-  modeImplement: '施工',
-  modeOptAuto: '自主执行',
-  modeOptPlan: '只出方案',
-  modeOptAsk: '只问答',
-  modeOptImplement: '专注施工',
+  modeOptAuto: '自主',
+  modeOptPlan: '方案',
+  modeOptAsk: '问答',
+  modeOptImplement: '施工',
   skillPinned: '必带（pinned）',
   skillAuto: '池（auto）',
   skillDisabled: '禁用',
-  proposals: {
-    title: '军团提案（HR 架构师）',
-    create: '新建',
-    modify: '修改',
-    reject: '否决',
-    rejectHint: '否决后提案不生效',
-    approve: '采纳',
-    approveHint: '采纳后 hardesk.json 自动变更'
-  },
   toast: {
     savedNoRestart: '已保存 {slug}——卡级字段已生效（无需重启）',
     savedRestart: '已保存 {slug}——触及启动快照配置（workflow/PM 指向/顶层 harness），需重启引擎后完全生效',
-    notFound: '找不到卡 {slug}',
-    analyzeDone: '分析完成：{n} 条提案',
-    approved: '已采纳',
-    rejected: '已否决'
+    notFound: '找不到卡 {slug}'
   }
 };
 

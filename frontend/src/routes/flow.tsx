@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
   BadgeCheck, Ban, Bot, Brain, ChevronDown, FileSearch, Flag, GitMerge, Hammer, Inbox, Loader2 as Loader2Icon, Map as MapIcon,
-  Palette, Puzzle, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
+  Palette, Plus, Puzzle, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react'
 import {
@@ -59,8 +59,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { ThinkingSelect } from '@/components/thinking-select'
-import { modelThinkingOf, thinkingChoices, type ModelThinking } from '@/lib/thinking'
+import { modelThinkingOf } from '@/lib/thinking'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -93,19 +92,39 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { AgentFields } from '@/components/agents/agent-fields'
+import { AgentRefPicker, AgentRefSummary, AgentVersionPicker } from '@/components/agents/agent-ref-controls'
+import { McpRegisterDialog } from '@/components/agents/mcp-register-dialog'
+import { defaultModelIdOf, useAgentOptions, type AgentLibraryEntry } from '@/components/agents/use-agent-options'
 import { AgentEditorForm } from '@/components/legion/agent-editor'
 import { saveAgentCard } from '@/components/legion/save-agent'
 import type { AgentEditPayload } from '@/components/legion/types'
 import type { RegisteredCommand } from '@/components/settings/types'
 import { useVt } from '@/components/task-action-modal'
-import { MaterialsEditor, TASK_SHEET_ARTIFACT, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
+import { MaterialsEditor, emptyMaterial, filledMaterials, intakeMaterialRowProblems, type IntakeMaterial } from '@/components/intake-materials'
 import { ApiError, toApiError } from '@/lib/api'
 import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
-import { parseOutletString, validateWorkflowDoc, type WorkflowIssue } from '@shared/schemas/workflow'
+import {
+  AGENT_HARNESSES,
+  AGENT_ID_PATTERN,
+  AGENT_ID_RULE,
+  AGENT_MODES,
+  applyAgentOverrides,
+  builtinEntryOf,
+  readAgentRef,
+  type AgentDefinition,
+  type AgentHarness,
+  type AgentMode,
+  type ToolEntry,
+} from '@shared/schemas/agentDef'
+import { readLimits } from '@shared/schemas/limits'
+import type { AgentPatchInput } from '@shared/schemas/agentDefinition'
+import { agentSpecOf, deliverablesOf, parseOutletString, stepChangesName, validateWorkflowDoc, type WorkflowIssue } from '@shared/schemas/workflow'
 import { ArPanel } from '@/components/ar-panel'
 import { ArConfigDialog } from '@/components/ar-config-dialog'
 import { useAuth } from '@/lib/auth'
 import { actOnArSession, createArSession, type ArAction, type ArCreate, type ArDocument, type ArSession, type ConnTarget, type EdgeKind, type WorkflowDoc, type WorkflowNodeDoc } from '@/lib/ar'
+import { cn } from 'cn'
 
 export const Route = createFileRoute('/flow')({
   component: () => <FlowPage />,
@@ -113,7 +132,6 @@ export const Route = createFileRoute('/flow')({
 
 // —— 数据面（与 serve 的 n8n 同构文档对齐） ——
 type BoardTask = Outputs['board'][number]
-type McpServer = Outputs['mcp']['servers'][number]
 
 /** 收官的单不再点亮节点：已合并／已废弃／已完成（不经合并走到终点），归档的也不算 */
 const isSettled = (task: BoardTask) =>
@@ -173,6 +191,8 @@ type StationData = {
   waiting: number
   tasksHere: BoardTask[]
   resolvedCard?: { slug: string; model_ref: string } | null
+  /** Agent 节点的显示名（内联 name／引用库里的名字）——盖过节点名画在卡片下面 */
+  agentName?: string
   bad?: boolean // 即时校验点名：红框
   outlets?: Outlet[] // 出口表（后端派生）：多个出口/非传递出口画成「名字＋圆点」
   issues?: string[] // 即时校验点名到本工位的问题（照 n8n：挂问题图标，悬停列出）
@@ -278,27 +298,29 @@ function outletKindChoices(type: string, oi: number): EdgeKind[] {
   return ['flow', 'approve']
 }
 
-// —— 手搭管线的参数读写（与后端 workflow.ts 的 agentSpecOf/scriptSpecOf/humanSpecOf/deliverablesOf 同一套缺省） ——
-type Deliverable = { name: string; kind: string; from: string }
-type Access = 'none' | 'read' | 'write'
+// —— 手搭管线的参数读写：Agent 的三种写法（内联/引用/引用并覆盖）与交付物规则全走 shared
+//    （readAgentRef／deliverablesOf／stepChangesName，与引擎、保存检查同一份），画布不再自抄一套 ——
+type Deliverable = { name: string; kind: string; from: string; noRead?: boolean }
 const DELIVER_KINDS = ['doc', 'file', 'log'] as const
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
-/** 可改工作区的 Agent 完成后引擎自动多交一份代码改动（名称带节点名，天然唯一） */
-const stepChangesName = (nodeName: string) => `本步改动（${nodeName}）`
 const scriptLogName = (node: WorkflowNodeDoc) =>
   (typeof node.parameters.logName === 'string' && node.parameters.logName.trim()) || `${node.name} 日志`
-const humanNoteName = (node: WorkflowNodeDoc) =>
-  (typeof node.parameters.noteName === 'string' && node.parameters.noteName.trim()) || '验收意见'
-const agentAccessOf = (node: WorkflowNodeDoc): Access =>
-  node.parameters.access === 'none' || node.parameters.access === 'read' ? node.parameters.access : 'write'
-const agentDeliversOf = (node: WorkflowNodeDoc): { name: string; kind: string }[] =>
-  (Array.isArray(node.parameters.delivers) ? node.parameters.delivers : []).flatMap((d) =>
-    d && typeof d === 'object' && typeof d.name === 'string' && d.name.trim()
-      ? [{ name: d.name.trim(), kind: typeof d.kind === 'string' ? d.kind : 'doc' }]
-      : [])
 
-/** 流程里各个节点声明交付的产物（「接收的产物」「验收时查看」的候选）。规则照后端 deliverablesOf：
- *  Agent＝手填的 delivers（可改工作区时另加「本步改动」）；脚本＝运行日志；人工＝打回意见（接进流程才算数，显式起过名的除外） */
+/** 这个 Agent 节点会不会改工作区：内联看它自己的定义，引用库里的按「会」算（shared deliverablesOf 同款），
+ *  完成后引擎自动多交一份「本步改动」给下游 */
+function nodeWritesWorkspace(node: WorkflowNodeDoc): boolean {
+  return deliverablesOf(node, true).some((d) => d.kind === 'diff')
+}
+
+/** 内联且不带内置工具集的 Agent 节点＝读不了文件类产物（引用库里的先按读得了算，shared agentReadsFiles 同款） */
+function agentNodeNoFileRead(node: WorkflowNodeDoc): boolean {
+  const ref = readAgentRef(node.parameters?.agent).ref
+  return ref?.type === 'inline' ? builtinEntryOf(ref) === undefined : false
+}
+
+/** 流程里各个节点声明交付的产物（「接收的产物」「验收时查看」的候选）。规则就是 shared 的 deliverablesOf——
+ *  引擎与保存检查同一份：Agent＝手填的 delivers（会改工作区时另加「本步改动」）；脚本＝运行日志；人工＝打回意见。
+ *  文件类产物标出「源 Agent 读不了文件」（内联且不带内置工具集）——选择器据此置灰。 */
 function deliverablesInDoc(doc: WorkflowDoc): Deliverable[] {
   const connected = new Set<string>()
   for (const [src, byType] of Object.entries(doc.connections)) {
@@ -309,18 +331,36 @@ function deliverablesInDoc(doc: WorkflowDoc): Deliverable[] {
   }
   const out: Deliverable[] = []
   for (const n of doc.nodes) {
-    if (n.type === INTAKE) out.push({ name: TASK_SHEET_ARTIFACT, kind: 'doc', from: n.name }) // 进件固定交付「任务单」
-    else if (n.type === AGENT_NODE) {
-      for (const d of agentDeliversOf(n)) out.push({ ...d, from: n.name })
-      if (agentAccessOf(n) === 'write') out.push({ name: stepChangesName(n.name), kind: 'diff', from: n.name })
-    } else if (n.type === SCRIPT_NODE) {
-      out.push({ name: scriptLogName(n), kind: 'log', from: n.name })
-    } else if (n.type === HUMAN_NODE) {
-      const explicit = typeof n.parameters.noteName === 'string' && !!n.parameters.noteName.trim()
-      if (explicit || connected.has(n.name)) out.push({ name: humanNoteName(n), kind: 'doc', from: n.name })
+    for (const d of deliverablesOf(n, connected.has(n.name))) {
+      out.push({ ...d, from: n.name, ...(d.kind === 'file' && n.type === AGENT_NODE && agentNodeNoFileRead(n) ? { noRead: true } : {}) })
     }
   }
   return out
+}
+
+/** Agent 节点画布卡片上的显示名：内联取它的 name（留空＝节点名）；引用取库里的名字（清单缓存里没有就显示 id） */
+function agentDisplayNameOf(node: WorkflowNodeDoc, lib: AgentLibraryEntry[] | undefined): string | undefined {
+  const ref = readAgentRef(node.parameters?.agent).ref
+  if (!ref) return undefined
+  if (ref.type === 'inline') return ref.name?.trim() ? ref.name : undefined
+  if (ref.type === 'agent_with_overrides' && typeof ref.name === 'string' && ref.name.trim()) return ref.name.trim()
+  return lib?.find((a) => a.id === ref.id)?.name ?? ref.id
+}
+
+/** Agent 节点的起始参数（调色板与 AR 建线共用）：内联一份缺省定义——模型取 Pi 第一个供应商登记的第一个模型
+ *  （没配＝空串，抽屉里再选）；AR 草稿只出方案不动工作区：mode=ask、不带工具。 */
+function agentNodeParams(modelId: string, ar: boolean): Record<string, unknown> {
+  return {
+    agent: {
+      type: 'inline',
+      model: { id: modelId },
+      harness: 'pi',
+      mode: ar ? 'ask' : 'auto',
+      tools: ar ? [] : [{ type: 'builtin', configs: [] }],
+    },
+    instruction: '',
+    delivers: [],
+  }
 }
 
 // —— 生效卡槽：非挂卡工位（PM/规划/施工/评审）的卡由全局配置槽决定（engine autoAssign/各工位按槽解析），
@@ -425,7 +465,7 @@ function renameInDoc(doc: WorkflowDoc, from: string, to: string): WorkflowDoc {
   }
   const renamed = doc.nodes.find((n) => n.name === from)
   const delivers = new Map<string, string>()
-  if (renamed?.type === AGENT_NODE && agentAccessOf(renamed) === 'write') {
+  if (renamed?.type === AGENT_NODE && nodeWritesWorkspace(renamed)) {
     delivers.set(stepChangesName(from), stepChangesName(to))
   }
   if (renamed?.type === SCRIPT_NODE && scriptLogName(renamed) === `${from} 日志`) {
@@ -611,10 +651,11 @@ const ADDABLE_STATIONS: {
   params?: (t: (k: string) => string, name: string) => Record<string, unknown>
 }[] = [
   {
+    // Agent 节点的起始参数在 confirmAddStation 里拼（agentNodeParams：模型取 Pi 第一个供应商的，
+    // 需要现取执行器清单）——这里不写 params
     type: AGENT_NODE,
     label: 'Agent',
     labelKey: 'page.flow.kindAgent',
-    params: () => ({ instruction: '', modelRef: '', access: 'write', delivers: [] }),
   },
   {
     type: SCRIPT_NODE,
@@ -714,7 +755,7 @@ function StationNode({ id, data }: NodeProps) {
       <div className="station-face">
         <Icon className="station-icon-svg" strokeWidth={1.7} aria-hidden="true" />
       </div>
-      <span className="station-title" title={id}>{id}</span>
+      <span className="station-title" title={d.agentName ?? id}>{d.agentName ?? id}</span>
       <IssueMark issues={d.issues ?? []} />
       {(d.active > 0 || waiting > 0) &&
         (tasksHere.length > 0 ? (
@@ -1023,18 +1064,15 @@ interface NodeSectionProps {
   onChange: (patch: Record<string, unknown>) => void
 }
 
-/** 产物候选的勾选清单（接收的产物／验收时查看共用） */
+/** 产物候选的勾选清单（接收的产物／验收时查看共用）。文件类产物带 noRead（源 Agent 读不了文件）的置灰并说明 */
 function DeliverablePicker({
   picked,
   options,
   onToggle,
-  blockedKind,
 }: {
   picked: Set<string>
   options: Deliverable[]
   onToggle: (name: string, on: boolean) => void
-  /** 这一类型的产物本节点读不了：置灰并说明（如不带工具的 Agent 读不了文件类） */
-  blockedKind?: string
 }) {
   const { t } = useTranslation()
   const vt = useVt()
@@ -1044,12 +1082,12 @@ function DeliverablePicker({
   return (
     <div className="flex flex-col gap-1">
       {options.map((d) => {
-        const off = !!blockedKind && d.kind === blockedKind
+        const off = d.kind === 'file' && !!d.noRead
         return (
           <label
             key={`${d.from}:${d.name}`}
             className={`flex min-h-7 cursor-pointer items-start gap-2 text-[13px]${off ? ' cursor-not-allowed opacity-60' : ''}`}
-            title={off ? t('page.flow.fileNeedsTools') : undefined}
+            title={off ? t('page.flow.fileNeedsAgentTools') : undefined}
           >
             <input
               type="checkbox"
@@ -1075,208 +1113,337 @@ const deliverKindLabel = (t: (k: string) => string, kind: string) => t(`page.flo
 const paramText = (node: WorkflowNodeDoc, key: string) => (typeof node.parameters[key] === 'string' ? (node.parameters[key] as string) : '')
 const paramList = (node: WorkflowNodeDoc, key: string) => strList(node.parameters[key])
 
-/** Agent 节点：这个 Agent 自己的模型、工作方式、提示词、技能、MCP，加上这一步的任务和收发的产物 */
-function AgentNodeSection(
-  p: NodeSectionProps & {
-    modelOptions: { value: string; label: string }[]
-    modelsLoading: boolean
-    skills: { identifier: string; name: string }[]
-    skillsLoading: boolean
-    mcps: McpServer[]
-    mcpsLoading: boolean
-    /** Pi 各模型声明的思考档位（节点「思考强度」下拉的选项来源） */
-    modelThinking: ModelThinking
-  },
-) {
+// —— Agent 节点的三态编辑（批 2，2026-12-21）：内联（本节点自带一份定义）／引用库／引用并覆盖。
+//    字段编辑复用库页的 AgentFields；「存为 Agent」把内联存进库并改为引用。 ——
+type AgentRefMode = 'inline' | 'ref' | 'override'
+
+/** 可被覆盖的 Agent 字段（除库管的 id/version 外的全部）：引用并覆盖按整字段替换，覆盖对象只写真改动的 */
+const AGENT_EDITABLE_FIELDS = [
+  'name',
+  'description',
+  'metadata',
+  'model',
+  'harness',
+  'mode',
+  'tools',
+  'system',
+  'skills',
+  'memory',
+  'limits',
+] as const
+
+/** 稳定序列化（键序无关）：model／limits／metadata 这类对象比内容，不比键的书写顺序 */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`).join(',')}}`
+  }
+  return String(JSON.stringify(v))
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** 内联草稿（宽容版）：readAgentRef 读不出（缺模型等——问题清单里已点名）也把参数里认得出的字段捡回来，
+ *  不让人改到一半的定义整份作废；形状照 AgentDefinition 摆，写回后即时校验器继续把关。 */
+function inlineDraftOf(node: WorkflowNodeDoc): AgentDefinition {
+  const o = isRecord(node.parameters.agent) ? node.parameters.agent : {}
+  const defs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => isRecord(x)) : [])
+  const model = isRecord(o.model) ? o.model : {}
+  const oneOf = (v: unknown, list: readonly string[], fb: string) => (list.includes(v as string) ? (v as string) : fb)
+  return {
+    id: '',
+    version: 1,
+    name: typeof o.name === 'string' ? o.name : '',
+    description: typeof o.description === 'string' ? o.description : '',
+    metadata: isRecord(o.metadata) ? o.metadata : {},
+    model: {
+      id: typeof model.id === 'string' ? model.id : '',
+      ...(typeof model.effort === 'string' && model.effort ? { effort: model.effort } : {}),
+      params: isRecord(model.params) ? model.params : {},
+    },
+    harness: oneOf(o.harness, AGENT_HARNESSES, 'pi') as AgentHarness,
+    mode: oneOf(o.mode, AGENT_MODES, 'auto') as AgentMode,
+    tools: defs(o.tools) as unknown as ToolEntry[],
+    system: typeof o.system === 'string' ? o.system : '',
+    skills: defs(o.skills) as unknown as AgentDefinition['skills'],
+    memory: defs(o.memory) as unknown as AgentDefinition['memory'],
+    limits: readLimits(o.limits) ?? {},
+  }
+}
+
+/** Agent 节点：一块「Agent」三态编辑（内联／引用／引用并覆盖——模型、提示词、技能、MCP、运行上限都归
+ *  Agent 定义），加上这一步的任务和收发的产物。字段表单与 Agent 库页同一份（AgentFields）；引用用的
+ *  选择器/版本/摘要三件套在 components/agents/agent-ref-controls.tsx；旧的平铺字段（modelRef／access…）
+ *  在任何一次 agent 写回时一并剥掉——校验器对它们一票否决。 */
+function AgentNodeSection(p: NodeSectionProps) {
   const { t } = useTranslation()
   const vt = useVt()
-  const { node, onChange } = p
-  const access = agentAccessOf(node)
-  const modelRef = paramText(node, 'modelRef')
-  const thinking = paramText(node, 'thinking')
-  // 运行上限（parameters.limits）：一次调用的预算与自动重试次数；两项都空＝删掉这一项，不留空壳
-  const limits: Record<string, unknown> =
-    node.parameters.limits && typeof node.parameters.limits === 'object' ? (node.parameters.limits as Record<string, unknown>) : {}
-  const limitText = (key: 'maxCredits' | 'maxRetries') => (typeof limits[key] === 'number' ? String(limits[key]) : '')
-  const setLimit = (key: 'maxCredits' | 'maxRetries', raw: string) => {
-    const next: Record<string, unknown> = { ...limits }
-    if (raw.trim() === '') delete next[key]
-    else next[key] = Number(raw)
-    // 空串在 setNodeParams 里＝删键：所以两项都空时传 ''，把整个 limits 删掉
-    onChange({ limits: Object.keys(next).length ? next : '' })
+  const api = useTRPC()
+  const qc = useQueryClient()
+  const { node, deliverables, onChange } = p
+  // 选项清单（执行器/技能/MCP）与 Agent 库清单：与 Agent 库页同一份数据面（useAgentOptions）
+  const { harnessOptions, skillOptions, mcpOptions, loading: optionsLoading } = useAgentOptions()
+  const agentsRes = useQuery(api.agentsList.queryOptions())
+  const agents = agentsRes.data?.agents ?? []
+
+  // —— 三态：从 parameters.agent 的 type 现场读（引用还缺 id 时 readAgentRef 读不出 ref，态也得保住） ——
+  const rawAgent = isRecord(node.parameters.agent) ? node.parameters.agent : null
+  const rawType = typeof rawAgent?.type === 'string' ? rawAgent.type : ''
+  const mode: AgentRefMode = rawType === 'agent' ? 'ref' : rawType === 'agent_with_overrides' ? 'override' : 'inline'
+  const refId =
+    (rawType === 'agent' || rawType === 'agent_with_overrides') && typeof rawAgent?.id === 'string' ? rawAgent.id : ''
+  const refVersion =
+    (rawType === 'agent' || rawType === 'agent_with_overrides') && typeof rawAgent?.version === 'number' ? rawAgent.version : undefined
+  // 覆盖对象：readAgentRef 认得出才用（不认识的键它已报给校验器，这里不带病编辑）
+  const parsedRef = useMemo(() => readAgentRef(rawAgent).ref, [rawAgent])
+  const overrides = useMemo<Partial<Omit<AgentDefinition, 'id' | 'version'>> | null>(() => {
+    if (parsedRef?.type !== 'agent_with_overrides') return null
+    const { type: _type, id: _id, version: _version, ...rest } = parsedRef
+    return rest
+  }, [parsedRef])
+  // 内联草稿：宽容版读取（缺模型等坏形状也保住用户改到一半的字段）
+  const inlineDraft = useMemo(() => inlineDraftOf(node), [node])
+
+  /** 写回 parameters.agent；顺带剥掉旧的平铺字段（模型/提示词/技能/MCP/上限已归 Agent 定义，留着存不了盘） */
+  const writeAgent = (agent: Record<string, unknown>) => {
+    onChange({ agent, modelRef: null, thinking: null, systemPrompt: null, access: null, mcps: null, skills: null, limits: null, harness: null })
   }
-  const toggle = (key: 'skills' | 'mcps' | 'receives', name: string, on: boolean) => {
-    const next = new Set(paramList(node, key))
+  /** 内联写回：AgentFields 的定义形状去掉库管的 id/version；name 留空＝省略（画布上用节点名） */
+  const writeInline = (next: AgentDefinition) => {
+    const { id: _id, version: _version, name, ...rest } = next
+    writeAgent({ type: 'inline', ...(name.trim() ? { name } : {}), ...rest })
+  }
+  /** 覆盖写回：只写 diff 出来的字段（整字段替换）；改回原样的自动出列 */
+  const writeOverrideFromFields = (next: AgentDefinition) => {
+    if (!baseDef) return
+    const diff: Record<string, unknown> = {}
+    for (const k of AGENT_EDITABLE_FIELDS) {
+      if (stableJson(baseDef[k]) !== stableJson(next[k])) diff[k] = next[k]
+    }
+    writeAgent({ type: 'agent_with_overrides', id: refId, ...(refVersion !== undefined ? { version: refVersion } : {}), ...diff })
+  }
+  const clearOverride = () => {
+    writeAgent({ type: 'agent', id: refId, ...(refVersion !== undefined ? { version: refVersion } : {}) })
+  }
+  /** 换态：引用↔覆盖带上当前引用（id/version，覆盖只多一个 type）；换到内联从一份新内联起步（模型按 Pi 缺省） */
+  const switchMode = (next: AgentRefMode) => {
+    if (next === mode) return
+    if (next === 'inline') {
+      writeAgent({ type: 'inline', model: { id: defaultModelIdOf(harnessOptions) }, harness: 'pi', mode: 'auto', tools: [] })
+      return
+    }
+    writeAgent(next === 'ref'
+      ? { type: 'agent', ...(refId ? { id: refId } : {}), ...(refVersion !== undefined ? { version: refVersion } : {}) }
+      : { type: 'agent_with_overrides', ...(refId ? { id: refId } : {}), ...(refVersion !== undefined ? { version: refVersion } : {}) })
+  }
+
+  // 覆盖态的库定义：agentsGet 拉回来跟覆盖合并喂给 AgentFields（加载中给骨架）
+  const getRes = useQuery(api.agentsGet.queryOptions({ id: refId }, { enabled: mode === 'override' && refId !== '', staleTime: Infinity, retry: 0 }))
+  const baseDef = getRes.data?.agent ?? null
+  const mergedDef = useMemo(
+    () => (baseDef && overrides ? applyAgentOverrides(baseDef, overrides) : baseDef),
+    [baseDef, overrides],
+  )
+
+  // —— 存为 Agent：内联定义入库（agentsSave），成功后本节点改为引用 ——
+  const [saveAsOpen, setSaveAsOpen] = useState(false)
+  const [saveAsId, setSaveAsId] = useState('')
+  const [saveAsName, setSaveAsName] = useState('')
+  const [saveAsErrors, setSaveAsErrors] = useState<string[]>([])
+  const saveAsIdOk = AGENT_ID_PATTERN.test(saveAsId.trim())
+  const openSaveAs = () => {
+    setSaveAsId('')
+    setSaveAsName((inlineDraft.name.trim() || node.name).trim())
+    setSaveAsErrors([])
+    setSaveAsOpen(true)
+  }
+  const saveAs = useMutation({
+    mutationFn: (agent: AgentPatchInput) => trpc.agentsSave.mutate({ agent }),
+    onSuccess: (res) => {
+      toast.success(vt('page.flow.agentSaveAsSaved', { id: res.agent.id, n: res.agent.version }))
+      setSaveAsOpen(false)
+      writeAgent({ type: 'agent', id: res.agent.id })
+      void qc.invalidateQueries(api.agentsList.pathFilter())
+    },
+    onError: (e) => {
+      const err = toApiError(e)
+      setSaveAsErrors(err.errors.length ? err.errors : [err.message])
+      toast.error(err.message)
+    },
+  })
+  const confirmSaveAs = () => {
+    if (!saveAsIdOk || !saveAsName.trim()) return
+    const { id: _id, version: _version, name: _name, ...fields } = inlineDraft
+    saveAs.mutate({
+      id: saveAsId.trim(),
+      name: saveAsName.trim(),
+      ...fields,
+      metadata: fields.metadata as AgentPatchInput['metadata'],
+      model: {
+        id: fields.model.id,
+        ...(fields.model.effort !== undefined ? { effort: fields.model.effort } : {}),
+        params: fields.model.params as NonNullable<AgentPatchInput['model']>['params'],
+      },
+    })
+  }
+
+  // —— 「添加 MCP」当场登记（与库页同一张小表单），登记成功即挂到正在编辑的那份定义上 ——
+  const [mcpOpen, setMcpOpen] = useState(false)
+  const addMcpServer = (serverId: string) => {
+    const cur = mode === 'override' ? mergedDef : inlineDraft
+    if (!cur || cur.tools.some((e) => e.type === 'mcp' && e.server === serverId)) return
+    const next: AgentDefinition = { ...cur, tools: [...cur.tools, { type: 'mcp', server: serverId, configs: [] }] }
+    if (mode === 'override') writeOverrideFromFields(next)
+    else writeInline(next)
+  }
+
+  const toggle = (name: string, on: boolean) => {
+    const next = new Set(paramList(node, 'receives'))
     if (on) next.add(name)
     else next.delete(name)
-    onChange({ [key]: [...next] })
+    onChange({ receives: [...next] })
   }
-  // 编辑按原始数组下标走（名称还空着的新行也算一行）；当前模型不在可选集里（配置刚改过）也照列，不让人看着空白
+  // 编辑按原始数组下标走（名称还空着的新行也算一行）
   const rawDelivers: Record<string, unknown>[] = Array.isArray(node.parameters.delivers)
     ? node.parameters.delivers.filter((d) => !!d && typeof d === 'object')
     : []
-  const modelItems = modelRef && !p.modelOptions.some((m) => m.value === modelRef)
-    ? [...p.modelOptions, { value: modelRef, label: modelRef }]
-    : p.modelOptions
-  // 触发器上显示的是条目的 label 而不是原始值（items 交给 SelectValue 渲染）
-  const accessItems = (['none', 'read', 'write'] as const).map((a) => ({ value: a, label: t(`page.flow.access.${a}`) }))
   const deliverKindItems = DELIVER_KINDS.map((k) => ({ value: k, label: deliverKindLabel(t, k) }))
+  const spec = agentSpecOf(node)
+  // 会改工作区的 Agent：引擎在它做完后自动多交一份「本步改动」（deliverablesOf 与引擎同一份规则）
+  const hasStepChanges = deliverablesOf(node, true).some((d) => d.kind === 'diff')
   return (
     <section className="station-drawer-group">
       <h3 className="station-drawer-title">{t('page.flow.drawerAgentNode')}</h3>
       <div className="flex flex-col gap-3">
+        {/* Agent：站谁——内联／引用库／引用并覆盖（模型、提示词、技能、MCP、运行上限都归 Agent 定义） */}
+        <div className="flex flex-col gap-2" data-testid="agent-node-agent">
+          <div className="flex items-center justify-between gap-2">
+            <Label>{t('page.flow.agentBlockLabel')}</Label>
+            {mode === 'inline' && (
+              <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={openSaveAs}>
+                <Plus />
+                {t('page.flow.agentSaveAs')}
+              </Button>
+            )}
+            {mode === 'override' && (
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={clearOverride}>
+                {t('page.flow.agentOverrideClear')}
+              </Button>
+            )}
+          </div>
+          <Tabs value={mode} onValueChange={(v) => switchMode(String(v) as AgentRefMode)}>
+            <TabsList className="w-full">
+              <TabsTrigger value="inline" className="flex-1">{t('page.flow.agentModeInline')}</TabsTrigger>
+              <TabsTrigger value="ref" className="flex-1">{t('page.flow.agentModeRef')}</TabsTrigger>
+              <TabsTrigger value="override" className="flex-1">{t('page.flow.agentModeOverride')}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          {mode === 'inline' && (
+            <div className="flex flex-col gap-2">
+              {optionsLoading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-8 w-2/3" />
+                  <Skeleton className="h-8 w-full" />
+                  <Skeleton className="h-8 w-1/2" />
+                </div>
+              ) : (
+                <AgentFields
+                  value={inlineDraft}
+                  onChange={writeInline}
+                  idLocked={false}
+                  harnesses={harnessOptions}
+                  skills={skillOptions}
+                  mcps={mcpOptions}
+                  onAddMcp={() => setMcpOpen(true)}
+                  nameOptional
+                />
+              )}
+              <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentInlineHint')}</p>
+            </div>
+          )}
+
+          {(mode === 'ref' || mode === 'override') && (
+            <div className="flex flex-col gap-3">
+              <AgentRefPicker
+                agents={agents}
+                loading={agentsRes.isPending}
+                value={refId}
+                onChange={(id) =>
+                  writeAgent(id
+                    ? { type: mode === 'ref' ? 'agent' : 'agent_with_overrides', id }
+                    : { type: mode === 'ref' ? 'agent' : 'agent_with_overrides' })
+                }
+              />
+              {refId !== '' && (
+                <>
+                  <AgentVersionPicker
+                    agentId={refId}
+                    version={refVersion}
+                    onChange={(v) =>
+                      writeAgent({
+                        type: mode === 'ref' ? 'agent' : 'agent_with_overrides',
+                        id: refId,
+                        ...(v !== undefined ? { version: v } : {}),
+                        ...(mode === 'override' && overrides ? overrides : {}),
+                      })
+                    }
+                  />
+                  <AgentRefSummary agentId={refId} pinned={refVersion} agents={agents} harnesses={harnessOptions} />
+                </>
+              )}
+              {mode === 'override' && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentOverrideHint')}</p>
+                  {refId === '' ? (
+                    <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentOverridePickFirst')}</p>
+                  ) : getRes.isPending ? (
+                    <div className="space-y-2">
+                      <Skeleton className="h-8 w-2/3" />
+                      <Skeleton className="h-8 w-full" />
+                      <Skeleton className="h-8 w-1/2" />
+                    </div>
+                  ) : getRes.isError ? (
+                    <p role="alert" className="text-xs text-destructive">
+                      {vt('page.flow.agentRefLoadFailed', { msg: toApiError(getRes.error).message })}
+                    </p>
+                  ) : mergedDef ? (
+                    <AgentFields
+                      value={mergedDef}
+                      onChange={writeOverrideFromFields}
+                      idLocked
+                      harnesses={harnessOptions}
+                      skills={skillOptions}
+                      mcps={mcpOptions}
+                      onAddMcp={() => setMcpOpen(true)}
+                    />
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 本步任务：整单的标题和验收标准会一并带给它；这里只写这一步自己的事 */}
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="agent-node-instruction">{t('page.flow.instructionLabel')}</Label>
           <Textarea
             id="agent-node-instruction"
             className="min-h-24 text-sm"
-            value={paramText(node, 'instruction')}
+            value={spec.instruction}
             placeholder={t('page.flow.instructionPh')}
             onChange={(e) => onChange({ instruction: e.target.value })}
           />
           <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.instructionHint')}</p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label htmlFor="agent-node-model">{t('page.flow.modelLabel')}</Label>
-            <Select items={modelItems} value={modelRef || null} onValueChange={(v) => onChange({ modelRef: String(v ?? ''), thinking: '' })}>
-              <SelectTrigger id="agent-node-model" size="sm" className="w-full">
-                <SelectValue placeholder={t('page.flow.modelUnset')} />
-              </SelectTrigger>
-              <SelectContent>
-                {modelItems.map((m) => (
-                  <SelectItem key={m.value} value={m.value}>
-                    {m.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label htmlFor="agent-node-access">{t('page.flow.accessLabel')}</Label>
-            <Select items={accessItems} value={access} onValueChange={(v) => onChange({ access: String(v) })}>
-              <SelectTrigger id="agent-node-access" size="sm" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {accessItems.map((a) => (
-                  <SelectItem key={a.value} value={a.value}>
-                    {a.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        {p.modelsLoading && <p className="text-xs text-muted-foreground">{t('page.flow.modelsLoading')}</p>}
-        {!p.modelsLoading && !p.modelOptions.length && (
-          <p className="text-xs leading-5 text-destructive">{t('page.flow.noModels')}</p>
-        )}
-        {/* 思考强度：选项＝所选模型声明的档位；换模型时清掉旧选择（新模型未必有这一档） */}
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="agent-node-thinking">{t('page.flow.thinkingLabel')}</Label>
-          <ThinkingSelect
-            id="agent-node-thinking"
-            value={thinking}
-            choices={thinkingChoices(p.modelThinking, modelRef, thinking)}
-            onValueChange={(v) => onChange({ thinking: v })}
-          />
-          <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.thinkingHint')}</p>
-        </div>
-        <p className="text-xs leading-5 text-muted-foreground">{t(`page.flow.accessHint.${access}`)}</p>
-
-        {/* 运行上限：一次调用的预算与自动重试次数（规则与军团卡上的同一份；写坏了下方的即时校验会点名） */}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label htmlFor="agent-node-credits">{t('page.flow.budgetLabel')}</Label>
-            <Input
-              id="agent-node-credits"
-              type="number"
-              min={1}
-              step={1}
-              value={limitText('maxCredits')}
-              onChange={(e) => setLimit('maxCredits', e.target.value)}
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label htmlFor="agent-node-retries">{t('page.flow.retryLabel')}</Label>
-            <Input
-              id="agent-node-retries"
-              type="number"
-              min={0}
-              max={10}
-              value={limitText('maxRetries')}
-              onChange={(e) => setLimit('maxRetries', e.target.value)}
-            />
-          </div>
-        </div>
-        <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.limitsHint')}</p>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="agent-node-prompt">{t('page.flow.systemPromptLabel')}</Label>
-          <Textarea
-            id="agent-node-prompt"
-            className="min-h-16 text-sm"
-            value={paramText(node, 'systemPrompt')}
-            placeholder={t('page.flow.systemPromptPh')}
-            onChange={(e) => onChange({ systemPrompt: e.target.value })}
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium">{t('page.flow.nodeSkills')}</span>
-          {p.skillsLoading ? (
-            <p className="text-xs text-muted-foreground">{t('page.flow.skillsLoading')}</p>
-          ) : p.skills.length ? (
-            p.skills.map((s) => (
-              <label key={s.identifier} className="flex min-h-7 cursor-pointer items-center gap-2 text-[13px]">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--ring)]"
-                  checked={paramList(node, 'skills').includes(s.identifier)}
-                  onChange={(e) => toggle('skills', s.identifier, e.target.checked)}
-                />
-                <span className="min-w-0 truncate">{s.name}</span>
-                <span className="truncate text-xs text-muted-foreground">{s.identifier}</span>
-              </label>
-            ))
-          ) : (
-            <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.noSkills')}</p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium">{t('page.flow.nodeMcps')}</span>
-          {access !== 'none' ? (
-            <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.mcpNeedsNoTools')}</p>
-          ) : p.mcpsLoading ? (
-            <p className="text-xs text-muted-foreground">{t('page.flow.mcpsLoading')}</p>
-          ) : p.mcps.length ? (
-            p.mcps.map((m) => (
-              <label key={m.id} className="flex min-h-7 cursor-pointer items-center gap-2 text-[13px]">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--ring)]"
-                  checked={paramList(node, 'mcps').includes(m.id)}
-                  onChange={(e) => toggle('mcps', m.id, e.target.checked)}
-                />
-                <span className="min-w-0 truncate">{m.name}</span>
-                <span className="truncate text-xs text-muted-foreground">{m.id}</span>
-              </label>
-            ))
-          ) : (
-            <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.noMcps')}</p>
-          )}
-        </div>
-
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">{t('page.flow.receivesLabel')}</span>
           <DeliverablePicker
-            picked={new Set(paramList(node, 'receives'))}
-            options={p.deliverables}
-            onToggle={(name, on) => toggle('receives', name, on)}
-            blockedKind={access === 'none' ? 'file' : undefined}
+            picked={new Set(spec.receives)}
+            options={deliverables}
+            onToggle={toggle}
           />
           <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.receivesHint')}</p>
         </div>
@@ -1353,8 +1520,8 @@ function AgentNodeSection(
                 </Button>
               </div>
             ))}
-            {/* 可改工作区的 Agent：引擎在它做完后自动多交一份这一步的代码改动（名称带节点名，天然唯一） */}
-            {access === 'write' && (
+            {/* 会改工作区的 Agent：引擎在它做完后自动多交一份这一步的代码改动（名称带节点名，天然唯一） */}
+            {hasStepChanges && (
               <div className="rounded-md border border-dashed border-border px-2.5 py-1.5 text-[13px]">
                 <span className="block truncate">{stepChangesName(node.name)}</span>
                 <span className="block text-xs text-muted-foreground">
@@ -1371,6 +1538,60 @@ function AgentNodeSection(
           <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.deliversHint')}</p>
         </div>
       </div>
+
+      {/* 存为 Agent（内联态）：入库（agentsSave）并改为引用 */}
+      <Dialog open={saveAsOpen} onOpenChange={setSaveAsOpen}>
+        <DialogContent className="sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle>{t('page.flow.agentSaveAsTitle')}</DialogTitle>
+            <DialogDescription>{t('page.flow.agentSaveAsDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="agent-saveas-id">{t('page.flow.agentSaveAsIdLabel')}</Label>
+              <Input
+                id="agent-saveas-id"
+                value={saveAsId}
+                placeholder={t('page.flow.agentSaveAsIdPlaceholder')}
+                aria-invalid={saveAsId.trim() !== '' && !saveAsIdOk}
+                className={cn('font-mono', saveAsId.trim() !== '' && !saveAsIdOk && 'border-destructive focus-visible:ring-destructive/30')}
+                onChange={(e) => {
+                  setSaveAsId(e.target.value)
+                  setSaveAsErrors([])
+                }}
+              />
+              <p className={cn('text-xs leading-5', saveAsIdOk ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400')}>
+                {AGENT_ID_RULE}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="agent-saveas-name">{t('page.flow.agentSaveAsNameLabel')}</Label>
+              <Input id="agent-saveas-name" value={saveAsName} onChange={(e) => setSaveAsName(e.target.value)} />
+            </div>
+            {saveAsErrors.length > 0 && (
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2.5">
+                <p className="text-xs font-medium text-destructive">{t('page.flow.agentSaveAsErrors')}</p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {saveAsErrors.map((m, i) => (
+                    <li key={i} className="text-xs leading-5 text-destructive">{m}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button size="sm" variant="ghost" onClick={() => setSaveAsOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button size="sm" disabled={!saveAsIdOk || !saveAsName.trim() || saveAs.isPending} onClick={confirmSaveAs}>
+              {saveAs.isPending ? <Loader2Icon className="animate-spin" /> : null}
+              {t('page.flow.agentSaveAsConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* 「添加 MCP」当场登记：登记成功即挂到正在编辑的那份定义（内联或覆盖） */}
+      <McpRegisterDialog open={mcpOpen} onOpenChange={setMcpOpen} onCreated={addMcpServer} />
     </section>
   )
 }
@@ -1613,10 +1834,9 @@ function StationDrawer(p: StationDrawerProps) {
     doRemove()
   }
 
-  // —— 工位技能：引擎当前只读规划/施工/评审，其余角色只读说明；Agent 节点的技能写在自己身上（见专用配置） ——
+  // —— 工位技能：引擎当前只读规划/施工/评审，其余角色只读说明；Agent 节点的技能写在它的 Agent 定义里（见专用配置） ——
   const skillsStation = node ? SKILL_STATION_TYPES.has(node.type) : false
-  const agentNodeOpen = node?.type === AGENT_NODE
-  const skillsRes = useQuery(api.skills.queryOptions(undefined, { enabled: open && (skillsStation || slotStation || agentNodeOpen) }))
+  const skillsRes = useQuery(api.skills.queryOptions(undefined, { enabled: open && (skillsStation || slotStation) }))
   const boundSkills = new Set(
     Array.isArray(node?.parameters.skills) ? node!.parameters.skills.filter((s): s is string => typeof s === 'string') : [],
   )
@@ -1629,9 +1849,9 @@ function StationDrawer(p: StationDrawerProps) {
   }
 
   // —— Agent 定义：嵌军团页同一份编辑表单，同一条 saveAgentCard 产道（tRPC config + putConfig）。
-  //    非挂卡角色（PM/规划/施工/评审）的挂卡选择只读，但生效卡（全局配置槽解析出的那张）仍可在此编辑 ——
-  // 共享卡编辑面（有生效卡槽的工位）＋手搭管线节点（Agent 选模型、脚本选命令）都要读项目配置
-  const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && (slotStation || agentNodeOpen || node?.type === SCRIPT_NODE) }))
+  //    非挂卡角色（PM/规划/施工/评审）的挂卡选择只读，但生效卡（全局配置槽解析出的那张）仍可在此编辑；
+  //    手搭管线的 Agent 节点不走这里——它的 Agent 定义在 AgentNodeSection 里编辑（选项清单走 useAgentOptions） ——
+  const configRes = useQuery(api.config.queryOptions(undefined, { enabled: open && (slotStation || node?.type === SCRIPT_NODE) }))
   const effective = node ? effectiveCardOf(node.type, cardSlug, configRes.data?.config) : null
   const card = effective ? agents.find((a) => a.slug === effective.slug) ?? null : null
   const sharing =
@@ -1668,25 +1888,14 @@ function StationDrawer(p: StationDrawerProps) {
   )
   const harnessOptions = useMemo(() => {
     const list = harnessRes.data?.harnesses?.map((h) => ({ label: h.displayName, value: h.name })) ?? []
-    return list.length ? list : [{ label: 'Pi Coding Agent', value: 'pi' }, { label: 'DeepSeek Harness', value: 'deepseek-harness' }]
+    return list.length ? list : [{ label: 'Pi Coding Agent', value: 'pi' }, { label: 'DeepSeek Harness', value: 'dsh' }]
   }, [harnessRes.data])
-  // —— 手搭管线的数据面：Agent 节点的模型取 Pi 供应商登记的模型（本阶段 Agent 节点只走 Pi）；
-  //    脚本节点的命令取项目登记的 commands；MCP 取全局登记里启用的（只有不带工具的 Agent 用得上） ——
-  const nodeModelOptions = useMemo(
-    () =>
-      Object.entries(configRes.data?.config?.harnesses?.pi?.providers ?? {}).flatMap(([provider, pc]) =>
-        (pc?.models ?? []).map((m) => ({ value: m, label: `${m}（${provider}）` })),
-      ),
-    [configRes.data],
-  )
-  // 思考档位声明：已合并默认的清单优先，另并上项目文件里直接写的（清单还没拉回来时也有得选）
+  // 思考档位声明（生效卡编辑面用）：已合并默认的清单优先，另并上项目文件里直接写的
   const modelThinking = useMemo(() => modelThinkingOf([
     ...(harnessRes.data?.harnesses ?? []),
     { name: 'pi', providers: Object.values(configRes.data?.config?.harnesses?.pi?.providers ?? {}) },
   ]), [harnessRes.data, configRes.data])
   const registeredCommands = configRes.data?.config?.commands
-  const nodeMcpEnabled = open && agentNodeOpen && !!node && agentAccessOf(node) === 'none'
-  const mcpRes = useQuery(api.mcp.queryOptions(undefined, { enabled: nodeMcpEnabled }))
   const saveCard = useMutation({
     mutationFn: (payload: AgentEditPayload) => saveAgentCard(payload, vt('page.legion.toast.notFound', { slug: payload.slug })),
     onSuccess: (res) => {
@@ -1819,13 +2028,6 @@ function StationDrawer(p: StationDrawerProps) {
                   node={node}
                   deliverables={deliverableOptions}
                   onChange={(patch) => p.onParamsChange(node.name, patch)}
-                  modelOptions={nodeModelOptions}
-                  modelsLoading={configRes.isPending}
-                  skills={(skillsRes.data?.skills ?? []).map((s) => ({ identifier: s.identifier, name: s.name }))}
-                  skillsLoading={skillsRes.isPending}
-                  mcps={(mcpRes.data?.servers ?? []).filter((m) => m.enabled)}
-                  mcpsLoading={nodeMcpEnabled && mcpRes.isPending}
-                  modelThinking={modelThinking}
                 />
               )}
               {node.type === SCRIPT_NODE && (
@@ -2209,6 +2411,8 @@ function FlowPage() {
   })
 
   const wfList = useQuery(api.workflows.queryOptions())
+  // Agent 库清单（画布上的 Agent 节点要显示引用的那份叫什么名——清单缓存与抽屉/Agent 页共用）
+  const agentsLib = useQuery(api.agentsList.queryOptions())
   const queryClient = useQueryClient()
   const arListKey = api.arList.queryKey(undefined)
   const arList = useQuery(api.arList.queryOptions(undefined, { enabled: arMode, retry: false }))
@@ -2578,6 +2782,7 @@ function FlowPage() {
 
   const nodes = useMemo<Node[]>(() => {
     if (!doc) return []
+    const libAgents = agentsLib.data?.agents
     return doc.nodes.map((n) => {
       const parts = n.type.split('.') // hardesk.<kind>.<sub>
       const kind = parts[1] ?? ''
@@ -2596,13 +2801,15 @@ function FlowPage() {
                 waiting: stationTasks[n.name]?.waiting.length ?? 0,
                 tasksHere: [...(stationTasks[n.name]?.running ?? []), ...(stationTasks[n.name]?.waiting ?? [])],
                 resolvedCard: n.resolvedCard ?? null,
+                // Agent 节点显示 Agent 的名字（内联 name／库里的名字），不是节点名
+                agentName: n.type === AGENT_NODE ? agentDisplayNameOf(n, libAgents) : undefined,
                 bad: badNodes.has(n.name),
                 outlets: outletsOf(doc, n.name, n.type, outletOverlay), // 出口表（GET 派生＋本地编辑覆盖层）：决定画几个出口圆点、各叫什么
                 issues: issuesByNode.get(n.name),
               } satisfies StationData),
       }
     })
-  }, [doc, stationTasks, badNodes, selNodes, issuesByNode, outletOverlay])
+  }, [doc, stationTasks, badNodes, selNodes, issuesByNode, outletOverlay, agentsLib.data])
 
   const edges = useMemo<Edge[]>(() => {
     if (!doc) return []
@@ -3027,7 +3234,7 @@ function FlowPage() {
     },
     [stageDeletion],
   )
-  /** 手搭管线节点的参数（Agent／脚本／人工）：浅合并进 parameters；空串=没填，删键不留空壳 */
+  /** 手搭管线节点的参数（Agent／脚本／人工）：浅合并进 parameters；空串/null=没填（或要删的旧键），删键不留空壳 */
   const setNodeParams = useCallback((nodeName: string, patch: Record<string, unknown>) => {
     setDoc((prev) => {
       if (!prev) return prev
@@ -3037,7 +3244,7 @@ function FlowPage() {
           if (n.name !== nodeName) return n
           const parameters = { ...n.parameters }
           for (const [key, value] of Object.entries(patch)) {
-            if (value === '') delete parameters[key]
+            if (value === '' || value === null) delete parameters[key]
             else parameters[key] = value
           }
           return { ...n, parameters }
@@ -3111,7 +3318,7 @@ function FlowPage() {
     setAddErr('')
     setAddAsk(true)
   }
-  const confirmAddStation = () => {
+  const confirmAddStation = async () => {
     const name = addName.trim()
     if (!name) {
       setAddErr(t('page.flow.nameEmpty'))
@@ -3133,11 +3340,14 @@ function FlowPage() {
     for (let k = 0; k < 8 && doc.nodes.some((n) => Math.abs(n.position[0] - position[0]) < 120 && Math.abs(n.position[1] - position[1]) < 120); k++) {
       position = [position[0] + 48, position[1] + 72]
     }
-    // Agent 节点的起始模型：项目配置已在缓存里（开过抽屉/设置页）就取 Pi 供应商登记的第一个模型，省一步；抽屉里可换
-    const cachedConfig = preset.type === AGENT_NODE ? queryClient.getQueryData(api.config.queryKey(undefined)) : undefined
-    const firstModel = Object.values(cachedConfig?.config?.harnesses?.pi?.providers ?? {}).flatMap((p) => p?.models ?? [])[0]
-    const params = preset.params ? preset.params(t, name) : preset.card ? { card: preset.card } : {}
-    if (arMode && preset.type === AGENT_NODE) Object.assign(params, { access: 'none' })
+    let params: Record<string, unknown> = preset.params ? preset.params(t, name) : preset.card ? { card: preset.card } : {}
+    if (preset.type === AGENT_NODE) {
+      // Agent 节点的起始模型：Pi 第一个供应商登记的第一个模型（清单不在缓存里就取一次，没有＝空串、抽屉里再选）；
+      // AR 建线的草稿只出方案不动工作区：mode=ask、不带工具
+      const harnesses = await queryClient.fetchQuery(api.harnessList.queryOptions()).catch(() => null)
+      const firstModel = harnesses?.harnesses.find((h) => h.name === 'pi')?.providers[0]?.models?.[0] ?? ''
+      params = agentNodeParams(firstModel, arMode)
+    }
     setAddAsk(false)
     setDoc((prev) => {
       if (!prev || prev.nodes.some((n) => n.name === name)) return prev
@@ -3150,7 +3360,7 @@ function FlowPage() {
             type: preset.type,
             typeVersion: 1,
             position,
-            parameters: firstModel ? { ...params, modelRef: firstModel } : params,
+            parameters: params,
           },
         ],
       }
@@ -3560,7 +3770,7 @@ function FlowPage() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
-                confirmAddStation()
+                void confirmAddStation()
               }
             }}
             autoFocus
@@ -3574,7 +3784,7 @@ function FlowPage() {
             <Button variant="outline" onClick={() => setAddAsk(false)}>
               {t('page.flow.addStationCancel')}
             </Button>
-            <Button onClick={confirmAddStation}>{t('page.flow.addStationConfirm')}</Button>
+            <Button onClick={() => void confirmAddStation()}>{t('page.flow.addStationConfirm')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

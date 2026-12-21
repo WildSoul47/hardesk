@@ -11,7 +11,7 @@ const local: Record<App.I18n.I18nRouteKey, string> = {
   graph: 'Merge Graph',
   daily: 'Daily Report',
   insights: 'Cost Insights',
-  legion: 'Agent Settings',
+  agents: 'Agents',
   members: 'Members',
   settings: 'Platform Settings',
   ask: 'Chat',

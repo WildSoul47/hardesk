@@ -10,7 +10,7 @@ const local: Record<App.I18n.I18nRouteKey, string> = {
   graph: '任务合线图',
   daily: '日报',
   insights: '成本对比',
-  legion: 'Agent 设置',
+  agents: 'Agent',
   members: '项目成员',
   settings: '平台设置',
   ask: '对话',

@@ -22,7 +22,7 @@ const NAV = [
   { to: '/graph', key: 'graph', icon: Network },
   { to: '/daily', key: 'daily', icon: Newspaper },
   { to: '/insights', key: 'insights', icon: ChartColumn },
-  { to: '/legion', key: 'legion', icon: Users },
+  { to: '/agents', key: 'agents', icon: Users },
   { to: '/ask', key: 'ask', icon: MessageSquare },
   { to: '/auto', key: 'auto', icon: RefreshCcw },
   { to: '/knowledge', key: 'knowledge', icon: BookOpen },

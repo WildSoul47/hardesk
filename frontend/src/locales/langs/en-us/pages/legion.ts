@@ -1,13 +1,9 @@
-// Agent Settings (Legion) page messages (en) — typed against the zh-cn module.
+// Legion legacy messages (en) — typed against the zh-cn module.
+// Only keys still referenced by the canvas node drawer (flow.tsx saveAgentCard/AgentEditor)
+// and settings models-section remain; new agent-library strings live in pages/agents.
 import zhLegion from '../../zh-cn/pages/legion';
 
 const legion: typeof zhLegion = {
-  title: 'Agent Settings',
-  clickHint: 'Click a card to edit all dimensions',
-  hrInspect: 'HR Inspection',
-  empty: 'The legion is empty',
-  noDesc: '(no description)',
-  editTitle: 'Edit Agent: {slug}',
   tabs: { basic: 'Basics', prompt: 'Prompt', skills: 'Skills', mcp: 'MCP', advanced: 'Advanced' },
   form: { name: 'Name', role: 'Role', model: 'Model', harness: 'Harness', mode: 'Behavior mode', thinking: 'Thinking effort', desc: 'Description' },
   promptLabel: 'System Prompt (the card persona and behavior instructions)',
@@ -28,12 +24,7 @@ const legion: typeof zhLegion = {
   retryLabel: 'Max retries (empty = no automatic retry)',
   retryHint: 'Only failures where a retry helps: timeouts, failed model calls, unparsable output. Budget exhausted, configuration errors, a rejected key or an empty balance are never retried.',
   paramsLabel: 'Model params (JSON: temperature/maxTokens/topP, empty = default)',
-  cancel: 'Cancel',
   saveBtn: 'Save (applies after full validation)',
-  modeAuto: 'Auto',
-  modePlan: 'Plan',
-  modeAsk: 'Ask',
-  modeImplement: 'Build',
   modeOptAuto: 'Autonomous',
   modeOptPlan: 'Plan only',
   modeOptAsk: 'Ask only',
@@ -41,22 +32,10 @@ const legion: typeof zhLegion = {
   skillPinned: 'Pinned (always)',
   skillAuto: 'Pool (auto)',
   skillDisabled: 'Disabled',
-  proposals: {
-    title: 'Legion Proposals (HR Architect)',
-    create: 'Create',
-    modify: 'Modify',
-    reject: 'Reject',
-    rejectHint: 'Rejected proposals take no effect',
-    approve: 'Approve',
-    approveHint: 'Approving updates hardesk.json automatically'
-  },
   toast: {
     savedNoRestart: 'Saved {slug} — card fields applied (no restart needed)',
     savedRestart: 'Saved {slug} — startup snapshot config touched (workflow/PM slot/top-level harness); restart the engine to take full effect',
-    notFound: 'Card {slug} not found',
-    analyzeDone: 'Analysis done: {n} proposals',
-    approved: 'Approved',
-    rejected: 'Rejected'
+    notFound: 'Card {slug} not found'
   }
 };
 
