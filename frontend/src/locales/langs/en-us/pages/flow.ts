@@ -116,6 +116,9 @@ const flow: typeof zhFlow = {
   issuesList: 'Issues',
   nodeIssues: '{n} issue(s)',
   connectOutletBusy: 'The “{outlet}” outlet already has a connection — the engine cannot send one outlet to multiple stations yet',
+  // —— Batch 4: the “+” next to a free outlet adds the next station (n8n-style) ——
+  outletPlusTip: 'Add the next station from the “{outlet}” outlet',
+  outletPlusMenu: 'Add next station',
   // —— Batch D: station drawer (nonmodal right overlay) ——
   stickyAria: 'Sticky note content (double-click to edit in place)',
   drawerAria: 'Station drawer',

@@ -184,6 +184,7 @@ type StationData = {
   agentName?: string
   bad?: boolean // 即时校验点名：红框
   outlets?: Outlet[] // 出口表（后端派生）：多个出口/非传递出口画成「名字＋圆点」
+  freeOutlets?: number[] // 还没连线的出口下标（批 4）：出口旁画「+」，一键接出下一工位
   issues?: string[] // 即时校验点名到本工位的问题（照 n8n：挂问题图标，悬停列出）
 }
 type StickyData = {
@@ -663,6 +664,7 @@ function StationNode({ id, data }: NodeProps) {
   const tasksHere = d.tasksHere ?? []
   const waiting = d.waiting ?? 0
   const outlets = d.outlets ?? [{ oi: 0, kind: 'flow' as EdgeKind, label: null }]
+  const freeOutlets = d.freeOutlets ?? []
   // 出口行会挪动圆点位置：出口表一变就让画布重新量一遍端口（否则连线还从老位置出）
   const updateNodeInternals = useUpdateNodeInternals()
   const outletKey = outlets.map((o) => `${o.oi}:${o.kind}:${o.label ?? ''}`).join('|')
@@ -733,11 +735,16 @@ function StationNode({ id, data }: NodeProps) {
             <div key={o.oi} className="station-outlet" data-kind={o.kind}>
               <span className="station-outlet-name">{o.label ?? kindText(t, o.kind)}</span>
               <Handle type="source" position={Position.Right} id={outletHandle(o.oi)} />
+              {/* 空闲出口旁的「+」（批 4，照 n8n）：一键接出下一工位 */}
+              <OutletPlus id={id} outlet={o} free={freeOutlets.includes(o.oi)} />
             </div>
           ))}
         </div>
       ) : (
-        <Handle type="source" position={Position.Right} id={outletHandle(0)} />
+        <>
+          <Handle type="source" position={Position.Right} id={outletHandle(0)} />
+          <OutletPlus id={id} outlet={outlets[0]!} free={freeOutlets.includes(0)} />
+        </>
       )}
     </div>
   )
@@ -822,6 +829,63 @@ function StickyNode({ id, data }: NodeProps) {
 }
 
 const nodeTypes: NodeTypes = { station: StationNode, sticky: StickyNode }
+
+// —— 批 4（照 n8n）：出口旁的「+」——点了弹出下一工位类型菜单，选一个就地在出口右边建好并连上线。
+//    画布只读（AR 开放后/动作处理中）时页面层不给这个上下文：「+」整棵不渲染，与连线/删除同一道闸 ——
+const OutletAddCtx = createContext<((src: string, oi: number, type: string) => void) | null>(null)
+
+/** 某类出口允许接出的下一工位类型（连线合同）：驳回口只接 Agent/脚本/人工；审批口只能指向人工节点；
+ *  传递/触发口随意——但不给进件（边禁指回入口）与便签（note 永不参与连接）。类型串取自调色板同一份 ADDABLE_STATIONS。 */
+function outletMenuTypes(kind: EdgeKind): string[] {
+  if (kind === 'reject') return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]
+  if (kind === 'approve') return [HUMAN_NODE]
+  return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, MERGE_GATE, 'hardesk.station.done', 'hardesk.station.escalated']
+}
+
+/** 出口旁的「+」按钮＋类型菜单（每个空闲出口一个；出口已连线或画布只读时不渲染） */
+function OutletPlus({ id, outlet, free }: { id: string; outlet: Outlet; free: boolean }) {
+  const { t } = useTranslation()
+  const vt = useVt()
+  const addFromOutlet = useContext(OutletAddCtx)
+  if (!addFromOutlet || !free) return null
+  const outletName = outlet.label ?? kindText(t, outlet.kind)
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              className="outlet-plus nodrag nopan"
+              data-testid={`outlet-plus-${id}-${outlet.oi}`}
+              aria-label={vt('page.flow.outletPlusTip', { outlet: outletName })}
+            >
+              <Plus className="size-3" strokeWidth={2.4} aria-hidden="true" />
+            </DropdownMenuTrigger>
+          }
+        />
+        <TooltipContent side="top">{vt('page.flow.outletPlusTip', { outlet: outletName })}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="w-44">
+        {/* 标签必须包在分组里（它是 Base UI 的「分组标签」）：单独放在菜单里会一点开就崩（2026-11-24 实测） */}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t('page.flow.outletPlusMenu')}</DropdownMenuLabel>
+          {outletMenuTypes(outlet.kind).map((type) => {
+            const entry = ADDABLE_STATIONS.find((s) => s.type === type)
+            if (!entry) return null
+            const parts = type.split('.')
+            const Icon = stationIconOf(parts[1] ?? '', parts[2] ?? '')
+            return (
+              <DropdownMenuItem key={type} className="gap-2" onClick={() => addFromOutlet(id, outlet.oi, type)}>
+                <Icon className="station-icon-svg" style={{ color: stationColorOf(parts[1] ?? '', parts[2] ?? '') }} strokeWidth={1.7} aria-hidden="true" />
+                {addableLabel(entry, t)}
+              </DropdownMenuItem>
+            )
+          })}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
 // —— 自定义边：smoothstep，按类型上色；连线中点一个 ✕ 删除，点线看信息卡。组织关系叠加边不走此类型。——
 const EdgeDeleteCtx = createContext<((edge: FlowEdgeData) => void) | null>(null)
@@ -2476,6 +2540,10 @@ function FlowPage() {
                 agentName: n.type === AGENT_NODE ? agentDisplayNameOf(n, libAgents) : undefined,
                 bad: badNodes.has(n.name),
                 outlets: outletsOf(doc, n.name, n.type, outletOverlay), // 出口表（GET 派生＋本地编辑覆盖层）：决定画几个出口圆点、各叫什么
+                // 没连线的出口下标：出口旁的「+」（批 4）只画在这些口上（一个出口至多一根线）
+                freeOutlets: outletsOf(doc, n.name, n.type, outletOverlay)
+                  .filter((o) => (doc.connections[n.name]?.main?.[o.oi] ?? []).length === 0)
+                  .map((o) => o.oi),
                 issues: issuesByNode.get(n.name),
               } satisfies StationData),
       }
@@ -2963,6 +3031,46 @@ function FlowPage() {
     [doc, t, vt, outletOverlay],
   )
 
+  // —— 批 4（照 n8n）：出口旁「+」接出下一工位——就近落位＋当即连线，省掉「调色板放节点再拉线」两步。
+  //    起始参数与调色板同一套（ADDABLE_STATIONS.params／agentNodeParams）；脚本/人工按合同带上双出口声明，
+  //    打回口暂悬空由即时校验点名，连回哪个返工节点由人补（与调色板加出来的一样）。 ——
+  const addNodeFromOutlet = useCallback(
+    async (srcName: string, oi: number, type: string) => {
+      if (!doc) return
+      const srcNode = doc.nodes.find((n) => n.name === srcName)
+      const entry = ADDABLE_STATIONS.find((s) => s.type === type)
+      if (!srcNode || !entry) return
+      // 落位：源工位正右方 240；落点 60px 内已有节点就往下错 110，直到空位（confirmAddStation 的避让思路）
+      const x = Math.round(srcNode.position[0] + 240)
+      let y = srcNode.position[1]
+      for (let k = 0; k < 24 && doc.nodes.some((n) => Math.abs(n.position[0] - x) < 60 && Math.abs(n.position[1] - y) < 60); k++) {
+        y += 110
+      }
+      // 名字沿调色板同一套：类型中文名＋顺延计数（中文名全局唯一，connections 以名为键）
+      const name = uniqueName(doc, addableLabel(entry, t))
+      let params: Record<string, unknown> = entry.params ? entry.params(t, name) : {}
+      if (type === AGENT_NODE) {
+        // Agent 节点的起始模型：Pi 第一个供应商登记的第一个模型（没配＝空串，抽屉里再选）；
+        // AR 草稿只出方案不动工作区：mode=ask、不带工具（与调色板同一份 agentNodeParams）
+        const harnesses = await queryClient.fetchQuery(api.harnessList.queryOptions()).catch(() => null)
+        params = agentNodeParams(harnesses?.harnesses.find((h) => h.name === 'pi')?.providers[0]?.models?.[0] ?? '', arMode)
+      }
+      setDoc((prev) => {
+        if (!prev || prev.nodes.some((n) => n.name === name)) return prev
+        const main = [...(prev.connections[srcName]?.main ?? [])]
+        while (main.length < oi) main.push(null) // 中间空槽补 null（下标=语义），形状与 onConnect 一致
+        main[oi] = [{ node: name, type: 'main', index: 0 }]
+        return {
+          ...prev,
+          nodes: [...prev.nodes, { name, type, typeVersion: 1, position: [x, Math.round(y)] as [number, number], parameters: params }],
+          connections: { ...prev.connections, [srcName]: { ...prev.connections[srcName], main } },
+        }
+      })
+      setDirty(true)
+    },
+    [doc, t, arMode, api, queryClient],
+  )
+
   // —— 放工位（批 D：起名改对话框，window.prompt 退役）：类型下拉+名字全局唯一（connections 以名为键），
   // 沿主线右端落位（进件同一 y、最右 x+240），拖到语义位后再连线 ——
   const [addAsk, setAddAsk] = useState(false)
@@ -3294,6 +3402,7 @@ function FlowPage() {
                   <EdgeInspectCtx.Provider value={setInspectEdge}>
                     <StickySaveCtx.Provider value={arReadOnly ? null : saveSticky}>
                       <DrawerOpenCtx.Provider value={arReadOnly ? null : openDrawerAt}>
+                        <OutletAddCtx.Provider value={arReadOnly ? null : addNodeFromOutlet}>
                         <ReactFlow
                       nodes={nodes}
                       edges={edges}
@@ -3331,6 +3440,7 @@ function FlowPage() {
                       <Controls position="bottom-left" fitViewOptions={OVERVIEW_FIT} />
                       <MiniMap pannable zoomable position="bottom-right" />
                         </ReactFlow>
+                        </OutletAddCtx.Provider>
                       </DrawerOpenCtx.Provider>
                     </StickySaveCtx.Provider>
                   </EdgeInspectCtx.Provider>
@@ -3636,6 +3746,19 @@ const FLOW_CANVAS_CSS = `
 .station-outlet[data-kind="reject"] .station-outlet-name { color: #ae5366; }
 .station-outlet[data-kind="approve"] .station-outlet-name { color: #47846b; }
 .station-outlet[data-kind="trigger"] .station-outlet-name { color: #5b7ea8; }
+/* 出口旁的「+」（批 4，照 n8n）：只挂在空闲出口上，悬停/选中节点时现形；隐藏时不抢连线命中区 */
+.outlet-plus {
+  position: absolute; top: 50%; right: -24px; transform: translateY(-50%);
+  width: 18px; height: 18px; border-radius: 50%; z-index: 2;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--popover); color: var(--muted-foreground);
+  border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0,0,0,.06);
+  opacity: 0; transition: opacity .12s; pointer-events: none; cursor: pointer;
+}
+.station-card:hover .outlet-plus, .react-flow__node.selected .outlet-plus,
+.outlet-plus:focus-visible, .outlet-plus[data-popup-open] { opacity: 1; pointer-events: all; }
+.outlet-plus:hover { color: var(--foreground); border-color: var(--muted-foreground); }
+@media (prefers-reduced-motion: reduce) { .outlet-plus { transition: none; } }
 /* 节点上的问题图标（批 B，照 n8n） */
 .node-issue {
   position: absolute; top: -7px; right: -7px; z-index: 2;

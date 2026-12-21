@@ -114,6 +114,9 @@ const flow = {
   issuesList: '问题清单',
   nodeIssues: '{n} 个问题',
   connectOutletBusy: '「{outlet}」这个出口已经连了一根线——引擎还不支持一个出口分给多个工位',
+  // —— 批 4：出口旁的「+」一键接出下一工位（照 n8n） ——
+  outletPlusTip: '从「{outlet}」出口添加下一工位',
+  outletPlusMenu: '添加下一工位',
   // —— 批 D：工位编辑抽屉（右侧非模态覆盖层） ——
   stickyAria: '便签内容（双击就地编辑）',
   drawerAria: '工位编辑抽屉',
