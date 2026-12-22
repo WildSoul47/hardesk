@@ -26,6 +26,7 @@ import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktree
 import { createTask, engineTick, listWorkflowFiles, mergeAndCloseAsync, retryTaskMerge, realAdapter, resumeTask, transitionTask, TickTimeoutError } from './engine.js';
 import { listLibraryAgents, resolveAgentVersion } from './agents-library.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
+import { startResidentLoops } from './resident-loops.js';
 import { pmReport, statsOverviewLine, tasksBoardLines, projectSummary } from './report.js';
 import { startServe, fullId as fullIdOf } from './serve.js';
 import { addWorkspace, listWorkspaces, removeWorkspace } from './workspace.js';
@@ -319,23 +320,17 @@ async function main(): Promise<void> {
     const release = await claimLoop(db);
     longRunning = true;
     console.log(`hardesk 自转：每 ${Math.round(ms / 1000)}s 一拍（Ctrl+C 停；hardesk stop 整树停）自动档=${initial.policy.autoMerge ? '开' : '关'}`);
-    let stepping = false;
     let closing = false;
     const beat = async () => {
       const owns = await release.beat();
       if (!owns) throw new Error('此进程已不再持有项目执行权');
     };
     const loop = async () => {
-      if (stepping || closing) return;
-      stepping = true;
       try {
         await beat();
         const next = await resolveCfg(cfg.repoRoot);
         const r = await engineTick(db, realAdapter(next), next.policy, { repoRoot: cfg.repoRoot });
         for (const l of r.log) console.log(`[tick] ${l}`);
-        // 定时任务（2026-12-22 丁档，规格 08）：调度就挂在这个常驻循环里——每拍看一次有没有到点的
-        const sched = await tickSchedules({ db, repoRoot: cfg.repoRoot });
-        for (const id of sched.triggered) console.log(`[tick] 定时任务触发 ${id.slice(0, 8)}`);
         const rep = await pmReport(db);
         if (rep.hasAlerts) console.log(`[汇报] ${rep.render().split('\n').slice(0, 6).join('\n[汇报] ')}`);
       } catch (err) {
@@ -346,23 +341,32 @@ async function main(): Promise<void> {
           process.exit(1);
         }
         console.error('[tick] 失败', dbError(err));
-      } finally {
-        stepping = false;
+      }
+    };
+    // 定时任务（2026-12-22 丁档，规格 08）：调度挂在引擎进程里，与引擎拍分开计时（见 resident-loops.ts）——
+    // 每个到点看一次有没有该触发的；合并闸里一道几分钟的门禁检查不再把到点的 cron 压到那一拍结束
+    const scheduleLoop = async () => {
+      try {
+        await beat();
+        const sched = await tickSchedules({ db, repoRoot: cfg.repoRoot });
+        for (const id of sched.triggered) console.log(`[tick] 定时任务触发 ${id.slice(0, 8)}`);
+      } catch (err) {
+        console.error('[schedule] 失败', dbError(err));
       }
     };
     const hbTimer = setInterval(() => {
       if (!closing) void beat().catch(err => console.error('[heartbeat] 写入失败', err));
     }, HEARTBEAT_REFRESH_MS);
-    const timer = setInterval(() => void loop(), ms);
+    const loops = startResidentLoops([
+      { name: 'tick', ms, run: loop, onError: (err) => console.error('[tick] 失败', dbError(err)) },
+      { name: 'schedule', ms, run: scheduleLoop, onError: (err) => console.error('[schedule] 失败', dbError(err)) },
+    ]);
     const stop = async (sig: string) => {
       if (closing) return;
       closing = true;
       clearInterval(hbTimer);
-      clearInterval(timer);
-      if (stepping) {
-        console.log(`\n[start] 收到 ${sig}：等待当前任务拍结束后退出`);
-        while (stepping) await new Promise(resolve => setTimeout(resolve, 250));
-      }
+      if (loops.isBusy()) console.log(`\n[start] 收到 ${sig}：等待当前这一轮结束后退出`);
+      await loops.stop();
       await release();
       console.log(`\n[start] 收到 ${sig}：写 loop_stopped 后退出`);
       process.exit(0);
@@ -375,7 +379,8 @@ async function main(): Promise<void> {
       process.once('disconnect', () => requestStop('工作台已退出'));
       if (!process.connected) { requestStop('工作台已退出'); return; }
     }
-    await loop();
+    void loops.kick('schedule');
+    await loops.kick('tick');
     return;
   }
   if (cmd === 'watchdog') {
