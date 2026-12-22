@@ -14,5 +14,5 @@
     "outDir": "../../frontend/node_modules/.hardesk-types",
     "tsBuildInfoFile": "../../frontend/node_modules/.tmp/hardesk-types.tsbuildinfo"
   },
-  "include": ["../*.ts", "../db/*.ts", "../harness/*.ts", "./**/*.ts", "../../shared/**/*.ts"]
+  "include": ["../*.ts", "../channels/*.ts", "../db/*.ts", "../harness/*.ts", "./**/*.ts", "../../shared/**/*.ts"]
 }

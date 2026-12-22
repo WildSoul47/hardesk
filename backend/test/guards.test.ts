@@ -71,6 +71,8 @@ describe('守卫①：前端只走 tRPC（登录登出除外）', () => {
       if (rel(file) === 'frontend/src/components/intake-materials.tsx') continue;
       if (rel(file) === 'frontend/src/components/artifact-download.tsx') continue;
       if (rel(file) === 'frontend/src/lib/session-events.ts') continue;
+      // 2026-12-22 丁档：渠道分区展示入站地址给外部平台配置用（不是页面请求——该文件没有 fetch），与会话事件客户端同性质
+      if (rel(file) === 'frontend/src/components/settings/channels-section.tsx') continue;
       for (const m of code(file).matchAll(/['"`](\/api\/[^'"`\s]*)/g)) offenders.push(`${rel(file)}: ${m[1]}`);
     }
     expect(offenders).toEqual([]);
