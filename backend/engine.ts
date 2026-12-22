@@ -46,10 +46,22 @@ import {
 } from './pipeline.js';
 import { agentNodePrompt, type HarnessProfileSpec } from './harness/prompts.js';
 import { runOutcomeStep } from './outcome.js';
+import { notify } from './webhooks.js';
 
 const MAX_SELF_CHECK_RETRIES = 2;
 export const MAX_RERUN_RETRIES = 2; // 复跑帽（2026-12-21 bug 修）：以前复跑失败无限重试，现在与自检同款 2 次后停下等人
 const TICK_TASK_LIMIT = 5;
+
+/** 任务状态里值得往外推的四种（Webhook 通知，2026-12-22 丁档）：其余状态变化不推，免得接收端被施工过程刷屏 */
+const TASK_WEBHOOK_EVENTS: Partial<Record<TaskStatus, 'task.awaiting_human' | 'task.completed' | 'task.merged' | 'task.abandoned'>> = {
+  awaiting_human: 'task.awaiting_human', completed: 'task.completed', merged: 'task.merged', abandoned: 'task.abandoned',
+};
+/** 通知只放任务 id 与摘要（收到后按 id 回查）；排通知出错绝不拖累状态迁移 */
+function notifyTask(db: DbHandle, task: { id: string; title: string; workflow?: string | null }, status: TaskStatus, extra: Record<string, unknown> = {}): void {
+  const event = TASK_WEBHOOK_EVENTS[status];
+  if (!event) return;
+  void notify(db, event, { id: task.id, title: task.title, status, workflow: task.workflow ?? null, ...extra }).catch(() => {});
+}
 
 // —— 拍级看门狗兜底（2026-11-18）：单拍 45 分钟运行预算 ——
 // 预算数学：一拍最多 TICK_TASK_LIMIT(5) 任务×节点运行上限可以正当超过 45min——本帽定位是「悬挂兜底」
@@ -89,6 +101,7 @@ export async function transitionTask(db: DbHandle, id: string, to: TaskStatus, n
   }
   await updateTask(db, id, { status: to });
   await insertEvent(db, id, 'state_change', { from: current.status, to });
+  notifyTask(db, current, to, { from: current.status, ...(note ? { note } : {}) });
   if (current.status === 'escalated' && to !== 'escalated') {
     await autoResolveBriefs(db, id, `任务离开升级态（→${to}）`); // 该任务战报随之闭环——human-waiting 不假性卡死
   }
@@ -776,6 +789,7 @@ async function finishMerge(
   await insertEvent(db, taskId, 'state_change', { from: task.status, to: 'merged', auto, mergeCommit: m.mergeCommit });
   const destination = nodeOf(doc, nextStation(doc, mergeNodeName, 0));
   await updateTask(db, taskId, { status: 'merged', station: destination?.name ?? null });
+  notifyTask(db, task, 'merged', { auto, mergeCommit: m.mergeCommit ?? null });
   await mergeBrief(db, (await getTask(db, taskId))!, m.mergeCommit ?? '', auto);
   result.transitions += 1;
   result.log.push(`#${taskId.slice(0, 8)} 闸全绿+低风险，T0 自动合并 ${String(m.mergeCommit).slice(0, 12)}${destination && destination.type !== 'hardesk.station.done' ? `，继续收尾节点「${destination.name}」` : ''}`);

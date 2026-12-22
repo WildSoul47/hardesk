@@ -25,6 +25,7 @@ import { revertMerge } from '../../worktree.js';
 import { shouldDowngradeAutoMerge } from '../../risk.js';
 import { fullId } from '../../serve.js';
 import { latestHold } from '../../pipeline.js';
+import { notify } from '../../webhooks.js';
 
 export function tasksProcedures(core: TrpcCore) {
   const { open, judgeOf } = core;
@@ -89,6 +90,8 @@ export function tasksProcedures(core: TrpcCore) {
           outcome = freezeOutcome(wanted, { id: evaluator.id, version: evaluator.version, agent: evaluator });
         }
         const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots, outcome ?? null));
+        // Webhook 通知（丁档）：提单只推 id 与摘要；排通知出错不影响提单
+        void notify(proj.db, 'task.filed', { id: tk.id, title: tk.title, status: tk.status, workflow }).catch(() => {});
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */

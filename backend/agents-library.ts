@@ -17,6 +17,7 @@ import { enabledMcpIds } from './mcp.js';
 import { memoryDir } from './memory-stores.js';
 import { checkAgentThinking } from './thinking.js';
 import { ContractError } from './contract-error.js';
+import { notify } from './webhooks.js';
 
 export const AGENTS_DIR = 'agents';
 /** 库事件在事件表里的哨位（事件行的 task_id 不许为空；与循环的 'loop' 同一做法） */
@@ -275,6 +276,8 @@ export async function saveLibraryAgent(args: {
   if (problems.length) throw new ContractError(400, problems.join('；'), { errors: problems });
   writeAgentFile(repoRoot, next);
   await recordVersion(db, next);
+  // Webhook 通知（丁档）：库里多了一版（通知只放 id、版本与名字；排通知出错不影响保存）
+  void notify(db, 'agent.saved', { id, name: next.name, version: next.version, created, actor }).catch(() => {});
   await insertEvent(db, EVENTS_SEAT, 'agent_saved', { id, version: next.version, created, actor, via, fingerprint: createHash('sha256').update(agentContentKey(next)).digest('hex').slice(0, 16) });
   return { agent: next, created };
 }
@@ -290,5 +293,6 @@ export async function archiveLibraryAgent(args: { repoRoot: string; db: DbHandle
   const a = db.t.agent_archive;
   await db.d.insert(a).values({ agent_id: agent.id, archived_at: new Date(), archived_by: actor }).onConflictDoNothing();
   await insertEvent(db, EVENTS_SEAT, 'agent_saved', { id: agent.id, version: agent.version, archived: true, actor, via });
+  void notify(db, 'agent.archived', { id: agent.id, name: agent.name, actor }).catch(() => {});
   return { id: agent.id, archived: true };
 }

@@ -8,12 +8,14 @@
 //   只增改的附录，工作树里删掉的文件在项目库里原样保留。
 // - 脱敏（redactMemoryVersion）：单条版本抹内容（content=null、redacted=true），行本身保留——审计轨迹不缺号。
 // 服务层只抛 ContractError（人话），tRPC 面与引擎两个调用方共用；库清单/建删是同步文件操作，挂载/写回按约定出 Promise。
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { MEMORY_STORE_PATTERN, MEMORY_STORE_RULE } from '../shared/schemas/memory.js';
 import type { MemoryMount } from '../shared/schemas/agentDef.js';
 import { ContractError } from './contract-error.js';
+import { notify } from './webhooks.js';
 import type { ProjectSchema } from './db/project-schema.js';
 import type { DbHandle } from './db/pg.js';
 
@@ -142,13 +144,51 @@ export async function commitMemoryStores(repoRoot: string, db: DbHandle, worktre
       if (existsSync(projectFile) && readFileSync(projectFile, 'utf8') === content) continue; // 没变的文件不记版本
       mkdirSync(path.dirname(projectFile), { recursive: true });
       writeFileSync(projectFile, content, 'utf8');
-      out.push({ store, path: rel, version: await recordMemoryVersion(db, store, rel, content, meta) });
+      const version = await recordMemoryVersion(db, store, rel, content, meta);
+      out.push({ store, path: rel, version });
+      // Webhook 通知（丁档）：记忆库多了一版——通知不放正文，只放库、路径、版本与来源任务
+      void notify(db, 'memory.written', { store, path: rel, version, taskId: meta.taskId }).catch(() => {});
     }
   }
   return out;
 }
 
-/** 版本历史里的一行（created_at 折成 ISO 串给两个面共用） */
+/** 主仓根目录里跑的一轮（定时任务、渠道，2026-12-22 丁档）开跑前的记忆快照：记下可写库里各个文件的内容指纹
+ *  （键＝「库/相对路径」）。这类运行没有任务工作区——Agent 直接读写项目库，写回不是「拷回项目」，而是「认出哪些变了」。 */
+export function snapshotMemoryStores(repoRoot: string, mounts: readonly MemoryMount[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const mount of mounts) {
+    if (mount?.access !== 'read_write') continue;
+    const store = assertStore(mount.store);
+    for (const rel of walkFiles(storeDir(repoRoot, store))) {
+      out.set(`${store}/${rel}`, createHash('sha256').update(readFileSync(path.join(storeDir(repoRoot, store), rel), 'utf8')).digest('hex'));
+    }
+  }
+  return out;
+}
+
+/** 上面那份快照的收尾：可写库里新增或内容有变的文件各记一条版本（文件本来就在项目库里，不用拷）。
+ *  记过版本的文件同时更新快照——同一份快照再收尾一次只会看到这之后的新变化。
+ *  调用方拿到清单后只把这些路径提交到主仓当前分支（见 engine.ts 的 commitMemoryPaths）。 */
+export async function commitRootMemoryChanges(
+  repoRoot: string, db: DbHandle, mounts: readonly MemoryMount[], before: Map<string, string>, meta: MemoryCommitMeta,
+): Promise<{ store: string; path: string; version: number }[]> {
+  const out: { store: string; path: string; version: number }[] = [];
+  for (const mount of mounts) {
+    if (mount?.access !== 'read_write') continue;
+    const store = assertStore(mount.store);
+    for (const rel of walkFiles(storeDir(repoRoot, store))) {
+      const content = readFileSync(path.join(storeDir(repoRoot, store), rel), 'utf8');
+      const digest = createHash('sha256').update(content).digest('hex');
+      if (before.get(`${store}/${rel}`) === digest) continue; // 没变的文件不记版本
+      const version = await recordMemoryVersion(db, store, rel, content, meta);
+      before.set(`${store}/${rel}`, digest);
+      out.push({ store, path: rel, version });
+      void notify(db, 'memory.written', { store, path: rel, version, taskId: meta.taskId }).catch(() => {});
+    }
+  }
+  return out;
+}
 export interface MemoryVersionRow {
   id: number;
   store: string;

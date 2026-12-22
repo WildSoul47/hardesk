@@ -19,6 +19,7 @@ import {
   type ClientEventWire, type PlatformEventName, type SessionKind, type SessionStatus, type StopReason, type SessionUsage,
 } from '../shared/schemas/sessions.js';
 import { ContractError } from './contract-error.js';
+import { notify } from './webhooks.js';
 import type { ProjectSchema } from './db/project-schema.js';
 import type { DbHandle } from './db/pg.js';
 
@@ -178,6 +179,14 @@ export async function setSessionStatus(
   if (row.status !== current.status) {
     if (row.status === 'running') await emitSessionEvent(db, id, 'session.status_running', {});
     if (row.status === 'idle') await emitSessionEvent(db, id, 'session.status_idle', { stop_reason: next! });
+  }
+  // Webhook 通知（2026-12-22 丁档）：会话回到空闲推一条（带停止原因）。评测与定时任务自己的内部运行不推——
+  // 它们有自己的事件（schedule.run_finished），逐条用例的会话回空闲会把接收端刷屏
+  if (row.status === 'idle' && row.status !== current.status) {
+    const meta = row.metadata as Record<string, unknown>;
+    if (!meta?.evalRunId && !meta?.scheduleId) {
+      void notify(db, 'session.idle', { id, kind: row.kind, taskId: row.task_id, nodeName: row.node_name, stopReason: next }).catch(() => {});
+    }
   }
   return row;
 }

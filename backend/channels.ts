@@ -22,6 +22,7 @@ import {
   setSessionStatus, type SessionRow, type StopReason, type UserEventRef,
 } from './sessions.js';
 import { bindSession, sessionRunner, ABORTED_CODE } from './session-run.js';
+import { prepareStandaloneRun } from './standalone-run.js';
 import type { ProjectRunContext } from './session-runs.js';
 import type { ChannelKind } from '../shared/schemas/channels.js';
 import type { PlatformEventName } from '../shared/schemas/sessions.js';
@@ -284,28 +285,42 @@ export const channelRound: ChannelRoundFn = async (ctx, session, _channel, trigg
   const t0 = Date.now();
   let usage = { input: 0, output: 0 };
   let errorMessage: string | null = null;
+  // 技能、记忆库、MCP（与 Agent 节点同一套挂载，见 standalone-run.ts）：MCP 里审批类的工具不给（无人值守）；
+  // 解析不了＝这一轮没法开跑，按「执行器没跑完」收口
+  const source = `channel:${session.id}`;
+  const prepared = await prepareStandaloneRun({ db, repoRoot: ctx.repoRoot, agent, source });
+  if (!prepared.ok) {
+    errorMessage = prepared.reason.slice(0, 500);
+    await emitSessionEvent(db, session.id, 'session.error', { message: errorMessage }).catch(() => {});
+  }
+  const prep = prepared.ok ? prepared.prep : null;
   try {
-    const history = await channelHistory(db, session.id, trigger.id);
-    const profile = { ...agentProfileOf(agent.name || 'chat', agent), systemPrompt: agent.system };
-    // 渠道自己的工具：内置工具集按行为档＋逐工具开关（always_ask＝审批类，被 effectiveBuiltinTools 扣下）；
-    // 自定义工具整类不挂（等回传即等人）；MCP 同因暂不挂
-    const allowed = toolsOf(agent).allowed;
-    const opts: RunOpts & { timeoutMs: number } = { cwd: ctx.repoRoot, timeoutMs: 10 * 60_000, profile, tools: allowed };
-    const prompt = chatPrompt(profile, history, text);
-    if (agent.harness === 'pi') {
-      const deps = {
-        db, base: baseRunnerOf(ctx.repoRoot), emitFinal: true, repoRoot: ctx.repoRoot,
-        listUserEvents: (sessionId: string, sinceIso: string) => pendingUserEvents(db, sessionId, { sinceIso, after: trigger }),
-        markProcessed: async (eventId: string) => {
-          await db.d.update(db.t.session_events).set({ processed_at: new Date() }).where(eq(db.t.session_events.id, eventId));
-        },
+    if (!errorMessage) {
+      const history = await channelHistory(db, session.id, trigger.id);
+      const profile = { ...agentProfileOf(agent.name || 'chat', agent), systemPrompt: prep?.systemPrompt ?? agent.system };
+      // 渠道自己的工具：内置工具集按行为档＋逐工具开关（always_ask＝审批类，被 effectiveBuiltinTools 扣下）；
+      // 自定义工具整类不挂（等回传即等人）；MCP 挂上（审批类工具在 prepareStandaloneRun 里已筛掉）
+      const allowed = toolsOf(agent).allowed;
+      const opts: RunOpts & { timeoutMs: number } = {
+        cwd: ctx.repoRoot, timeoutMs: 10 * 60_000, profile, tools: allowed,
+        ...(prep?.skillDirs.length ? { skillDirs: prep.skillDirs } : {}), ...(prep?.mcp ? { mcp: prep.mcp } : {}),
       };
-      usage = (await bindSession(handle, () => sessionRunner(deps)(prompt, opts))).usage;
-    } else {
-      // 没有 RPC 会话的执行器（dsh）：一次性跑完，最终回复记进会话
-      const r = await baseRunnerOf(ctx.repoRoot)(prompt, opts);
-      usage = r.usage;
-      await handle.emit('agent.message', { text: r.text, delta: false });
+      const prompt = chatPrompt(profile, history, text);
+      if (agent.harness === 'pi') {
+        const deps = {
+          db, base: baseRunnerOf(ctx.repoRoot), emitFinal: true, repoRoot: ctx.repoRoot,
+          listUserEvents: (sessionId: string, sinceIso: string) => pendingUserEvents(db, sessionId, { sinceIso, after: trigger }),
+          markProcessed: async (eventId: string) => {
+            await db.d.update(db.t.session_events).set({ processed_at: new Date() }).where(eq(db.t.session_events.id, eventId));
+          },
+        };
+        usage = (await bindSession(handle, () => sessionRunner(deps)(prompt, opts))).usage;
+      } else {
+        // 没有 RPC 会话的执行器（dsh）：一次性跑完，最终回复记进会话
+        const r = await baseRunnerOf(ctx.repoRoot)(prompt, opts);
+        usage = r.usage;
+        await handle.emit('agent.message', { text: r.text, delta: false });
+      }
     }
   } catch (err) {
     const code = (err as { code?: string }).code;
@@ -330,6 +345,8 @@ export const channelRound: ChannelRoundFn = async (ctx, session, _channel, trigg
     else if (deliver.kind === 'custom_tool') outcome = { reply: null, failed: true, reason: `要人执行自定义工具「${deliver.tool}」——渠道里的消息不支持中途确认` };
     else outcome = { reply, failed: false };
   }
+  // 可写记忆库的改动记版本并提交到主仓当前分支（执行器跑完了才写回；写回失败不改变这条消息的成败）
+  if (prep && !errorMessage) await prep.finishMemory().catch(() => {});
   // 会话回 idle：正常 end_turn；要人处理＝requires_action；没跑完＝retries_exhausted
   const stopType = errorMessage ? 'retries_exhausted' : outcome.failed ? 'requires_action' : 'end_turn';
   await setSessionStatus(db, session.id, 'idle', { type: stopType }).catch(() => {});

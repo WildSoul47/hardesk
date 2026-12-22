@@ -142,7 +142,7 @@ function outletIssues(node: WorkflowNode, i: number): WorkflowIssue[] {
     } else if (kind === 'trigger') {
       add(`${where}：触发类型只属于进件（入口免声明），别的工位请用 flow|reject|approve`);
     } else if (kind === 'reject' && !REJECT_ANY_STATION.has(node.type)) {
-      add(`${where} 用了驳回类型，但驳回出口只许出现在 Agent／脚本／人工节点上（引擎只认这些）`);
+      add(`${where} 用了驳回类型，但驳回出口只许出现在 Agent／脚本／人工／验收目标闸节点上（引擎只认这些）`);
     }
   });
   // Agent 节点由 Agent 交付时按出口名选路（没起名的按类型缺省：传递=完成、驳回=打回）——

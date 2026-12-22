@@ -20,6 +20,7 @@ import type { SessionHandle } from './pipeline.js';
 import { snapshotWorkflowAgents } from './snapshots.js';
 import { createSession, emitSessionEvent, setSessionStatus } from './sessions.js';
 import { ABORTED_CODE, bindSession, sessionRunner } from './session-run.js';
+import { prepareStandaloneRun } from './standalone-run.js';
 import type { AgentDefinition } from '../shared/schemas/agentDef.js';
 import type { ScheduleStatus } from './db/project-schema.js';
 import { notify } from './webhooks.js';
@@ -315,12 +316,30 @@ async function runScheduleRound(args: {
   const { db, repoRoot, schedule, runId, sessionId, agent, instruction, deps } = args;
   const handle: SessionHandle = { id: sessionId, emit: (name, payload) => emitSessionEvent(db, sessionId, name as PlatformEventName, payload) };
   const allowed = toolsOf(agent).allowed; // 没放行等人批准的（withheld）不在里面＝定时运行里这些工具直接不给
-  const profile: HarnessProfileSpec = { ...agentProfileOf(agent.name || schedule.name, agent), systemPrompt: agent.system };
-  const opts = { cwd: repoRoot, repoRoot, timeoutMs: 10 * 60_000, profile, tools: allowed };
   const t0 = Date.now();
   let usage = { input: 0, output: 0 };
   let ok = true;
   let summary = '被人打断';
+  // 技能、记忆库、MCP（与 Agent 节点同一套挂载，见 standalone-run.ts）：解析不了＝这一轮没法开跑，按失败收口
+  const source = `schedule:${runId}`;
+  const prepared = await prepareStandaloneRun({
+    db, repoRoot, agent, source,
+    onMcpCall: evidence => { void recordOp(db, null, 'mcp', { input: 0, output: 0 }, { modelRef: agent.model.id, harness: agent.harness, agentId: agent.id, sessionId, durationMs: evidence.durationMs, ok: evidence.outcome === 'success', summary: `MCP ${evidence.tool ?? ''} ${evidence.outcome}` }); },
+  });
+  if (!prepared.ok) {
+    ok = false;
+    summary = prepared.reason.slice(0, 200);
+    await emitSessionEvent(db, sessionId, 'session.error', { message: prepared.reason.slice(0, 2000) }).catch(() => {});
+    await finishRun(db, runId, { status: 'failed', sessionId, error: prepared.reason }).catch(() => {});
+    await setSessionStatus(db, sessionId, 'idle', { type: 'retries_exhausted' }).catch(() => {});
+    await recordOp(db, null, 'schedule', usage, {
+      modelRef: agent.model.id, harness: agent.harness, agentId: agent.id, sessionId, durationMs: Date.now() - t0, ok, summary,
+    }).catch(() => {});
+    return;
+  }
+  const prep = prepared.prep;
+  const profile: HarnessProfileSpec = { ...agentProfileOf(agent.name || schedule.name, agent), systemPrompt: prep.systemPrompt };
+  const opts = { cwd: repoRoot, repoRoot, timeoutMs: 10 * 60_000, profile, tools: allowed, skillDirs: prep.skillDirs, ...(prep.mcp ? { mcp: prep.mcp } : {}) };
   try {
     if (agent.harness === 'pi' && !deps.executor) {
       // 真路径：Pi RPC 绑会话（事件流进会话、可打断可追加）——与聊天一轮同一路；最后那条助手消息记成完整消息
@@ -340,23 +359,27 @@ async function runScheduleRound(args: {
       if (!handle.spansEmitted) await handle.emit('span.model_request_end', { usage });
       await handle.emit('agent.message', { text: r.text, delta: false });
     }
-    await finishRun(db, runId, { status: 'finished', sessionId });
-    await setSessionStatus(db, sessionId, 'idle', { type: 'end_turn' });
+    // 可写记忆库的改动记版本并提交到主仓当前分支（跨次运行的连续性靠它）；写回失败不改变这一轮的成败
+    const memory = await prep.finishMemory().catch(err => ({ written: [], commit: null, note: `记忆库写回失败：${err instanceof Error ? err.message : String(err)}` }));
+    if (memory.note) await emitSessionEvent(db, sessionId, 'session.error', { message: memory.note }).catch(() => {});
+    // 会话先收口、运行记录后收尾：运行记录是这次触发最后落定的一样东西——看到它结束时会话一定已经空闲
+    try { await setSessionStatus(db, sessionId, 'idle', { type: 'end_turn' }); }
+    finally { await finishRun(db, runId, { status: 'finished', sessionId }); }
   } catch (err) {
     const code = (err as { code?: string }).code;
     if (code === ABORTED_CODE) {
       // 被人打断：规格以 idle(end_turn) 收口；运行记录记 failed（error「被人打断」）——这次没跑完
       ok = false;
       usage = (err as { usage?: { input: number; output: number } }).usage ?? usage;
-      await finishRun(db, runId, { status: 'failed', sessionId, error: '被人打断' }).catch(() => {});
-      await setSessionStatus(db, sessionId, 'idle', { type: 'end_turn' }).catch(() => {});
+      try { await setSessionStatus(db, sessionId, 'idle', { type: 'end_turn' }).catch(() => {}); }
+      finally { await finishRun(db, runId, { status: 'failed', sessionId, error: '被人打断' }).catch(() => {}); }
     } else {
       const message = err instanceof Error ? err.message : String(err);
       ok = false;
       summary = message.slice(0, 200);
       await emitSessionEvent(db, sessionId, 'session.error', { message: message.slice(0, 2000) }).catch(() => {});
-      await finishRun(db, runId, { status: 'failed', sessionId, error: message }).catch(() => {});
-      await setSessionStatus(db, sessionId, 'idle', { type: 'retries_exhausted' }).catch(() => {});
+      try { await setSessionStatus(db, sessionId, 'idle', { type: 'retries_exhausted' }).catch(() => {}); }
+      finally { await finishRun(db, runId, { status: 'failed', sessionId, error: message }).catch(() => {}); }
     }
   }
   // 台账（与聊天一轮同款）：定时运行的花费也进 operations，能按时间聚合出无人值守的成本

@@ -205,10 +205,10 @@ describe('类型化出口（批 B）', () => {
     expect(collectWorkflowIssues(bad).join('\n')).toMatch(/「delegate:拆解」 的类型「delegate」引擎还没接线/);
   });
 
-  it('驳回出口只许出现在 Agent／脚本／人工节点上；Agent 节点的驳回出口可任一下标', () => {
-    const offStation = mergeDoc() as any; // 合并闸不是 Agent/脚本/人工，不许有驳回出口
+  it('驳回出口只许出现在 Agent／脚本／人工／验收目标闸节点上；Agent 节点的驳回出口可任一下标', () => {
+    const offStation = mergeDoc() as any; // 合并闸不是 Agent/脚本/人工/验收目标闸，不许有驳回出口
     node(offStation, '合并闸').parameters.outputs = ['flow:合并成功', 'reject:打回'];
-    expect(() => parseWorkflowDoc(offStation)).toThrow(/outputs\[1\]「reject:打回」 用了驳回类型.*只许出现在 Agent／脚本／人工节点/);
+    expect(() => parseWorkflowDoc(offStation)).toThrow(/outputs\[1\]「reject:打回」 用了驳回类型.*只许出现在 Agent／脚本／人工／验收目标闸节点/);
     const anySlot = mergeDoc() as any; // Agent 节点：驳回出口放第 1 个也认（Agent 交付时按名选出口）
     node(anySlot, '收尾').parameters.outputs = ['reject:打回', 'flow:完成'];
     anySlot.connections['收尾'].main = [[{ node: '干活', type: 'main', index: 0 }], [{ node: '完成', type: 'main', index: 0 }]];
