@@ -206,7 +206,9 @@ describe('PG 地基（批 0 冒烟）', () => {
       }
       if (!legacyOwner.present) await admin`DROP ROLE hardesk`;
     }
-  }, 30_000);
+    // 30 秒在满载的机器上仍会饿死（2026-12-22 合并闸里三轮全量它超时三轮，单跑 6 秒过）：它要开库、要排引导锁，
+    // 4 个 worker 一起开库时它总排在后面——与其余几条要排锁的重用例一样给到 90 秒
+  }, 90_000);
 
   it('an open in steady state does not contend with a sign-in for the shared auth tables (deadlock fix, 2026-12-19)', async () => {
     // A sign-in holds locks of this kind on the shared tables: it reads account, then writes session

@@ -1,4 +1,8 @@
 {
+  "checks": [
+    "pnpm typecheck",
+    "node scripts/gate-test.mjs"
+  ],
   "autoMerge": true,
   "harnesses": {
     "pi": {

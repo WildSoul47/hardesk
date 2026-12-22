@@ -142,5 +142,7 @@ describe.skipIf(process.env.HARDESK_IDENTITY_TEST !== '1')('本地身份', () =>
       for (const server of servers) await new Promise<void>(resolve => server.close(() => resolve()));
       for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
     }
-  }, 30000);
+    // 一条用例里起好几个服务、走完初始化与邀请审批全流程：机器被别的会话挤满时 30 秒不够（2026-12-22 合并闸里超时一次，
+    // 而且它一超时，没跑完的数据库会话还攥着引导锁，后面的用例跟着超时）——放宽到 60 秒，与其余重用例一致
+  }, 60_000);
 });

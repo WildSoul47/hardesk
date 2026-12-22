@@ -60,6 +60,8 @@ describe('workspace 注册表', () => {
 });
 
 describe('serve 多项目聚合模式', () => {
+  // 这条要开两个项目库再起聚合服务，空载也要三秒半——机器被别的会话挤着时会越过 vitest 缺省的 5 秒上限
+  //（2026-12-22 合并闸里实测超时一次，单跑 3.6 秒过），上限放到 30 秒
   it('projects 列双仓；board 按 project 取数互不串；未知项目/裸 REST 路径 404', async () => {
     const repoA = await gitRepo('aaaa');
     const repoB = await gitRepo('bbbb');
@@ -78,7 +80,7 @@ describe('serve 多项目聚合模式', () => {
     expect(bare.status).toBe(404); // 多项目模式下裸路由不再提供
     const body = await bare.json();
     expect(body.error).toContain('/api/p/');
-  });
+  }, 30_000);
 
   it('ask 问库里的 Agent 跨项目隔离：alpha 库里的 Agent 在 beta 不存在 → 404（各仓 agents/ 独立）', async () => {
     const { saveLibraryAgent } = await import('../agents-library.js');
@@ -95,7 +97,7 @@ describe('serve 多项目聚合模式', () => {
     expect(ok.status).toBe(200);
     const cross = await rest(c.ask({ project: 'beta', q: '?', agentId: 'brain' }));
     expect(cross.status).toBe(404); // beta 库里没有这份 Agent（各仓 agents/ 独立）
-  });
+  }, 30_000); // 同上：两个项目库＋聚合服务，满载时会越过 5 秒
 
   it('无注册表=单仓模式，board 不带 project 直达', async () => {
     await gitRepo('cccc');
