@@ -1,11 +1,12 @@
 // 平台设置页（批 6 实装，对照 Vue 版 settings/index.vue）：左侧分组导航 + 右侧内容区。
-// 分区：常规 / 模型设置（master-detail）/ 平台参数 / 技能 / 记忆库 / MCP / 凭据组 / 命令 / Harness / 使用统计。
+// 分区：常规 / 模型设置（master-detail）/ 平台参数 / 技能 / 记忆库 / MCP / 凭据组 / 命令 / Harness / 使用统计；
+// 丁档（2026-12-22）：定时任务 / Webhook 通知 / 渠道连接。
 // 内容区一律「hairline 行 + 留白」分隔（SettingRow 模式——A rule, not a box）。
 import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Brain, ChartColumn, Cog, HeartPulse, KeyRound, Plug, Puzzle, Search, Terminal, Wrench, type LucideIcon } from 'lucide-react'
+import { Bot, Brain, ChartColumn, Clock, Cog, HeartPulse, KeyRound, MessagesSquare, Plug, Puzzle, Search, Terminal, Webhook, Wrench, type LucideIcon } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
@@ -22,12 +23,15 @@ import { VaultGroupsSection } from '@/components/settings/vault-groups-section'
 import { CommandsSection, readCommands } from '@/components/settings/commands-section'
 import { HarnessSection } from '@/components/settings/harness-section'
 import { UsageSection } from '@/components/settings/usage-section'
+import { SchedulesSection } from '@/components/settings/schedules-section'
+import { WebhooksSection } from '@/components/settings/webhooks-section'
+import { ChannelsSection } from '@/components/settings/channels-section'
 
 export const Route = createFileRoute('/settings')({
   component: () => <SettingsPage />,
 })
 
-type SectionKey = 'general' | 'models' | 'platform' | 'skills' | 'memory' | 'mcp' | 'vault' | 'commands' | 'harness' | 'usage'
+type SectionKey = 'general' | 'models' | 'platform' | 'skills' | 'memory' | 'mcp' | 'vault' | 'commands' | 'harness' | 'usage' | 'schedules' | 'webhooks' | 'channels'
 
 interface NavItem {
   key: SectionKey
@@ -81,6 +85,15 @@ function SettingsPage() {
     {
       titleKey: 'page.settings.nav.groupData',
       items: [{ key: 'usage', icon: ChartColumn, titleKey: 'page.settings.nav.usage', keywords: 'usage credits tokens 成本 用量 台账 stats' }],
+    },
+    // 丁档（2026-12-22）：质量与自动化——三样都是管理权（定时任务会起运行、Webhook 往外发、渠道对外接入口）
+    {
+      titleKey: 'page.settings.nav.groupAutomation',
+      items: [
+        { key: 'schedules', icon: Clock, titleKey: 'page.settings.nav.schedules', keywords: 'schedules cron 定时 任务 deployment 触发 trigger 调度' },
+        { key: 'webhooks', icon: Webhook, titleKey: 'page.settings.nav.webhooks', keywords: 'webhook 通知 回调 签名 signature 投递 deliver' },
+        { key: 'channels', icon: MessagesSquare, titleKey: 'page.settings.nav.channels', keywords: 'channels 渠道 飞书 feishu lark 企微 wecom 钉钉 dingtalk http 聊天' },
+      ],
     },
   ]
 
@@ -174,6 +187,12 @@ function SettingsPage() {
           )
         ) : active === 'vault' ? (
           isAdmin && <VaultGroupsSection />
+        ) : active === 'schedules' ? (
+          isAdmin && <SchedulesSection />
+        ) : active === 'webhooks' ? (
+          isAdmin && <WebhooksSection />
+        ) : active === 'channels' ? (
+          isAdmin && <ChannelsSection />
         ) : loading ? (
           <div className="space-y-3 pt-2">
             <Skeleton className="h-5 w-40" />

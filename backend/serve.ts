@@ -42,6 +42,8 @@ import { getFileMeta, openFileForDownload, saveUploadedMultipartFile } from './f
 import { mcpOauthRoutes } from './mcp-oauth-routes.js';
 import { sessionRoutes } from './sessions-routes.js';
 import { installSessionEventHandlers, sessionScope } from './session-runs.js';
+import { channelRoutes } from './channel-routes.js';
+import { startWebhookDispatcher } from './webhooks.js';
 import { archiveLibraryAgent, getLibraryAgent, listAgentVersions, listLibraryAgents, saveLibraryAgent } from './agents-library.js';
 import { agentIdSchema, agentSaveBody } from '../shared/schemas/agentDefinition.js';
 import { dbError, type DbHandle } from './db/pg.js';
@@ -528,6 +530,23 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
     app.route('/api/sessions', scopedSessionRoutes(projects.get('default')!));
   }
 
+  // REST 保留——渠道的入站回调（2026-12-22 丁档，规格 08「渠道连接」）：聊天渠道的平台回调打到这里（不走登录，
+  // 靠各渠道自己的签名／令牌校验）。同样是项目数据、同样包一层项目作用域；同样必须挂在文件合同之前。
+  const scopedChannelRoutes = (pcx: ProjectCtx) => {
+    const scoped = new Hono();
+    scoped.use('*', async (c, next) => sessionScope({ db: pcx.db, repoRoot: pcx.cfg.repoRoot }, next));
+    scoped.route('/', channelRoutes(pcx));
+    return scoped;
+  };
+  if (multi) {
+    for (const [name, pcx] of projects) app.route(`/api/p/${name}/channels`, scopedChannelRoutes(pcx));
+  } else {
+    app.route('/api/channels', scopedChannelRoutes(projects.get('default')!));
+  }
+  // Webhook 投递器（2026-12-22 丁档，规格 08「Webhook 通知」）：重试间隔是秒级，不能搭引擎拍的节拍——每个项目一个
+  // 独立的轮询器；服务器关掉时一并停掉。
+  const stopWebhooks = [...projects.values()].map(pcx => startWebhookDispatcher(pcx.db));
+
   // REST 保留第 2–7 条——文件合同（工作流 4 条 + hardesk.json 2 条）。命名空间：单仓挂 /api，聚合模式每项目
   // 一个子应用挂 /api/p/<项目名>（每项目独立 db/cfg/军团）。项目清单与其余一切读写都走 tRPC。
   if (multi) {
@@ -577,6 +596,7 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   // close 时连带关掉各项目 db 句柄（Windows 下 WAL 文件锁，不关则临时目录清不掉；PG 池共享——fire-and-forget 摘缓存即可）
   const rawClose = server.close.bind(server);
   server.close = ((callback?: (err?: Error) => void) => {
+    for (const stop of stopWebhooks) { try { stop(); } catch { /* 已停 */ } }
     for (const pcx of projects.values()) { try { pcx.db.close().catch(() => { /* 已关 */ }); } catch { /* 已关 */ } }
     return rawClose(callback);
   }) as typeof server.close;

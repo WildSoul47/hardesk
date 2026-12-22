@@ -60,11 +60,15 @@ export const NODE_TYPES = {
   'hardesk.gate.selfcheck': { kind: 'gate' },
   'hardesk.gate.rerun': { kind: 'gate' },
   'hardesk.gate.merge': { kind: 'gate' },
+  // 验收目标闸（2026-12-22 丁档，规格 08「验收目标」）：到这里由独立评估者对照工作区文件逐项检查任务带的验收目标；
+  // 达标走出口 0，有缺口沿出口 1（驳回）把缺项送回执行节点，修订额度用完停下等人
+  'hardesk.gate.outcome': { kind: 'gate' },
   'hardesk.human': { kind: 'human' },
   'hardesk.note.sticky': { kind: 'note' },
 } as const;
 export const AGENT_NODE = 'hardesk.station.agent';
 export const SCRIPT_NODE = 'hardesk.gate.script';
+export const OUTCOME_NODE = 'hardesk.gate.outcome';
 export const HUMAN_NODE = 'hardesk.human';
 
 // —— 类型化出口（批 B，2026-11-24）：边的类型 ≡ 源工位出口的类型，写在 parameters.outputs 里 ——
@@ -77,7 +81,7 @@ export type EdgeKind = (typeof EDGE_KINDS)[number];
 export const WIRED_KINDS = ['flow', 'reject', 'approve', 'trigger'] as const satisfies readonly EdgeKind[];
 const WIRED_LIST = WIRED_KINDS.join('|');
 /** 驳回出口可以出现在任意下标的节点：Agent 节点由 Agent 交付时选出口，脚本节点固定「通过／失败」，人工节点固定「通过／打回」 */
-const REJECT_ANY_STATION = new Set([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
+const REJECT_ANY_STATION = new Set([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, OUTCOME_NODE]);
 /** 审批边的合法终点：签字只发生在人工节点 */
 const APPROVE_TARGETS = new Set(['hardesk.human']);
 const INTAKE = 'hardesk.station.intake';
@@ -201,6 +205,9 @@ function agentReadsFiles(ref: AgentReference): boolean {
 /** 可改工作区的 Agent 完成后，引擎自动留一份这一步的代码改动给下游（名称带节点名，天然唯一） */
 export const stepChangesName = (nodeName: string): string => `本步改动（${nodeName}）`;
 
+/** 验收目标闸每评一次交一份的结论（文档：结论、逐项核对、缺项清单；名称带节点名，流程里唯一） */
+export const outcomeVerdictName = (nodeName: string): string => `验收结论（${nodeName}）`;
+
 function text(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
@@ -217,6 +224,7 @@ export function deliverablesOf(node: WorkflowNode, connected = true): DeliverSpe
     return agentWritesInNode(node) ? [...own, { name: stepChangesName(node.name), kind: 'diff' }] : own;
   }
   if (node.type === SCRIPT_NODE) return [{ name: scriptSpecOf(node).logName, kind: 'log' }];
+  if (node.type === OUTCOME_NODE) return [{ name: outcomeVerdictName(node.name), kind: 'doc' }];
   if (node.type === HUMAN_NODE) {
     const explicit = text(p.noteName);
     return explicit ? [{ name: explicit, kind: 'doc' }] : connected ? [{ name: HUMAN_NOTE_DEFAULT, kind: 'doc' }] : [];
@@ -336,11 +344,12 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
         else if (matSeen.has(name)) add(n, `${at}.parameters.materials[${k}]「${name}」重复了`);
         else matSeen.add(name);
       });
-    } else if (n.type === SCRIPT_NODE) {
-      if (!text(p.command)) add(n, `${at} 还没选命令（parameters.command 填项目登记的命令名）`);
+    } else if (n.type === SCRIPT_NODE || n.type === OUTCOME_NODE) {
       const outs = declaredOutlets(n);
+      const what = n.type === SCRIPT_NODE ? '脚本节点' : '验收目标闸';
+      if (n.type === SCRIPT_NODE && !text(p.command)) add(n, `${at} 还没选命令（parameters.command 填项目登记的命令名）`);
       if (!outs || outs.length !== 2 || outs[0].kind !== 'flow' || outs[1].kind !== 'reject') {
-        add(n, `${at} 是脚本节点，必须声明两个出口：第 1 个传递（通过）、第 2 个驳回（失败），如 ["flow:通过","reject:失败"]`);
+        add(n, `${at} 是${what}，必须声明两个出口：第 1 个传递（通过）、第 2 个驳回（打回），如 ["flow:通过","reject:打回"]`);
       }
     } else if (n.type === HUMAN_NODE && connected.has(n.name)) {
       const outs = declaredOutlets(n);
@@ -541,8 +550,9 @@ function collectIssues(raw: unknown): WorkflowIssue[] {
   for (const n of (o.nodes as unknown[]).filter(x => x && typeof x === 'object') as WorkflowNode[]) {
     if (!inFlow.has(n.name)) continue;
     const why = n.type === SCRIPT_NODE ? '脚本节点的通过、失败两个出口都要连出去（失败连到要返工的节点）'
-      : n.type === HUMAN_NODE ? '人工节点的通过、打回两个出口都要连出去（打回连到要返工的节点）'
-        : n.type === AGENT_NODE ? 'Agent 交付时选了它就无处可去——每个出口都要连到下一个节点' : null;
+      : n.type === OUTCOME_NODE ? '验收目标闸的通过、打回两个出口都要连出去（打回连到要返工的执行节点）'
+        : n.type === HUMAN_NODE ? '人工节点的通过、打回两个出口都要连出去（打回连到要返工的节点）'
+          : n.type === AGENT_NODE ? 'Agent 交付时选了它就无处可去——每个出口都要连到下一个节点' : null;
     if (!why) continue;
     const outs = declaredOutlets(n) ?? [{ kind: 'flow' as EdgeKind, label: null }];
     outs.forEach((out, oi) => {

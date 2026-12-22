@@ -93,9 +93,11 @@ describe('守卫②：后端的 /api 路由只在 serve.ts，且只有保留的 
     // 认证代理 1 条 + 文件合同子应用的两个挂载点（单仓 /api、聚合 /api/p/<项目名>）+ MCP OAuth 回调 1 条
     // （2026-12-21 丙档：MCP 服务器带 OAuth 凭据——回调端点直挂 /api/mcp-oauth，不经项目子应用）
     // + 会话三个接口的两个挂载点（2026-12-21 乙档：列历史、发事件、SSE 实时流——流走不了 tRPC；单仓 /api/sessions、聚合 /api/p/<项目名>/sessions）
+    // + 渠道入站回调的两个挂载点（2026-12-22 丁档：聊天渠道的平台回调不走登录，靠各渠道自己的签名／令牌；单仓 /api/channels、聚合 /api/p/<项目名>/channels）
     expect(found.sort()).toEqual([
-      'backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/mcp-oauth', 'backend/serve.ts /api/p/${name}',
-      'backend/serve.ts /api/p/${name}/sessions', 'backend/serve.ts /api/sessions',
+      'backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/channels', 'backend/serve.ts /api/mcp-oauth', 'backend/serve.ts /api/p/${name}',
+      'backend/serve.ts /api/p/${name}/channels', 'backend/serve.ts /api/p/${name}/sessions',
+      'backend/serve.ts /api/sessions',
     ]);
   });
 
