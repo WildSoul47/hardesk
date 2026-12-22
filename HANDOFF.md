@@ -27,7 +27,13 @@ One real task has run end to end through Hardesk — filed, built by an Agent, s
 
 ## Next
 
-Run the self-iteration line on this repository: an issue comes in, a task is filed, an Agent builds it, a human accepts it, the merge gate merges it. The decisions about that line are being settled with the owner; record them here once they are.
+Run the self-iteration line on this repository: a task is filed, an Agent builds it, a human accepts it, the merge gate merges it. Decisions taken with the owner on 2026-12-22:
+
+- The line is built by AR (the three pillars), not by hand: intake → build → human acceptance → merge gate → done.
+- Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
+- The first task is a small fix — three node names still shown in Chinese under the English interface (`frontend/src/routes/flow.tsx`).
+- Human acceptance is signed by a delegated sub-agent that reads the change, runs the checks and approves or rejects with notes. The merge gate merges on its own; pushing stays a manual step.
+- Still open: whether the line carries an outcome gate, and whether the full test suite fits the merge gate's 10-minute limit per check.
 
 ## Open items
 
