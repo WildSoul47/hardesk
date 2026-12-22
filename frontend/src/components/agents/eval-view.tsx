@@ -94,10 +94,11 @@ export function JudgeBlock({ judge }: { judge: NonNullable<EvalCaseResultView['j
   )
 }
 
-/** 一轮运行的汇总行（人话一句） */
+/** 一轮运行的汇总行（人话一句）：草稿轮的 summary 是 {proposal}、没有评分统计——没数字就不渲染（2026-12-22 验收修复） */
 export function SummaryLine({ summary }: { summary: EvalSummaryView }) {
   const { t } = useTranslation()
-  const dims = Object.entries(summary.dimensions).map(([k, v]) => `${k} ${fmtScore(v)}`).join(' · ')
+  if (typeof summary.n !== 'number') return null
+  const dims = Object.entries(summary.dimensions ?? {}).map(([k, v]) => `${k} ${fmtScore(v)}`).join(' · ')
   return (
     <p className="text-xs leading-5 text-muted-foreground">
       {t('page.evals.runs.summaryLine', { n: summary.n, passed: summary.passed, failed: summary.failed, unjudged: summary.unjudged, input: summary.usage.input, output: summary.usage.output })}

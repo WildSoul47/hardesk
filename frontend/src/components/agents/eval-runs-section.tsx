@@ -108,8 +108,9 @@ export function EvalRunsSection({ agentId, agentName, agents, sets, runs, canMan
                   </span>
                   {r.error && <span className="block truncate text-xs text-destructive">{r.error}</span>}
                 </button>
-                {summary && <span className="text-xs text-muted-foreground">{t('page.evals.runs.colScore')} {fmtScore(summary.meanScore)}</span>}
-                {summary && <span className="text-xs text-muted-foreground">{t('page.evals.runs.colPassRate')} {fmtPct(summary.passRate)}</span>}
+                {/* 汇总形状随 kind 变：草稿轮的 summary 是 {proposal}，没有评分字段——有数字才渲染（2026-12-22 验收修复） */}
+                {typeof summary?.meanScore === 'number' && <span className="text-xs text-muted-foreground">{t('page.evals.runs.colScore')} {fmtScore(summary.meanScore)}</span>}
+                {typeof summary?.passRate === 'number' && <span className="text-xs text-muted-foreground">{t('page.evals.runs.colPassRate')} {fmtPct(summary.passRate)}</span>}
                 {canManage && (r.status === 'queued' || r.status === 'running') && (
                   <Button size="xs" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setConfirmAbort(r)}>
                     <X />

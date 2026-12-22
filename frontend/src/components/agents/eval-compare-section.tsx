@@ -30,6 +30,9 @@ export function EvalCompareSection({ runs }: { runs: EvalRunListRow[] }) {
     const r = eligible.find(x => x.id === id)
     return r ? `${r.set_id} · ${new Date(r.created_at).toLocaleString()}` : id
   }
+  // 选中项在触发器里显示的名字（2026-12-22 验收修正）：下拉没打开时选项还没渲染，SelectValue 认不出 label，
+  // 会把运行 id 原样显示成一串 UUID——照 agent-ref-controls 的做法把「id → 名字」交给 Select
+  const labels: Record<string, string> = Object.fromEntries(eligible.map(r => [r.id, nameOf(r.id)] as const))
 
   return (
     <div className="flex flex-col gap-3">
@@ -37,7 +40,7 @@ export function EvalCompareSection({ runs }: { runs: EvalRunListRow[] }) {
       <div className="grid gap-2 md:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label>{t('page.evals.compare.runALabel')}</Label>
-          <Select value={runA} onValueChange={v => { if (v !== null) setRunA(v) }}>
+          <Select items={labels} value={runA || null} onValueChange={v => { if (v !== null) setRunA(String(v)) }}>
             <SelectTrigger><SelectValue placeholder={t('page.evals.compare.pickPlaceholder')} /></SelectTrigger>
             <SelectContent>
               {eligible.map(r => <SelectItem key={r.id} value={r.id}>{nameOf(r.id)}</SelectItem>)}
@@ -46,7 +49,7 @@ export function EvalCompareSection({ runs }: { runs: EvalRunListRow[] }) {
         </div>
         <div className="flex flex-col gap-1.5">
           <Label>{t('page.evals.compare.runBLabel')}</Label>
-          <Select value={runB} onValueChange={v => { if (v !== null) setRunB(v) }}>
+          <Select items={labels} value={runB || null} onValueChange={v => { if (v !== null) setRunB(String(v)) }}>
             <SelectTrigger><SelectValue placeholder={t('page.evals.compare.pickPlaceholder')} /></SelectTrigger>
             <SelectContent>
               {eligible.map(r => <SelectItem key={r.id} value={r.id}>{nameOf(r.id)}</SelectItem>)}
