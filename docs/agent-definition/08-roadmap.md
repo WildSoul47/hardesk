@@ -39,7 +39,7 @@ Hardesk 落地：上传走 REST `POST /api/files`；提单「进件」表单里�
 
 是什么：模型发起结构化调用请求、宿主应用执行后把结果送回对话的工具，依赖客户端实时在线——在 Hardesk 里宿主就是任务台。
 
-Hardesk 落地：Agent 在交付块里输出 `{"custom_tool": "工具名", "input": {…}}`，任务停下等人「等待回传工具结果」；人在任务台的「回传工具结果」面板执行后回传（也可走会话事件接口，`user.custom_tool_result` 事件）；结果落成《工具结果·<工具名>》产物，节点带着结果重跑。字段定义见 [03](03-model-harness-mode-tools.md)，此处不重复。
+Hardesk 落地：Agent 在交付块里输出 `{"custom_tool": "工具名", "input": {…}}`，任务停下等人「等待回传工具结果」；人在任务台的「回传工具结果」面板执行后回传（也可走会话事件接口，`user.custom_tool_result` 事件）；结果落成《工具结果·`<工具名>`》产物，节点带着结果重跑。字段定义见 [03](03-model-harness-mode-tools.md)，此处不重复。
 
 ### 验收目标（Outcome）——丁档，2026-12-22 施工
 

@@ -43,7 +43,7 @@ How Hardesk implemented it: uploads go through the REST endpoint `POST /api/file
 
 What it is: a tool where the model issues a structured call request, the host application executes it, and the result goes back into the conversation; it depends on the client being online in real time — in Hardesk the host is the task console.
 
-How Hardesk implemented it: the agent outputs `{"custom_tool": "name", "input": {...}}` in its delivery block; the task stops for a human with "Tool result pending"; a person runs the tool and sends the result from the task console's "Send tool result" panel (or through the session event API, the `user.custom_tool_result` event); the result lands as a "Tool result · <tool name>" artifact, and the node reruns with it. Field definitions are in [03](03-model-harness-mode-tools.md); not repeated here.
+How Hardesk implemented it: the agent outputs `{"custom_tool": "name", "input": {...}}` in its delivery block; the task stops for a human with "Tool result pending"; a person runs the tool and sends the result from the task console's "Send tool result" panel (or through the session event API, the `user.custom_tool_result` event); the result lands as a "Tool result · `<tool name>`" artifact, and the node reruns with it. Field definitions are in [03](03-model-harness-mode-tools.md); not repeated here.
 
 ### Outcome — tier D, shipped 2026-12-22
 

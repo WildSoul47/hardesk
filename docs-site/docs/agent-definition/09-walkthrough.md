@@ -34,14 +34,31 @@ The relevant fragment of `hardesk.json` (registered commands and guard checks ar
 
 ```jsonc
 {
-  // Model providers (Hardesk-only): exactly one place in the project, under harnesses.<harness>.providers (no default vendor).
-  "providers": [
-    { "name": "Zhipu Open Platform", "baseURL": "https://open.bigmodel.cn/api/paas/v4",
-      "models": ["glm-5.4", "glm-5.3-flash"], "apiKeyEnv": "ZHIPU_API_KEY" }  // key reference = user-level vault; the raw secret is not stored
-  ],
-  "commands":  [ { "name": "Minimum word count check", "command": "node scripts/word-count.js" } ],  // registered commands; script nodes pick one by name
-  "checks":    [ "node scripts/word-count.js" ],   // guard check commands: the command strings merge gates run (this content line has no merge gate; the project configuration is ready anyway)
-  "autoMerge": true                         // auto-merge policy; sensitive paths, change cap and base branch also live here — see chapter 06
+  // Model providers (Hardesk-only): exactly one place in the project,
+  // under harnesses.<harness>.providers.<provider> (no default vendor).
+  // Raw keys never enter this file: apiKeyEnv is only a key reference;
+  // the secret itself lives in the user-level vault.
+  "harnesses": {
+    "pi": {
+      "providers": {
+        "Zhipu Open Platform": {
+          "baseURL": "https://open.bigmodel.cn/api/paas/v4",
+          "models": ["glm-5.4", "glm-5.3-flash"],
+          "apiKeyEnv": "ZHIPU_API_KEY",
+          // Reasoning-effort levels, declared per model;
+          // the first entry is that model's default.
+          "thinking": { "glm-5.4": ["low", "high"] }
+        }
+      }
+    }
+  },
+  // Registered commands: script nodes pick one by name
+  "commands": [ { "name": "Minimum word count check", "command": "node scripts/word-count.js" } ],
+  // Guard check commands: the command strings merge gates run
+  // (this content line has no merge gate; the project configuration is ready anyway)
+  "checks": [ "node scripts/word-count.js" ],
+  // Auto-merge policy; sensitive paths, change cap and base branch also live here — see chapter 06
+  "autoMerge": true
 }
 ```
 
@@ -230,7 +247,7 @@ When the task stops for a human, the Board entry says why; all handling happens 
 | Missing input | a `materials` entry was not attached at filing | "Submit materials", then the task resumes by itself |
 | Unregistered command | a script node picked a command that is not registered | register it in settings → "Commands", then Continue |
 | Tool approval | the agent requested a tool set to `always_ask` | Approve tool = the node reruns carrying that one tool (for this step only); Refuse takes an optional note, which is handed to the node |
-| Tool result pending | the agent issued a custom-tool request | run the tool and send the result from the "Send tool result" panel (it lands as "Tool result · <tool name>"); the node reruns with it |
+| Tool result pending | the agent issued a custom-tool request | run the tool and send the result from the "Send tool result" panel (it lands as "Tool result · `<tool name>`"); the node reruns with it |
 | Interrupted | someone pressed Interrupt in "This step's session" | Continue reruns this step from the start |
 | Gate keeps failing | self-check / rerun gate failed twice in a row | handle it; the gate reruns in place |
 | Merge failed | content conflict or environment failure | digest the conflict material in the `merge_conflict` event, then Continue |

@@ -77,9 +77,9 @@ Things in a project fall into two categories. For the three judging questions, s
 |---|---|---|
 | Model providers (Hardesk-only) | Resource library | One place only: the project's `hardesk.json` (`harnesses.<harness>.providers`); the default vendor is removed and a new project starts blank |
 | Vault references | Resource library | User-level vault; configuration holds only key references; **credential groups** can be created and referenced by MCP registration; OAuth uses authorization code + PKCE with automatic refresh |
-| MCP registration (Hardesk-only) | Resource library | The project's own database table (the settings page's "MCP servers" section); the procedures use the project-level "manage" permission, and validate-before-use runs before a node starts |
+| MCP registration (Hardesk-only) | Resource library | The project's own database table (the settings page's "MCP Servers (this project)" section); the procedures use the project-level "manage" permission, and validate-before-use runs before a node starts |
 | Skill library | Resource library | The project root's `SKILLS/`; versioned (the `version` key in the `SKILL.md` frontmatter), snapshots recorded in `skill_versions` |
-| Memory store | Resource library | The project root's `memory/<store-name>/` — the directory is the store; the settings page's "Memory stores" section creates, deletes, redacts, and shows version history |
+| Memory store | Resource library | The project root's `memory/<store-name>/` — the directory is the store; the settings page's "Memory" section creates, deletes, redacts, and shows version history |
 | Files | Resource library | Uploaded through `POST /api/files` (500 MB per file, at most 500 per session); filing materials can carry files |
 | Environment | Resource library | The reference lives in the workflow's `settings` ([04](04-workflow.md)) and runs in the local project repository; the first version has only "local" |
 | Registered commands, guard checks, auto-merge policy (Hardesk-only) | Project configuration | `hardesk.json` |
@@ -107,7 +107,7 @@ Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
 
 ### MCP registration (Hardesk-only)
 
-- What it is: MCP (Model Context Protocol) servers registered in the project, managed in the settings page's "MCP servers" section. Each entry records a server this project already has.
+- What it is: MCP (Model Context Protocol) servers registered in the project, managed in the settings page's "MCP Servers (this project)" section. Each entry records a server this project already has.
 - Key property: agents can only reference registered servers; addresses cannot be written directly into an agent definition. Registration **is not a gate** — being registered does not mean an agent can use it; whether an agent can use a server is decided by that agent's tools configuration ([03](03-model-harness-mode-tools.md)). You can "Add MCP" directly in an agent's tools area, registering and selecting it on the spot (modeled on how n8n creates credentials inside a node).
 - Key property: **validate before use** — before a node that references MCP starts running, credentials and connectivity are validated first; failing that stops and waits for a human with the reason stated.
 - Similarities and differences with Zhipu: Zhipu writes servers into the agent definition (`mcp_servers`, name + URL, up to 20); Hardesk uses project registration + agent references, validated at save time to confirm the referenced servers are registered and enabled, and validated again before a node runs.
@@ -124,7 +124,7 @@ Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
 
 Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
 
-- What it is: a persistent memory container — sessions are short-lived, the memory store is durable. **The directory is the store**: text files under the project root's `memory/<store-name>/`; the settings page's "Memory stores" section creates stores, deletes them, redacts versions, and shows version history.
+- What it is: a persistent memory container — sessions are short-lived, the memory store is durable. **The directory is the store**: text files under the project root's `memory/<store-name>/`; the settings page's "Memory" section creates stores, deletes them, redacts versions, and shows version history.
 - Key property: memories appear as files; agents read and write them with ordinary file tools. **Every write-back creates an immutable version record** (who, which task, before/after summaries) — auditable and redactable (content and paths can be erased for a single version while the record numbering stays unbroken, so the audit trail has no gaps). Mounts are read-only or writable; read-only stores are never written back.
 - **Memory does not travel on the task branch**: a write-back lands as a commit on the main repository's current branch containing only these paths, so the merge gate never touches it (execution details in [03](03-model-harness-mode-tools.md)).
 - Similarities and differences with Zhipu: Zhipu builds it at the account level and mounts it on sessions; Hardesk builds it in the project, and the agent configuration specifies "which ones to mount, read-only or writable, and what to write" ([03](03-model-harness-mode-tools.md)). The old card memories are not migrated; stores start empty.

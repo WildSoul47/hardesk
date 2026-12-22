@@ -96,7 +96,7 @@ sidebar_position: 3
 ### Custom tools (`custom`)
 
 - **What it is:** a tool whose execution is handed to a human. The entry is `{ "name", "description", "input_schema" }`; field constraints carry over verbatim from Zhipu's spec: `name` 1–128 characters, must not start with `mcp__`, no duplicate names within one agent; `description` 1–4096 characters; `input_schema` must be an object and contain `properties`.
-- **Effect**: when the agent wants to use one, it outputs `{"custom_tool": "name", "input": {…}}` in the delivery block → the task stops and waits for a human ("Tool result pending") → a human presses "Return tool result" in the task console, or calls the session events API with `user.custom_tool_result` → the result lands as the artifact "Tool result · <tool name>" → the node reruns with the result and the session continues.
+- **Effect**: when the agent wants to use one, it outputs `{"custom_tool": "name", "input": {…}}` in the delivery block → the task stops and waits for a human ("Tool result pending") → a human presses "Send tool result" in the task console, or calls the session events API with `user.custom_tool_result` → the result lands as the artifact "Tool result · `<tool name>`" → the node reruns with the result and the session continues.
 - Compared with Zhipu: Zhipu's host program executes and returns automatically; in Hardesk the executor is a **human** — the run stops at the task console until the result is pasted back. Everything else (initiated by the model, result handed back, session continues) is the same.
 
 ### Permission policy
@@ -134,7 +134,7 @@ sidebar_position: 3
 
 ## 6. Memory mounts (`memory`)
 
-**What it is:** the agent declares which memory stores it uses. The store itself is a project resource — creating stores, contents, version records and redaction all live in [chapter 06](06-project.md) and the settings page's "Memory stores" section; the agent only configures the mount.
+**What it is:** the agent declares which memory stores it uses. The store itself is a project resource — creating stores, contents, version records and redaction all live in [chapter 06](06-project.md) and the settings page's "Memory" section; the agent only configures the mount.
 
 | Field | Values | Default | Notes |
 |---|---|---|---|

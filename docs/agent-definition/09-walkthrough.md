@@ -31,14 +31,28 @@
 
 ```jsonc
 {
-  // 模型供应商（Hardesk 独有）：项目里只此一处，写在 harnesses.<harness>.providers（没有默认厂商）。
-  "providers": [
-    { "name": "智谱开放平台", "baseURL": "https://open.bigmodel.cn/api/paas/v4",
-      "models": ["glm-5.4", "glm-5.3-flash"], "apiKeyEnv": "ZHIPU_API_KEY" }  // 钥匙引用＝用户级保险箱，无原文
-  ],
-  "commands":  [ { "name": "字数下限检查", "command": "node scripts/word-count.js" } ],  // 登记命令，脚本节点按名选用
-  "checks":    [ "node scripts/word-count.js" ],   // 门禁命令：合并闸用的命令串（这条线没有合并闸，项目配置先备着）
-  "autoMerge": true                         // 自动合并策略；敏感路径、改动上限、基准分支也在这，见 06 章
+  // 模型供应商（Hardesk 独有）：项目里只此一处，
+  // 写在 harnesses.<执行器>.providers.<供应商>（没有默认厂商）。
+  // 真钥不进这个文件：apiKeyEnv 只是钥匙引用，原文在用户级保险箱。
+  "harnesses": {
+    "pi": {
+      "providers": {
+        "智谱开放平台": {
+          "baseURL": "https://open.bigmodel.cn/api/paas/v4",
+          "models": ["glm-5.4", "glm-5.3-flash"],
+          "apiKeyEnv": "ZHIPU_API_KEY",
+          // 推理强度的档位按模型声明；数组的第一个是该模型的缺省档
+          "thinking": { "glm-5.4": ["low", "high"] }
+        }
+      }
+    }
+  },
+  // 登记命令：脚本节点按名选用
+  "commands": [ { "name": "字数下限检查", "command": "node scripts/word-count.js" } ],
+  // 门禁命令：合并闸用的命令串（这条线没有合并闸，项目配置先备着）
+  "checks": [ "node scripts/word-count.js" ],
+  // 自动合并策略；敏感路径、改动上限、基准分支也在这，见 06 章
+  "autoMerge": true
 }
 ```
 
@@ -227,7 +241,7 @@ description: 内容线的行文、结构与事实核查规范。
 | 缺输入 | `materials` 要的材料提单没附 | 「补交材料」后自动继续 |
 | 命令没登记 | 脚本节点选的命令没登记 | 到设置页「命令」登记后「继续」 |
 | 工具待批 | `always_ask` 的工具被 Agent 申请 | 「批准使用」＝节点带着那一个工具重跑（只这一步有效）；「拒绝」可带说明，说明交给节点 |
-| 等待回传工具结果 | Agent 输出了自定义工具请求 | 「回传工具结果」面板执行后回传（结果落成《工具结果·<工具名>》），节点带着结果重跑 |
+| 等待回传工具结果 | Agent 输出了自定义工具请求 | 「回传工具结果」面板执行后回传（结果落成《工具结果·`<工具名>`》），节点带着结果重跑 |
 | 被打断 | 人在「这一步的会话」点了「打断」 | 「继续」＝这一步从头重跑 |
 | 闸反复失败 | 自检／复验连续两次没过 | 处置后闸原地重跑 |
 | 合并失败 | 内容冲突或环境故障 | 按 `merge_conflict` 事件里的冲突材料消化后「继续」 |
