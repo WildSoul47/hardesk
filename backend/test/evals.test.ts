@@ -17,9 +17,10 @@ import { readyArConfig } from './ar-config-fixture.js';
 import { writeTestProject } from './project-fixture.js';
 import {
   evalSetList, evalSetGet, evalSetSave, evalSetDelete, evalRunStart, evalRunGet, evalRunAbort,
-  evalCompareRuns, iterateStart, iterateGet, evalDraft, parseLooseJson, type EvalsIo, type EvalCaseResult,
+  evalCompareRuns, iterateStart, iterateGet, evalDraft, parseLooseJson, evalCasePrompt, type EvalsIo, type EvalCaseResult,
 } from '../evals.js';
 import type { EvalCase } from '../../shared/schemas/evals.js';
+import type { AgentDefinition } from '../../shared/schemas/agentDef.js';
 
 const tmps: string[] = [];
 afterEach(() => { for (const t of tmps.splice(0)) { try { rmSync(t, { recursive: true, force: true }); } catch { /* 容忍残留 */ } } });
@@ -456,5 +457,21 @@ describe('接口权限（tRPC）', () => {
     await expect(rest(caller.evalRunStart({ agentId: 'a', setId: 's' }))).resolves.toMatchObject({ status: 403 });
     await expect(rest(caller.evalSetDelete({ id: 'x' }))).resolves.toMatchObject({ status: 403 });
     await server.close();
+  });
+});
+
+describe('评测用例的人设前置（2026-12-22 验收修正）', () => {
+  // 执行器只收 prompt、没有 system 通道：Agent 定义的 system 必须前置进用例 prompt，
+  // 否则「改 system 再回测」永远测不出差异（验收时真环境实测：基线两条都没遵守「回答末尾加喵」）。
+  const def = (system: string) =>
+    ({ id: 'a', name: 'A', description: '', metadata: {}, model: { id: 'glm-5.4', params: {} }, harness: 'pi', mode: 'ask', tools: [], system, skills: [], memory: [], limits: {}, version: 1 }) as AgentDefinition;
+  it('有 system：人设段前置，query 原样跟着', () => {
+    expect(evalCasePrompt(def('你用一句话回答，末尾加喵。'), '海豚是哺乳动物吗？'))
+      .toBe('【人设】你用一句话回答，末尾加喵。\n\n海豚是哺乳动物吗？');
+  });
+  it('空 system：query 原样（不加空人设段）', () => {
+    expect(evalCasePrompt(def('  '), 'q')).toBe('q');
+    expect(evalCasePrompt(def(''), 'q')).toBe('q');
+    expect(evalCasePrompt(def(undefined as unknown as string), 'q')).toBe('q');
   });
 });

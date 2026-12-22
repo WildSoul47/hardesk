@@ -272,7 +272,8 @@ describe('tickSchedules', () => {
     expect(finals).toHaveLength(1);
     expect(finals[0]!.payload.text).toBe('定时回复。');
     expect(fake.seen).toHaveLength(1);
-    expect(fake.seen[0]!.prompt).toBe('巡检一遍并把结论说清楚。'); // 提示词就是初始指令
+    // 人设前置（2026-12-22 验收修正）：执行器只收 prompt——prep.systemPrompt（定义 system＋行为档等）要跟着指令一起进
+    expect(fake.seen[0]!.prompt).toBe('【人设】你是定时巡检的 Agent。\n\n【行为模式：ask】问答模式：答疑与咨询为主，不主动改任何东西\n\n巡检一遍并把结论说清楚。');
     expect(fake.seen[0]!.opts.cwd).toBe(repo); // 在主仓根目录跑
     expect(Array.isArray(fake.seen[0]!.opts.tools)).toBe(true);
   });

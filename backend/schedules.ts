@@ -2,7 +2,8 @@
 // 每次触发新建一个会话执行；Hardesk 独有——可再点名一条流程，触发时提一单进件、由引擎沿流程跑。
 // 关键性质：没有 cron＝只能手动触发；可暂停/恢复/归档，暂停期间漏掉的触发不补跑、手动触发仍可用；
 // 相邻触发间隔 ≥5 分钟；时区缺省 Asia/Shanghai；运行记录成功只表示会话/任务建起来了，不表示业务完成。
-// 调度挂在 start 的常驻循环里（cli.ts 每拍调一次 tickSchedules）；接口面在 trpc/routers/schedules.ts，
+// 调度挂在 start 进程里、与引擎拍分开计时（cli.ts 用 resident-loops 另起一个计时器，每个到点调一次 tickSchedules——
+// 排在引擎拍后面串行时，合并闸里一道几分钟的门禁检查会把到点的 cron 压晚）；接口面在 trpc/routers/schedules.ts，
 // 入参 schema 在 shared/schemas/schedules.ts。cron 用 croner 的公开接口（Cron.validate / nextRuns）。
 import { Cron } from 'croner';
 import { and, desc, eq, isNotNull, lte } from 'drizzle-orm';
@@ -12,7 +13,7 @@ import { ContractError } from './contract-error.js';
 import type { DbHandle } from './db/pg.js';
 import { agentProfileOf, createTask, listWorkflowFiles, loadWorkflowForCanvas, toolsOf } from './engine.js';
 import { resolveAgentVersion, getLibraryAgent, assertAgentNotArchived } from './agents-library.js';
-import type { HarnessProfileSpec } from './harness/prompts.js';
+import { withPersona, type HarnessProfileSpec } from './harness/prompts.js';
 import { runHarness } from './harness/runner.js';
 import type { RoleRun } from './harness/roles.js';
 import type { PlatformEventName } from '../shared/schemas/sessions.js';
@@ -340,6 +341,9 @@ async function runScheduleRound(args: {
   const prep = prepared.prep;
   const profile: HarnessProfileSpec = { ...agentProfileOf(agent.name || schedule.name, agent), systemPrompt: prep.systemPrompt };
   const opts = { cwd: repoRoot, repoRoot, timeoutMs: 10 * 60_000, profile, tools: allowed, skillDirs: prep.skillDirs, ...(prep.mcp ? { mcp: prep.mcp } : {}) };
+  // 人设前置（2026-12-22 验收修正）：执行器只收 prompt——prep.systemPrompt（Agent 定义 system＋钉住技能＋记忆＋行为档）
+  // 拼好了却没进 prompt，定时一轮跑的就是裸模型。人设非空才前置（withPersona 空 system 原样）。
+  const prompt = withPersona(instruction, prep.systemPrompt);
   try {
     if (agent.harness === 'pi' && !deps.executor) {
       // 真路径：Pi RPC 绑会话（事件流进会话、可打断可追加）——与聊天一轮同一路；最后那条助手消息记成完整消息
@@ -347,13 +351,13 @@ async function runScheduleRound(args: {
         db, base: defaultExecutor, emitFinal: true, repoRoot,
         ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
       });
-      const r = await bindSession(handle, () => runner(instruction, opts));
+      const r = await bindSession(handle, () => runner(prompt, opts));
       usage = r.usage;
       summary = r.text.slice(0, 200);
     } else {
       // 注入的执行器（测试）或没有 RPC 会话的执行器（dsh）：一次性跑完，把最终回复记成一条完整消息；
       // 没有事件流就没有 span 用量——补一条，会话的累计用量才对（与引擎节点会话同款）
-      const r = await (deps.executor ?? defaultExecutor)(instruction, opts);
+      const r = await (deps.executor ?? defaultExecutor)(prompt, opts);
       usage = r.usage;
       summary = r.text.slice(0, 200);
       if (!handle.spansEmitted) await handle.emit('span.model_request_end', { usage });

@@ -20,6 +20,7 @@ import type { DbHandle } from './db/pg.js';
 import { agentProfileOf, toolsOf } from './engine.js';
 import { runHarness } from './harness/runner.js';
 import type { RunOpts } from './harness/runner.js';
+import { withPersona } from './harness/prompts.js';
 import { bindSession, sessionRunner, type SessionRunnerDeps } from './session-run.js';
 import type { SessionHandle } from './pipeline.js';
 import { createSession, emitSessionEvent, listSessionEvents, setSessionStatus } from './sessions.js';
@@ -277,6 +278,12 @@ export function forceReadOnly(def: AgentDefinition): AgentDefinition {
   return { ...def, mode: 'ask', tools: [{ type: 'builtin', configs: [] }] };
 }
 
+/** 评测用例的提示词（2026-12-22 验收修正）：人设前置＋原 query——执行器只收 prompt，Agent 定义的
+ *  system 不拼进去就评的是裸模型，「改 system 再回测」永远测不出差异。空 system 原样返回。 */
+export function evalCasePrompt(def: AgentDefinition, query: string): string {
+  return withPersona(query, def.system);
+}
+
 /** 缺省的单条执行：建一个会话（kind=node，metadata 记 evalRunId/caseId），置 running，绑定会话运行器跑单轮（不带历史），
  *  从会话事件里取工具轨迹，收口回 idle。与 backend/session-runs.ts 的聊天一轮同一路（bindSession + sessionRunner）。 */
 function defaultCaseRunner(io: EvalsIo, setName: string): EvalCaseRunner {
@@ -301,7 +308,8 @@ function defaultCaseRunner(io: EvalsIo, setName: string): EvalCaseRunner {
     const profile = { ...agentProfileOf(def.name || def.id, execDef), systemPrompt: execDef.system };
     const opts: RunOpts & { timeoutMs: number } = { cwd: io.repoRoot, timeoutMs: CASE_TIMEOUT_MS, profile, tools: toolsOf(execDef).allowed };
     try {
-      const r = await bindSession(handle, () => sessionRunner(base)(query, opts));
+      // 人设前置（2026-12-22 验收修正）：执行器只收 prompt——Agent 定义的 system 不拼进去就评的是裸模型
+      const r = await bindSession(handle, () => sessionRunner(base)(evalCasePrompt(def, query), opts));
       return { response: r.text, toolTrace: await sessionToolTrace(io.db, session.id), usage: { input: r.usage.input, output: r.usage.output }, sessionId: session.id };
     } catch (err) {
       // 会话 id 随错带出：逐条结果里留得住（界面上能回看这次跑了什么）
@@ -324,7 +332,8 @@ function defaultTextRunner(io: EvalsIo): EvalTextRunner {
     const profile = { ...agentProfileOf(def.name || def.id, execDef), systemPrompt: execDef.system };
     const r = await runHarness(
       { cwd: io.repoRoot, repoRoot: io.repoRoot, timeoutMs: CASE_TIMEOUT_MS, profile, tools: toolsOf(execDef).allowed },
-      prompt,
+      // 人设前置（2026-12-22 验收修正）：评分者/分析师/编辑者也是库里选的 Agent，定义里的 system 一并生效
+      withPersona(prompt, execDef.system),
     );
     return { text: r.text, usage: { input: r.usage.input, output: r.usage.output } };
   };

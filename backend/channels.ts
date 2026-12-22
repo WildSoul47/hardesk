@@ -2,7 +2,7 @@
 // 入站处理（建/复用会话、按渠道自己的工具跑一轮、回复交适配器出口）、会话清单与测试消息。
 // - 会话按聊天范围隔离：私聊按人、群聊按群；同一范围连续消息复用当前会话（正在跑＝追加指令）；删渠道不删会话。
 // - 渠道里的一轮不给审批类与自定义工具（无人值守用了会停在等人）：内置工具按 Agent 的行为档＋逐工具开关算
-//   （effectiveBuiltinTools——always_ask 的已被扣下），自定义工具整类不挂；MCP 同因暂不挂（登记的预跑批准等人）。
+//   （effectiveBuiltinTools——always_ask 的已被扣下），自定义工具整类不挂；MCP 挂上但审批类工具不给（见 standalone-run.ts）。
 // - 执行器可注入（setChannelRound）：生产走 bindSession＋sessionRunner；测试注入假的，不依赖真模型与真平台。
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
@@ -270,7 +270,7 @@ const baseRunnerOf = (repoRoot: string): RoleRun => async (prompt, opts) => {
 };
 
 /** 渠道一轮（生产实现，chatRound 的渠道版）：置 running → 以渠道自己的工具在主仓根目录跑 → 收口。
- *  工具策略：内置按行为档＋逐工具开关（always_ask 已被扣），自定义工具与 MCP 不挂（无人值守，等人即失败）。
+ *  工具策略：内置按行为档＋逐工具开关（always_ask 已被扣），自定义工具不挂（等回传即等人）；MCP 挂上，审批类工具不给（无人值守）。
  *  交付块是 ask／ask_tool／custom_tool，或执行器没跑完 → failed（会话回 idle 带 requires_action／retries_exhausted）。 */
 export const channelRound: ChannelRoundFn = async (ctx, session, _channel, trigger) => {
   const { db } = ctx;

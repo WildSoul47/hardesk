@@ -24,6 +24,14 @@ function personaLine(profile: HarnessProfileSpec): string {
   return profile.systemPrompt ? `\n【人设】${profile.systemPrompt}\n` : '';
 }
 
+/** 裸指令调用的人设前置（2026-12-22 验收修正）：评测用例、定时任务这类把 query/instruction 直接交给执行器的
+ *  路径，执行器没有独立的 system 通道（runHarness/startPiSession 只收 prompt）——Agent 定义的 system 必须
+ *  前置进 prompt 本体，否则评的是裸模型不是这份 Agent（人设改动永远测不出差异）。没有 system 就原样返回。 */
+export function withPersona(prompt: string, systemPrompt: string | undefined): string {
+  const persona = systemPrompt?.trim();
+  return persona ? `【人设】${persona}\n\n${prompt}` : prompt;
+}
+
 /** 选卡直接问（M12 泛化）：任意 Agent 基于给到的上下文答话，不编造，只读不施工。
  *  上下文由调用侧组装（问谁带谁的项目/任务摘要——问谁带谁的事实）。 */
 export function askPrompt(question: string, context: string, profile: HarnessProfileSpec): string {
