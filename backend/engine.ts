@@ -876,7 +876,7 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
   const roles = injected ?? createHarness(harness ?? 'pi', {
     repoRoot: cfg.repoRoot,
     run: sessionRunner({
-      db, base: baseRunner, emitFinal: false,
+      db, base: baseRunner, emitFinal: false, repoRoot: cfg.repoRoot,
       // worker 进程读人发的事件：这次运行开始之后写入的、还没人消费的（已消费过的不会被取走第二次）
       listUserEvents: (sessionId, sinceIso) => pendingUserEvents(db, sessionId, { sinceIso }),
       markProcessed: async eventId => { await db.d.update(db.t.session_events).set({ processed_at: new Date() }).where(eq(db.t.session_events.id, eventId)); },

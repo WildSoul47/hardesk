@@ -56,9 +56,6 @@ function pilot(baseURL: string) {
   git(['config', 'user.email', 't@t']);
   git(['config', 'user.name', 't']);
   writeFileSync(path.join(repo, 'README.md'), 'base\n');
-  writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
-    harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'SESSION_PI_KEY', models: ['m'] } } } },
-  }));
   mkdirSync(path.join(repo, 'workflows'));
   const wf = { name: 'p', nodes: [
     N('进件', 'hardesk.station.intake'),
@@ -70,6 +67,10 @@ function pilot(baseURL: string) {
   writeFileSync(path.join(repo, 'workflows', 'p.json'), JSON.stringify(wf));
   git(['add', '-A']);
   git(['commit', '-q', '-m', 'init']);
+  // hardesk.json 故意不入库（只在项目根）：执行器在任务工作区里跑，配置要从项目根读——去工作区找就会报「没有配任何模型供应商」
+  writeFileSync(path.join(repo, 'hardesk.json'), JSON.stringify({
+    harnesses: { pi: { providers: { local: { baseURL, apiKeyEnv: 'SESSION_PI_KEY', models: ['m'] } } } },
+  }));
   vi.stubEnv('SESSION_PI_KEY', 'not-a-real-key');
   return repo;
 }

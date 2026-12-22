@@ -71,6 +71,9 @@ export interface SessionRunnerDeps {
   db: DbHandle;
   /** 没有绑定会话时照旧走的执行器（今天的 json 模式） */
   base: RoleRun;
+  /** 项目根（读 hardesk.json 的供应商配置用）：执行器在任务工作区里跑，工作区里不一定有入库的 hardesk.json——
+   *  不传的话执行器会去工作区找配置，没入库的项目会报「本项目还没有配任何模型供应商」 */
+  repoRoot?: string;
   /** 读会话上人发的事件（缺省每秒一次；测试可以给更短的间隔） */
   pollMs?: number;
   listUserEvents?: (sessionId: string, sinceIso: string) => Promise<Array<{ id: string; name: string; payload: Record<string, unknown> }>>;
@@ -94,7 +97,7 @@ export async function runInSession(deps: SessionRunnerDeps, handle: SessionHandl
   const mcpToolNames = new Set(opts.mcp?.tools.map(t => t.name) ?? []);
   const startedAt = new Date(Date.now() - 1000).toISOString(); // 留 1 秒余量：开跑前一瞬发的事件也算这次运行的
   let queue: Promise<unknown> = Promise.resolve(); // 事件按到达顺序落库
-  const run = startPiSession({ ...opts, onEvent: (event: PiRpcEvent) => {
+  const run = startPiSession({ ...opts, ...(deps.repoRoot ? { repoRoot: deps.repoRoot } : {}), onEvent: (event: PiRpcEvent) => {
     queue = queue.then(async () => {
       const mapped = translatePiEvent(event, mcpToolNames);
       if (mapped?.name === 'span.model_request_end') handle.spansEmitted = true;

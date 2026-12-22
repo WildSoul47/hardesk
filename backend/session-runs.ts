@@ -42,7 +42,7 @@ const baseRunner = (repoRoot: string): RoleRun => async (prompt, opts) => {
 /** 绑定了会话的执行器（聊天一轮用）：事件流进会话；读表只认「排在触发这一轮的那条消息之后、还没人消费的」人发事件 */
 const chatRunner = (ctx: ProjectRunContext, trigger: UserEventRef, pollMs?: number) => {
   const deps: SessionRunnerDeps & { emitFinal: boolean } = {
-    db: ctx.db, base: baseRunner(ctx.repoRoot), emitFinal: true,
+    db: ctx.db, base: baseRunner(ctx.repoRoot), emitFinal: true, repoRoot: ctx.repoRoot,
     listUserEvents: (sessionId, sinceIso) => pendingUserEvents(ctx.db, sessionId, { sinceIso, after: trigger }),
     markProcessed: async eventId => { await markProcessed(ctx.db, eventId); },
     ...(pollMs !== undefined ? { pollMs } : {}),
