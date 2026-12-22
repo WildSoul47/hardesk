@@ -33,7 +33,9 @@ export type HoldKind =
   | 'command_missing' // 脚本节点选的命令没有登记
   | 'tool_approval' // Agent 申请使用一个没放行的工具（always_ask），等人批准或拒绝
   | 'custom_tool' // Agent 发起一次自定义工具调用，等人执行并回传结果
-  | 'interrupted'; // 人打断了正在跑的这一步（会话回到空闲）：等人决定继续（这一步重跑）还是废弃
+  | 'interrupted' // 人打断了正在跑的这一步（会话回到空闲）：等人决定继续（这一步重跑）还是废弃
+  | 'outcome_unmet' // 验收目标闸：修订额度用完仍未达标（2026-12-22 丁档），保留已有文件人工处置
+  | 'outcome_failed'; // 验收目标闸：评估没跑成或被打断（不占额度），人点「继续」后这一闸重跑
 
 /** 通用节点类型：停在它们上面的任务，「继续」时留在原节点（老开发线的节点照旧回施工） */
 export const GENERIC_NODES = new Set<string>([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);

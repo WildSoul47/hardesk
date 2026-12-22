@@ -4,6 +4,7 @@
 // 约束同 shared/schemas/common.ts：只依赖 zod 与 shared/ 内部的相对路径，不碰 Node 与浏览器 API。
 import { z } from 'zod';
 import { P } from './common.js';
+import { OUTCOME_VERDICTS } from './outcome.js';
 
 // —— 会话本体 ————————————————————————————————————————————————
 
@@ -38,16 +39,19 @@ const recordSchema = z.record(z.string(), z.unknown());
 
 // —— 事件名与载荷（规格 05 §三；名字是厂商的，载荷形状 Hardesk 定案）——————————————————
 
-/** 客户端发往平台的事件（一批 1–10 条，整批原子校验——一条非法整批零写入） */
-export const USER_EVENT_NAMES = ['user.message', 'user.interrupt', 'user.custom_tool_result', 'user.tool_confirmation'] as const;
+/** 客户端发往平台的事件（一批 1–10 条，整批原子校验——一条非法整批零写入）。
+ *  user.define_outcome（2026-12-22 丁档，规格 08「验收目标」）：验收目标经它下发——Hardesk 里由验收目标闸
+ *  在开跑评估前代客户端落进评估会话（平台代发，插入即算已处理），交互面不收它（状态闸只放行其余四种）。 */
+export const USER_EVENT_NAMES = ['user.message', 'user.interrupt', 'user.custom_tool_result', 'user.tool_confirmation', 'user.define_outcome'] as const;
 export type UserEventName = (typeof USER_EVENT_NAMES)[number];
 
-/** 平台发往客户端的事件 */
+/** 平台发往客户端的事件（span.outcome_evaluation_*：2026-12-22 丁档，规格 08「验收目标」——评估进度） */
 export const PLATFORM_EVENT_NAMES = [
   'agent.message', 'agent.thinking',
   'agent.tool_use', 'agent.tool_result', 'agent.mcp_tool_use', 'agent.mcp_tool_result', 'agent.custom_tool_use',
   'session.status_running', 'session.status_idle', 'session.updated', 'session.deleted', 'session.error', 'session.usage',
   'span.model_request_start', 'span.model_request_end',
+  'span.outcome_evaluation_start', 'span.outcome_evaluation_end',
 ] as const;
 export type PlatformEventName = (typeof PLATFORM_EVENT_NAMES)[number];
 
@@ -73,6 +77,11 @@ export const USER_EVENT_PAYLOAD_SCHEMAS = {
     tool: toolNameSchema,
     decision: z.enum(['approve', 'reject'], { error: 'decision 只认 approve（批准）/ reject（拒绝）' }),
     note: z.string({ error: '备注须为文本' }).max(2000, { error: '备注最长 2000 个字符' }).optional(),
+  }),
+  // 验收目标下发（2026-12-22 丁档）：平台代客户端落进评估会话（插入即算已处理，不经交互状态闸）
+  'user.define_outcome': z.object({
+    description: z.string({ error: '交付要求（description）须为文本' }),
+    rubric: z.string({ error: '评分标准（rubric）须为文本' }),
   }),
 } as const satisfies Record<UserEventName, z.ZodType>;
 
@@ -100,6 +109,17 @@ export const PLATFORM_EVENT_PAYLOAD_SCHEMAS = {
       cacheWrite: z.number().nonnegative().optional(),
     }),
     durationMs: z.number().nonnegative().optional(),
+  }),
+  // 验收目标闸的评估进度（2026-12-22 丁档）：开跑评估前发 start；结论落定后发 end（verdict=落库的那一种）
+  'span.outcome_evaluation_start': z.object({
+    iteration: z.number({ error: 'iteration 须为数字' }).int({ error: 'iteration 须为整数' }).min(1, { error: 'iteration 从 1 起' }),
+    station: z.string({ error: 'station 须为文本' }),
+  }),
+  'span.outcome_evaluation_end': z.object({
+    iteration: z.number({ error: 'iteration 须为数字' }).int({ error: 'iteration 须为整数' }).min(1, { error: 'iteration 从 1 起' }),
+    verdict: z.enum(OUTCOME_VERDICTS, { error: 'verdict 只认五种评估结论' }),
+    summary: z.string({ error: 'summary 须为文本' }),
+    gaps: z.array(z.string({ error: '缺项须为文本' }), { error: 'gaps 须为字符串数组' }),
   }),
 } as const satisfies Record<PlatformEventName, z.ZodType>;
 

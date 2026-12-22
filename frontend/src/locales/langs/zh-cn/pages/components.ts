@@ -88,9 +88,14 @@ const components = {
       merge_failed: '合并失败',
       tool_approval: '工具待批',
       custom_tool: '等待回传工具结果',
-      interrupted: '被打断'
+      interrupted: '被打断',
+      // 验收目标闸的两种停下（丁档，2026-12-22）
+      outcome_unmet: '验收未达标（额度用完）',
+      outcome_failed: '评估没跑成'
     },
     interruptedHint: '继续＝这一步从头重跑；也可以废弃',
+    outcomeUnmetHint: '修订额度用完仍未达标，已有文件都保留。继续＝再评一次；也可以改目标重新提单，或废弃。',
+    outcomeFailedHint: '评估这一轮没跑成（不占修订额度）。处置后在任务台点「继续」，这一闸重新评估。',
     // 节点会话实况（规格 05「打断与中途追加指令」）：任务台「这一步的会话」——流式正文、打断、
     // 中途追加指令、用量；事件名是厂商的（agent.* / session.*），词条只管人话
     taskSession: {

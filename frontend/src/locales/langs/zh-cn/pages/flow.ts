@@ -158,6 +158,7 @@ const flow = {
   kindAgent: 'Agent',
   kindScript: '脚本',
   kindHuman: '人工',
+  kindOutcome: '验收目标闸',
   scriptLogSuffix: '日志',
   scriptPassLabel: '通过',
   scriptFailLabel: '失败',
@@ -169,6 +170,9 @@ const flow = {
   drawerAgentNode: 'Agent 节点',
   drawerScriptNode: '脚本节点',
   drawerHumanNode: '人工节点',
+  drawerOutcomeGate: '验收目标闸',
+  outcomeGateHint: '到这一闸时，由提单时选定的评估者（一份库里的 Agent，强制只读）对照工作区里的实际文件逐项检查任务的验收目标：达标走「通过」，有缺口走「打回」把缺项送回执行节点。验收目标（交付要求、评分标准、修订上限）与评估者都在提单时给。',
+  outcomeOutletsHint: '第 1 个出口=评估达标，第 2 个=有缺口。打回出口必须往回连到要返工的执行节点，《验收结论》会自动带给它。',
   instructionLabel: '本步任务',
   instructionPh: '这一步要产出什么、做到什么程度',
   instructionHint: '整单的标题和验收标准会一并带给它；这里只写这一步自己的事。',
@@ -256,6 +260,19 @@ const flow = {
   fileDesc: '任务会从这条流程的进件出发，按你连的线走。',
   fileConfirm: '提单',
   filedToast: '已进件 {id}：{title}（走流程 {name}）',
+  // —— 提单表单里的验收目标区（丁档，2026-12-22）：流程里有验收目标闸才出 ——
+  outcomeSection: '验收目标',
+  outcomeSectionOptional: '验收目标（可选）',
+  outcomeSectionToggle: '给这张单定验收目标：交付前由独立评估者对照工作区逐项检查，有缺口自动打回重做',
+  outcomeDescLabel: '交付要求（给执行者）',
+  outcomeDescPh: '输入、口径、文件名、交付位置——执行者照它交付',
+  outcomeRubricLabel: '评分标准（给评估者）',
+  outcomeRubricPh: '逐项写清怎么算达标；评估者不联网，外部基准要先备成工作区或材料里的可读文件',
+  outcomeMaxLabel: '修订上限',
+  outcomeMaxHint: '有缺口时最多自动打回几次（1–20，缺省 3；按评估次数计），用完停下等人',
+  outcomeEvaluatorLabel: '评估者',
+  outcomeEvaluatorHint: '库里的 Agent，提单那一刻冻结；缺省跟随最新，也可钉住具体版本。评估时强制只读。',
+  outcomeEvaluatorEmpty: 'Agent 库还是空的——先到 Agent 页建一份评估者，或去掉验收目标。',
   // —— AR 三支柱配置（每个项目一套）：首次「新建流程」未就绪时弹出，工具栏常驻入口 ——
   // 2026-12-21 起三支柱各是 Agent 库里一份带版本的 Agent：选好模型、写好职责说明先「存入 Agent 库」，
   // 草稿只存库引用（启用即钉住验证过的版本）。

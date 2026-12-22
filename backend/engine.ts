@@ -45,6 +45,7 @@ import {
   GENERIC_NODES, HUMAN_NOTE_ARTIFACT, STEP_DIFF_MAX, TOOL_RESULT_PREFIX, type AgentNodeArgs, type AgentNodeRun,
 } from './pipeline.js';
 import { agentNodePrompt, type HarnessProfileSpec } from './harness/prompts.js';
+import { runOutcomeStep } from './outcome.js';
 
 const MAX_SELF_CHECK_RETRIES = 2;
 export const MAX_RERUN_RETRIES = 2; // 复跑帽（2026-12-21 bug 修）：以前复跑失败无限重试，现在与自检同款 2 次后停下等人
@@ -652,6 +653,25 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
         await advance(0);
         break;
       }
+      case 'hardesk.gate.outcome': {
+        // 验收目标闸（2026-12-22 丁档）：评估者对照工作区检查任务带的验收目标——
+        // 达标走出口 0，有缺口沿出口 1 退回执行节点；细节（会话、档案、停下等人）都在 runOutcomeStep
+        if (!adapter.runAgentNode) {
+          await holdForHuman(db, taskId, 'run_failed', `当前执行器不支持验收目标闸「${node.name}」（评估者也是一份 Agent，要走执行器）`, { station: node.name });
+          result.awaitingHuman += 1;
+          return;
+        }
+        const now = (await getTask(db, taskId))!;
+        if (now.status !== 'implementing' && now.status !== 'merged') await transitionTask(db, taskId, 'implementing');
+        const outcome = await runOutcomeStep({
+          db, task: now, doc, node,
+          run: (a, evaluator) => adapter.runAgentNode!(a, evaluator),
+        });
+        if (outcome.held) { result.awaitingHuman += 1; return; }
+        station = (await getTask(db, taskId))!.station ?? null;
+        if (outcome.log) result.log.push(outcome.log);
+        break;
+      }
       case 'hardesk.gate.merge': {
         const notGreen = unpassedGates(foldGateStatus(await listEvents(db, taskId)), doc);
         if (notGreen.length) {
@@ -1194,13 +1214,19 @@ export async function retryTaskMerge(db: DbHandle, cfg: RepoConfig, taskId: stri
 /** materials：提单时附带的材料（文本或真文件，已过 parseIntakeMaterials）。任何任务一创建就自带「任务单」这份产物。 */
 /** snapshots：冻结快照（规格 05）——提单那一刻按节点解析好的 Agent 定义；调用方用 snapshotWorkflowAgents 算好传进来。
  *  之后改库不影响这个任务。不传＝没有快照（旧调用点），运行时照旧现解析。 */
-export async function createTask(db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null, materials: IntakeMaterial[] = [], snapshots?: TaskSnapshots): Promise<TaskRow> {
+/** outcome：冻结的验收目标（2026-12-22 丁档，规格 08）——提单那一刻连评估者定义一起定死；形状见 shared/schemas/outcome.ts。
+ *  不传＝任务没带验收目标，验收目标闸直接放行。 */
+export async function createTask(
+  db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null,
+  materials: IntakeMaterial[] = [], snapshots?: TaskSnapshots, outcome?: Record<string, unknown> | null,
+): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
   await db.d.insert(db.t.tasks).values({
     id, title, acceptance_criteria: acceptanceCriteria, status: 'intake', retries: 0,
     created_at: now, updated_at: now, workflow: workflow ?? null,
     ...(snapshots ? { snapshots: snapshots as unknown as Record<string, unknown> } : {}),
+    ...(outcome ? { outcome } : {}),
   });
   await writeIntakeArtifacts(db, id, title, acceptanceCriteria, materials);
   return (await getTask(db, id))!;

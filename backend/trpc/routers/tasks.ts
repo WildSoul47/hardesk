@@ -16,7 +16,9 @@ import {
 } from '../../engine.js';
 import { collectProjectIssues } from '../../workflow-project.js';
 import { snapshotWorkflowAgents } from '../../snapshots.js';
-import { resolveAgentVersion } from '../../agents-library.js';
+import { assertAgentNotArchived, isAgentArchived, resolveAgentVersion } from '../../agents-library.js';
+import { OUTCOME_NODE } from '../../../shared/schemas/workflow.js';
+import { freezeOutcome } from '../../../shared/schemas/outcome.js';
 import { projectSummary } from '../../report.js';
 import { MergeInProgressError } from '../../merge-lock.js';
 import { revertMerge } from '../../worktree.js';
@@ -71,7 +73,22 @@ export function tasksProcedures(core: TrpcCore) {
         const frozen = await snapshotWorkflowAgents(proj.db, proj.cfg.repoRoot, wfDoc);
         if (frozen.problems.length) bad(`流程「${workflow}」现在不能提单：${frozen.problems.join('；')}`);
         // 材料里的真文件要挂到任务上：未知／已挂别处／超每任务上限由服务层拒（ContractError），折成同 status 的人话而不是 500
-        const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots));
+        // 验收目标（2026-12-22 丁档，可选）：带了就先校验再冻结——流程里必须有验收目标闸（无处检查就提不了）；
+        // 评估者必须是库里未归档的 Agent（钉了版本须有那一版），定义整份快照随目标冻结（之后改库、归档都不影响）
+        let outcome: ReturnType<typeof freezeOutcome> | undefined;
+        if (input.outcome) {
+          const wanted = input.outcome;
+          if (!wfDoc.nodes.some(n => n.type === OUTCOME_NODE)) {
+            bad('这条流程里没有验收目标闸，验收目标无处检查——在画布上加一个，或去掉验收目标');
+          }
+          const evaluator = await contract(async () => {
+            const agent = await resolveAgentVersion(proj.db, proj.cfg.repoRoot, wanted.evaluator.id, wanted.evaluator.version);
+            assertAgentNotArchived(agent.id, await isAgentArchived(proj.db, agent.id));
+            return agent;
+          });
+          outcome = freezeOutcome(wanted, { id: evaluator.id, version: evaluator.version, agent: evaluator });
+        }
+        const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots, outcome ?? null));
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */

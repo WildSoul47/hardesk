@@ -48,12 +48,13 @@ type ArtifactsRow = ProjectSchema['artifacts']['$inferSelect'];
 /** 把若干列改回「可选」（夹具与调用方历来按可选用这几列；库里的值仍是 列值 | null） */
 type Optional<T, K extends keyof T> = Omit<T, K> & { [P in K]?: T[P] | undefined };
 
-export type TaskRow = Optional<TasksRow, 'merge_commit' | 'external_ref' | 'archived_at' | 'station' | 'workflow' | 'snapshots'>;
+export type TaskRow = Optional<TasksRow, 'merge_commit' | 'external_ref' | 'archived_at' | 'station' | 'workflow' | 'snapshots' | 'outcome'>;
 // snapshots：冻结快照（2026-12-21 乙档）——提单那一刻按节点解析好的 Agent 定义；形状见 backend/snapshots.ts
 // external_ref：历史来源指针（旧 Plane 桥 `plane:<issueId>` 行）——桥运行时已退役：仅供存量行溯源，不再读写驱动任何行为
 // archived_at：Slice 2.8：归档正交（hub archivedAt 对位）——终态之上另挂一层，≠终态
 // station：Slice 3a：当前工位节点名（DAG 驱动执行位置）
 // workflow：Slice 3a：任务点名的管线文件名
+// outcome：验收目标（2026-12-22 丁档）——提单那一刻冻结的目标与评估者；形状见 shared/schemas/outcome.ts
 
 export type EventRow = Omit<EventsRow, 'payload'> & { payload: Record<string, unknown> }; // payload 库里是 JSON 文本，读出即解析
 
@@ -230,7 +231,7 @@ export async function getArtifact(db: DbHandle, id: number): Promise<ArtifactRow
 /** 可由 updateTask 改写的列（防把主键等之外的列也写进去；updated_at 由函数自己盖时间戳） */
 const TASK_PATCH_COLS = [
   'title', 'acceptance_criteria', 'status', 'plan', 'branch', 'retries', 'merge_retries', 'merge_commit',
-  'external_ref', 'archived_at', 'station', 'workflow', 'created_at', 'snapshots',
+  'external_ref', 'archived_at', 'station', 'workflow', 'created_at', 'snapshots', 'outcome',
 ] as const satisfies readonly (keyof TasksRow)[];
 
 export async function updateTask(db: DbHandle, id: string, patch: Partial<TaskRow>): Promise<void> {

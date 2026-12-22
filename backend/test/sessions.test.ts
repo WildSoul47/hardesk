@@ -62,6 +62,9 @@ const PLATFORM_CASES: Array<[PlatformEventName, Record<string, unknown>]> = [
   ['session.usage', { usage: { input: 1, output: 2, cacheRead: 3 } }],
   ['span.model_request_start', {}],
   ['span.model_request_end', { usage: { input: 10, output: 5, cacheRead: 1, cacheWrite: 2 }, durationMs: 300 }],
+  // 验收目标闸的评估进度（2026-12-22 丁档，规格 08）
+  ['span.outcome_evaluation_start', { iteration: 1, station: '验收闸' }],
+  ['span.outcome_evaluation_end', { iteration: 2, verdict: 'needs_revision', summary: '还有缺口', gaps: ['稿.md 缺结论'] }],
 ];
 
 beforeAll(async () => {

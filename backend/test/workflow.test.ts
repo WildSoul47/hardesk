@@ -1,7 +1,7 @@
 // 工作流校验器测试（Slice 2.7；2026-12-21 老开发线工位退役）：合同执行器——结构/引用完整性/人话报错。
 // SCHEMA.md 的最小骨架样例在此锁定（文档腐烂=测试红）。
 import { describe, it, expect } from 'vitest';
-import { collectStationBreakIssues, collectWorkflowIssues, edgeKindsOf, parseWorkflowDoc, validateWorkflowDoc, workflowDocSchema, type WorkflowIssue } from '../workflow.js';
+import { collectStationBreakIssues, collectWorkflowIssues, deliverablesOf, edgeKindsOf, parseWorkflowDoc, validateWorkflowDoc, workflowDocSchema, type WorkflowIssue } from '../workflow.js';
 
 const inlineAgent = { type: 'inline', model: { id: 'm1' }, harness: 'pi', mode: 'ask', tools: [] };
 const agentNode = (name: string, parameters: Record<string, unknown> = {}, position: [number, number] = [0, 0]) =>
@@ -363,5 +363,49 @@ describe('校验问题的结构化位置与 Zod 入口', () => {
       [['nodes', 2], 'nodes[2]（评审）.typeVersion 须为整数'],
       [['connections', '进件', 'main', 0], 'connections["进件"].main[0][0].node 引用不存在的节点：「幽灵」——目标必须在 nodes[] 里'],
     ]);
+  });
+});
+
+// 验收目标闸（2026-12-22 丁档，规格 08）：与脚本节点同一套出口合同——两个出口（通过=传递、打回=驳回）
+// 缺一不可，接进流程后都要连出去，打回边必须真的往回走；交付物固定是《验收结论（<节点名>）》。
+describe('验收目标闸（hardesk.gate.outcome）', () => {
+  const gateLine = (gateParams: Record<string, unknown>, gateOut: unknown[] | null = [{ node: '完成', type: 'main', index: 0 }, { node: '施工', type: 'main', index: 0 }]): unknown => ({
+    name: 'demo',
+    nodes: [
+      { name: '进件', type: 'hardesk.station.intake', typeVersion: 1, position: [0, 0], parameters: {} },
+      agentNode('施工', {}, [240, 0]),
+      { name: '验收闸', type: 'hardesk.gate.outcome', typeVersion: 1, position: [480, 0], parameters: gateParams },
+      { name: '完成', type: 'hardesk.station.done', typeVersion: 1, position: [720, 0], parameters: {} },
+    ],
+    connections: {
+      进件: { main: [[{ node: '施工', type: 'main', index: 0 }]] },
+      施工: { main: [[{ node: '验收闸', type: 'main', index: 0 }]] },
+      ...(gateOut ? { 验收闸: { main: [gateOut.slice(0, 1), gateOut.slice(1)] } } : {}),
+    },
+  });
+
+  it('合法：声明通过＋打回两个出口且都连出去；交付物固定是《验收结论（验收闸）》', () => {
+    const issues = collectWorkflowIssues(gateLine({ outputs: ['flow:通过', 'reject:打回'] }));
+    expect(issues).toEqual([]);
+    const doc = parseWorkflowDoc(gateLine({ outputs: ['flow:通过', 'reject:打回'] }));
+    const gate = doc.nodes.find(n => n.name === '验收闸')!;
+    expect(deliverablesOf(gate, true)).toEqual([{ name: '验收结论（验收闸）', kind: 'doc' }]);
+    expect(edgeKindsOf(doc)['验收闸']).toEqual({ '0': { kind: 'flow', label: '通过' }, '1': { kind: 'reject', label: '打回' } });
+  });
+
+  it('两个出口缺一不可：没声明、只给一个、类型不对（第 1 口驳回/第 2 口传递）都报人话', () => {
+    expect(collectWorkflowIssues(gateLine({})).some(m => m.includes('是验收目标闸，必须声明两个出口'))).toBe(true);
+    expect(collectWorkflowIssues(gateLine({ outputs: ['flow:通过'] })).some(m => m.includes('必须声明两个出口'))).toBe(true);
+    expect(collectWorkflowIssues(gateLine({ outputs: ['reject:打回', 'flow:通过'] })).some(m => m.includes('必须声明两个出口'))).toBe(true);
+  });
+
+  it('出口不许悬空：接进流程的闸少连一条线就报（打回连到要返工的执行节点）', () => {
+    const issues = collectWorkflowIssues(gateLine({ outputs: ['flow:通过', 'reject:打回'] }, [{ node: '完成', type: 'main', index: 0 }]));
+    expect(issues.some(m => m.includes('「打回」出口没有连线') && m.includes('验收目标闸的通过、打回两个出口都要连出去'))).toBe(true);
+  });
+
+  it('驳回边必须真的往回走：打回指向下游节点报「走不回」', () => {
+    const bad = gateLine({ outputs: ['flow:通过', 'reject:打回'] }, [{ node: '完成', type: 'main', index: 0 }, { node: '完成', type: 'main', index: 0 }]);
+    expect(collectWorkflowIssues(bad).some(m => m.includes('是驳回边，但「完成」沿连线走不回「验收闸」'))).toBe(true);
   });
 });

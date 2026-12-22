@@ -251,6 +251,114 @@ export function useIssueLabel(): (issue: TaskIssue) => string {
 // —— 任务产物（手搓流水线：tRPC artifacts，无内容纯元数据）——
 export type ArtifactMeta = Outputs['artifacts']['artifacts'][number]
 
+// —— 验收目标（丁档，2026-12-22，规格 08）：冻结的目标与历次评估（tRPC outcomeGet）——
+type OutcomeEvaluationView = Outputs['outcomeGet']['evaluations'][number]
+
+/** 《验收结论》产物的一行：展开才懒拉正文（doc 不可变，staleTime Infinity——照 ArtifactRow 的取数策略） */
+function VerdictArtifactRow({ artifactId, name }: { artifactId: number; name: string }) {
+  const { t } = useTranslation()
+  const api = useTRPC()
+  const [open, setOpen] = useState(false)
+  const detail = useQuery(api.artifact.queryOptions({ id: artifactId }, { enabled: open, staleTime: Infinity, retry: 0 }))
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+          <ChevronRight className={cn('size-3 shrink-0 transition-transform', open && 'rotate-90')} />
+          {t('page.outcome.viewVerdict')}
+          <span className="sr-only">{name}</span>
+        </span>
+      </summary>
+      {open && (
+        detail.isError ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t('page.outcome.loadFailed', { msg: detail.error instanceof Error ? detail.error.message : String(detail.error) })}
+          </p>
+        ) : (
+          <pre className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs leading-relaxed">
+            {detail.data?.content || t('page.components.taskArtifacts.noContent')}
+          </pre>
+        )
+      )}
+    </details>
+  )
+}
+
+/** 验收目标区：冻结的目标（交付要求／评分标准／修订上限／评估者）＋每次评估（结论徽标、摘要、缺项、那份《验收结论》） */
+function OutcomeSection({ id }: { id: string }) {
+  const { t, i18n } = useTranslation()
+  const vt = useVt()
+  const api = useTRPC()
+  const res = useQuery(api.outcomeGet.queryOptions({ id }, { staleTime: 10_000, retry: 0 }))
+  if (res.isError) {
+    return (
+      <>
+        <span className="self-start text-muted-foreground">{t('page.outcome.title')}</span>
+        <span className="text-xs text-muted-foreground">
+          {t('page.outcome.loadFailed', { msg: res.error instanceof Error ? res.error.message : String(res.error) })}
+        </span>
+      </>
+    )
+  }
+  const goal = res.data?.outcome ?? null
+  const evaluations = res.data?.evaluations ?? []
+  return (
+    <>
+      <span className="self-start text-muted-foreground">{t('page.outcome.title')}</span>
+      <div className="min-w-0 space-y-2 text-[13px]" data-testid="task-outcome">
+        {goal == null ? (
+          <p className="text-muted-foreground">{t('page.outcome.none')}</p>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-[92px_1fr] gap-x-2 gap-y-1">
+              <span className="text-muted-foreground">{t('page.outcome.description')}</span>
+              <span className="whitespace-pre-wrap break-words">{goal.description}</span>
+              <span className="self-start text-muted-foreground">{t('page.outcome.rubric')}</span>
+              <span className="whitespace-pre-wrap break-words">{goal.rubric}</span>
+              <span className="text-muted-foreground">{t('page.outcome.maxIterations')}</span>
+              <span>{vt('page.outcome.iterationsCount', { n: goal.maxIterations })}</span>
+              <span className="text-muted-foreground">{t('page.outcome.evaluator')}</span>
+              <span className="min-w-0 break-words">
+                {vt('page.outcome.evaluatorPinned', {
+                  name: String((goal.evaluator.agent as { name?: unknown } | undefined)?.name ?? goal.evaluator.id),
+                  n: goal.evaluator.version,
+                })}
+              </span>
+            </div>
+            <div className="border-t border-border pt-1.5">
+              <p className="mb-1 text-xs font-medium text-muted-foreground">{t('page.outcome.evaluations')}</p>
+              {evaluations.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t('page.outcome.evaluationEmpty')}</p>
+              ) : (
+                <ul className="space-y-2" data-testid="task-outcome-evaluations">
+                  {evaluations.map((e: OutcomeEvaluationView) => (
+                    <li key={e.id} className="space-y-0.5">
+                      <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-medium">{vt('page.outcome.iterationN', { n: e.iteration })}</span>
+                        <Badge variant={e.verdict === 'satisfied' ? 'default' : e.verdict === 'failed' || e.verdict === 'interrupted' || e.verdict === 'max_iterations_reached' ? 'destructive' : 'outline'}>
+                          {t(`page.outcome.verdict.${e.verdict}`)}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground">{fmtTime(e.createdAt, i18n.language)}</span>
+                      </p>
+                      {e.summary && <p className="whitespace-pre-wrap break-words text-[13px]">{e.summary}</p>}
+                      {e.gaps.length > 0 && (
+                        <ul className="ml-4 list-disc space-y-0.5 text-xs text-muted-foreground">
+                          {e.gaps.map((g, gi) => <li key={gi} className="break-words">{g}</li>)}
+                        </ul>
+                      )}
+                      {e.artifactId !== null && <VerdictArtifactRow artifactId={e.artifactId} name={t('page.outcome.viewVerdict')} />}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
 /** GET tRPC artifacts——取数策略同 useTaskEvents（开弹窗取一次、动作成功后主动失效）；
  *  无产物时调用方整段不渲染。行有变化（updatedAt）→ 失效重拉。 */
 export function useTaskArtifacts(task: { id: string; updatedAt?: string } | null, staleTime = 30_000) {
@@ -643,6 +751,17 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
                     {t('page.components.taskEvents.interruptedHint')}
                   </p>
                 )}
+                {/* 验收目标闸的两种停下（丁档）：额度用完＝已有文件保留、继续＝再评一次；评估没跑成＝不占额度、处置后重评 */}
+                {holdKind === 'outcome_unmet' && (
+                  <p className="mt-0.5 text-xs text-muted-foreground" data-testid="outcome-unmet-hint">
+                    {t('page.components.taskEvents.outcomeUnmetHint')}
+                  </p>
+                )}
+                {holdKind === 'outcome_failed' && (
+                  <p className="mt-0.5 text-xs text-muted-foreground" data-testid="outcome-failed-hint">
+                    {t('page.components.taskEvents.outcomeFailedHint')}
+                  </p>
+                )}
                 {holdKind === 'custom_tool' && (
                   <div className="mt-1 space-y-1">
                     <p className="break-all font-mono text-xs font-medium">
@@ -666,6 +785,8 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
               </div>
             </>
           )}
+          {/* 验收目标（丁档，2026-12-22）：冻结的目标与历次评估——带目标的任务才出实质内容，没带的给一句说明 */}
+          <OutcomeSection id={task.id} />
           <span className="text-muted-foreground">{t('page.components.engine.title')}</span>
           <span>
             <EngineBadge stats={statsRes.data} offline={statsRes.isError} />
