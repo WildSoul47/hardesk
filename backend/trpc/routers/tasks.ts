@@ -15,6 +15,7 @@ import {
   transitionTask, recordHumanDecision, listWorkflowFiles, loadWorkflowForCanvas, resolveToolApproval, resolveCustomToolResult,
 } from '../../engine.js';
 import { collectProjectIssues } from '../../workflow-project.js';
+import { snapshotWorkflowAgents } from '../../snapshots.js';
 import { resolveAgentVersion } from '../../agents-library.js';
 import { projectSummary } from '../../report.js';
 import { MergeInProgressError } from '../../merge-lock.js';
@@ -66,8 +67,11 @@ export function tasksProcedures(core: TrpcCore) {
         if (wfIssues.length) bad(`流程「${workflow}」现在不能提单：${wfIssues.join('；')}`);
         const materials = parseIntakeMaterials(input.materials);
         if (!materials.ok) bad(materials.error);
+        // 冻结快照（规格 05）：提单那一刻按节点把 Agent 定义与技能版本定下来，之后改库不影响这个任务
+        const frozen = await snapshotWorkflowAgents(proj.db, proj.cfg.repoRoot, wfDoc);
+        if (frozen.problems.length) bad(`流程「${workflow}」现在不能提单：${frozen.problems.join('；')}`);
         // 材料里的真文件要挂到任务上：未知／已挂别处／超每任务上限由服务层拒（ContractError），折成同 status 的人话而不是 500
-        const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials));
+        const tk = await contract(() => createTask(proj.db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots));
         return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null };
       }),
     /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */

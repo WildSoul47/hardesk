@@ -48,7 +48,8 @@ type ArtifactsRow = ProjectSchema['artifacts']['$inferSelect'];
 /** 把若干列改回「可选」（夹具与调用方历来按可选用这几列；库里的值仍是 列值 | null） */
 type Optional<T, K extends keyof T> = Omit<T, K> & { [P in K]?: T[P] | undefined };
 
-export type TaskRow = Optional<TasksRow, 'merge_commit' | 'external_ref' | 'archived_at' | 'station' | 'workflow'>;
+export type TaskRow = Optional<TasksRow, 'merge_commit' | 'external_ref' | 'archived_at' | 'station' | 'workflow' | 'snapshots'>;
+// snapshots：冻结快照（2026-12-21 乙档）——提单那一刻按节点解析好的 Agent 定义；形状见 backend/snapshots.ts
 // external_ref：历史来源指针（旧 Plane 桥 `plane:<issueId>` 行）——桥运行时已退役：仅供存量行溯源，不再读写驱动任何行为
 // archived_at：Slice 2.8：归档正交（hub archivedAt 对位）——终态之上另挂一层，≠终态
 // station：Slice 3a：当前工位节点名（DAG 驱动执行位置）
@@ -229,7 +230,7 @@ export async function getArtifact(db: DbHandle, id: number): Promise<ArtifactRow
 /** 可由 updateTask 改写的列（防把主键等之外的列也写进去；updated_at 由函数自己盖时间戳） */
 const TASK_PATCH_COLS = [
   'title', 'acceptance_criteria', 'status', 'plan', 'branch', 'retries', 'merge_retries', 'merge_commit',
-  'external_ref', 'archived_at', 'station', 'workflow', 'created_at',
+  'external_ref', 'archived_at', 'station', 'workflow', 'created_at', 'snapshots',
 ] as const satisfies readonly (keyof TasksRow)[];
 
 export async function updateTask(db: DbHandle, id: string, patch: Partial<TaskRow>): Promise<void> {
@@ -326,14 +327,14 @@ export async function recordOp(
   taskId: string | null,
   stage: string,
   usage: { input: number; output: number },
-  opts: { modelRef?: string; durationMs?: number; ok?: boolean; summary?: string; score?: number; skills?: string[]; harness?: string; agentId?: string; extra?: Record<string, unknown> } = {},
+  opts: { modelRef?: string; durationMs?: number; ok?: boolean; summary?: string; score?: number; skills?: string[]; harness?: string; agentId?: string; sessionId?: string; extra?: Record<string, unknown> } = {},
 ): Promise<void> {
   const op = db.t.operations;
   await db.d.insert(op).values({
     task_id: taskId, stage, model_ref: opts.modelRef ?? null, input_tokens: usage.input, output_tokens: usage.output,
     duration_ms: opts.durationMs ?? null, ok: opts.ok === undefined ? null : opts.ok ? 1 : 0,
     score: opts.score === undefined ? null : Math.max(1, Math.min(5, opts.score)),
-    harness: opts.harness ?? null, agent_id: opts.agentId ?? null, summary: opts.summary?.slice(0, 2000) ?? null, created_at: new Date().toISOString(),
+    harness: opts.harness ?? null, agent_id: opts.agentId ?? null, session_id: opts.sessionId ?? null, summary: opts.summary?.slice(0, 2000) ?? null, created_at: new Date().toISOString(),
   });
   await insertEvent(db, taskId ?? 'legion', 'cost', {
     stage, usage,

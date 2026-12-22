@@ -13,8 +13,8 @@ import { startPiMcpBridge } from './pi-mcp-bridge.js';
 import { HARNESS_SPECS, harnessBinary, isNodeScriptBinary, readProjectHarnessConfig, normalizeOpenAIBaseURL } from './registry.js';
 import { isThinkingLevel, thinkingLevelMap, type ThinkingLevel } from '../thinking.js';
 
-/** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile */
-function spawnVector(harnessName: 'pi' | 'dsh', args: string[]): { cmd: string; args: string[] } {
+/** spawn 向量：JS 入口包用 node 直跑（Windows execFile 禁 .cmd），否则原样 execFile（导出＝RPC 会话驱动复用） */
+export function spawnVector(harnessName: 'pi' | 'dsh', args: string[]): { cmd: string; args: string[] } {
   const spec = HARNESS_SPECS[harnessName];
   const bin = harnessBinary(spec);
   if (!bin) throw new Error(harnessName === 'pi' ? 'Pi CLI 未安装——npm install @earendil-works/pi-coding-agent' : 'DeepSeek Harness 未安装——npm install @deepseek-ai/dsh');
@@ -22,9 +22,10 @@ function spawnVector(harnessName: 'pi' | 'dsh', args: string[]): { cmd: string; 
 }
 import { resolveKey } from '../credentials.js';
 
-const RUN_TIMEOUT_MS = 10 * 60_000; // 10 分钟
+export const RUN_TIMEOUT_MS = 10 * 60_000; // 10 分钟（导出＝RPC 会话驱动共用同一缺省）
 
-function resolveProviderKey(apiKeyEnv: string): string | undefined {
+/** 供应商真钥按引用解析（导出＝RPC 会话驱动复用同一套安全检查） */
+export function resolveProviderKey(apiKeyEnv: string): string | undefined {
   // Native environment lookup truncates at NUL; malformed names must fail before lookup.
   if (typeof apiKeyEnv !== 'string' || !apiKeyEnv || apiKeyEnv.includes('\0') || apiKeyEnv.includes('=')) {
     throw new Error('供应商 apiKeyEnv 环境变量名无效');

@@ -26,6 +26,7 @@ import { trpc, useTRPC, type Outputs } from '@/lib/trpc'
 import { useAuth } from '@/lib/auth'
 import { SubmitMaterials, type IntakeMaterial } from '@/components/intake-materials'
 import { ArtifactDownloadButton } from '@/components/artifact-download'
+import { SessionLivePanel } from '@/components/session-live-panel'
 
 export interface TaskActionTarget {
   id: string
@@ -445,6 +446,14 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   const artifactsRes = useTaskArtifacts(open && task ? task : null)
   // 文件清单：file 类产物展开后的下载按钮、进件真文件的文件名
   const filesRes = useTaskFiles(open && task ? task : null)
+  // 节点会话（丙档 3C，规格 05）：这一步的会话——最新在前取第一条；开弹窗才取一次不轮询
+  // （实况走 SessionLivePanel 里的 SSE 事件流），动作/刷新靠打开与 staleTime 过期
+  const sessionsRes = useQuery(
+    api.sessionsList.queryOptions(
+      { taskId: task?.id ?? '', kind: 'node' },
+      { enabled: open && !!task, staleTime: 10_000, retry: 0 },
+    ),
+  )
   // 最新在前（后端按 id 升序，id 倒排即可）
   const artifacts = useMemo(() => (artifactsRes.data?.artifacts ?? []).slice().sort((a, b) => b.id - a.id), [artifactsRes.data])
   // 等人单：最近一条 hold 事件（后端升序，取末条）——「在等什么」+ 按停留种类出操作
@@ -485,6 +494,9 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
   }, [open])
 
   if (!task) return null
+
+  // 这一步的会话（清单最新在前，没有就整段不渲染——老任务/非 Agent 节点没有会话）
+  const nodeSession = sessionsRes.data?.sessions?.[0]
 
   // 任一动作落库 → 该任务事件流与产物列表失效（备注/升级原因/产物下次打开即新；只有开着的观察者会重拉）
   const touchTask = () => {
@@ -625,6 +637,12 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
               <span className="self-start text-muted-foreground">{t('page.components.taskEvents.waiting')}</span>
               <div className="min-w-0 text-[13px]" data-testid="waiting-for">
                 <p className="whitespace-pre-wrap break-words">{str(hold.payload.reason)}</p>
+                {/* 被打断（丙档 3C）：继续的语义与人话提示——继续＝这一步从头重跑，也可以废弃 */}
+                {holdKind === 'interrupted' && (
+                  <p className="mt-0.5 text-xs text-muted-foreground" data-testid="interrupted-hint">
+                    {t('page.components.taskEvents.interruptedHint')}
+                  </p>
+                )}
                 {holdKind === 'custom_tool' && (
                   <div className="mt-1 space-y-1">
                     <p className="break-all font-mono text-xs font-medium">
@@ -652,6 +670,16 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
           <span>
             <EngineBadge stats={statsRes.data} offline={statsRes.isError} />
           </span>
+          {/* 这一步的会话（丙档 3C）：实况面板——运行中＝流式正文＋本轮工具＋打断/中途追加指令；
+              空闲＝状态/停止原因/用量＋可折叠最近事件；有节点会话才渲染 */}
+          {nodeSession && (
+            <>
+              <span className="self-start text-muted-foreground">{t('page.components.taskEvents.taskSession.title')}</span>
+              <div className="min-w-0">
+                <SessionLivePanel session={nodeSession} />
+              </div>
+            </>
+          )}
           {summary.mergeCommit && (
             <>
               <span className="text-muted-foreground">{t('page.components.taskEvents.mergeCommit')}</span>

@@ -37,6 +37,18 @@ ${context.slice(0, 8000)}
 用户问题：${question}`;
 }
 
+/** 聊天会话（2026-12-21 乙档，规格 05「聊天会话」）：同一个 Agent 的多轮对话。每一轮把此前的对话（用户消息与 Agent 的
+ *  最终回复，按时间）作为上下文带上，再带这一轮的问题；Agent 的人设照定义。有只读工具时可以在仓库里查，不改任何东西。 */
+export interface ChatTurn { role: 'user' | 'assistant'; text: string }
+
+export function chatPrompt(profile: HarnessProfileSpec, history: ChatTurn[], question: string): string {
+  const lines = history.slice(-40).map(t => (t.role === 'user' ? `用户：${t.text}` : `${profile.name}：${t.text}`));
+  const transcript = lines.length ? `以下是此前的对话（按时间顺序）：\n${lines.join('\n\n')}\n\n` : '';
+  return `你是 Hardesk 里的 Agent「${profile.name}」，正在和用户对话。${personaLine(profile)}
+直接回答用户，先结论后依据，篇幅贴着问题走；材料里没有的信息就说不知道，绝不编造。不要修改任何文件。
+${transcript}用户这一轮说：${question}`;
+}
+
 // —— 手搭管线：Agent 节点提示（2026-12-04）——
 // 节点就是 Agent：本步任务、工作方式、收到的产物、必须交付的产物都来自节点配置。
 

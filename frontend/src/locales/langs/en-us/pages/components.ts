@@ -86,7 +86,46 @@ const components: typeof zhComponents = {
       gate_failed: 'Gate keeps failing',
       merge_failed: 'Merge failed',
       tool_approval: 'Tool approval',
-      custom_tool: 'Tool result pending'
+      custom_tool: 'Tool result pending',
+      interrupted: 'Interrupted'
+    },
+    interruptedHint: 'Continue reruns this step from the start, or abandon',
+    // Live node session (spec 05 "interrupt & mid-run steer"): the task console's "This step's session" —
+    // streaming text, interrupt, steer, usage; event names are the vendor's, these keys are just human labels
+    taskSession: {
+      title: "This step's session",
+      running: 'Running',
+      idle: 'Idle',
+      reconnecting: 'Reconnecting',
+      rescheduling: 'Rescheduling',
+      terminated: 'Terminated',
+      stopReason: {
+        end_turn: 'Turn finished',
+        requires_action: 'Waiting for you',
+        retries_exhausted: 'Retries exhausted',
+        refusal: 'Refused'
+      },
+      usage: 'In {input} · Out {output} tokens',
+      streamPlaceholder: 'Waiting for the agent…',
+      toolCalls: 'Tool calls this turn',
+      pendingApproval: 'Approval pending',
+      interrupt: 'Interrupt',
+      interruptConfirm: 'Confirm interrupt',
+      steerPlaceholder: 'Add instructions mid-run — delivered before the next model call',
+      steerSend: 'Send',
+      sentInterrupt: 'Interrupted: the step stops and the task waits for you',
+      sentSteer: 'Instructions delivered (effective before the next model call)',
+      sendFailed: 'Send failed: {message}',
+      showEvents: 'Session events',
+      hideEvents: 'Hide session events',
+      emptyEvents: 'No events yet',
+      eventUser: 'User',
+      eventMessage: 'Agent',
+      eventThinking: 'Thinking',
+      eventToolUse: 'Tool use',
+      eventToolResult: 'Tool result',
+      eventError: 'Error',
+      eventStatus: 'Status'
     },
     toolApprove: 'Approve tool',
     toolReject: 'Refuse',

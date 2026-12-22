@@ -1,16 +1,32 @@
-// Ask an Agent page messages (en) — typed against the zh-cn module.
+// Chat-with-an-Agent page messages (en) — typed against the zh-cn module.
 import zhAsk from '../../zh-cn/pages/ask';
 
 const ask: typeof zhAsk = {
-  title: 'Ask an Agent',
+  title: 'Chat with an Agent',
+  newChat: 'New conversation',
+  conversations: 'Conversations',
+  untitled: '(Untitled)',
   fileBtn: 'File task',
-  askWho: 'Ask',
+  askWho: 'Chat with',
   pickAgent: 'Pick an Agent',
-  emptyHint: "(Empty) Pick an Agent and ask away — it answers with its own definition (model/persona/harness).",
+  reconnecting: 'Live stream not connected — history backfills automatically once it is',
+  emptyHint: 'No messages yet. Say something to start chatting — its definition (model/persona/harness) was frozen when the session was created.',
   you: 'You',
   agent: 'Agent',
-  inputPh: 'Ask something? (Enter to send)',
-  send: 'Ask',
+  thinkingLabel: 'Thinking',
+  working: 'Thinking and working…',
+  toolLine: 'Used {name}',
+  toolFailed: 'Tool failed',
+  stopRetries: 'Retries exhausted',
+  stopRefusal: 'Model refused',
+  stopAction: 'Needs your action',
+  inputPh: 'Say something — Enter to send, Shift+Enter for a new line',
+  steerHint: 'Running — what you send now is a mid-turn instruction (steer), delivered before the next model call',
+  addInstructionsPh: 'Add instructions (steer) — Enter to send, Shift+Enter for a new line',
+  interrupt: 'Interrupt',
+  send: 'Send',
+  sendFailed: 'Send failed: {message}',
+  errorRetryHint: 'Resend the last message to retry (the server writes each batch atomically — nothing half-written).',
   fileModalTitle: 'File directly (acceptance criteria must be hard: verifiable, with commands, with boundaries)',
   fileTitleLabel: 'Task title (one sentence, starts with a verb)',
   fileTitlePh: 'e.g. Add YY feature to page XX',
@@ -21,8 +37,7 @@ const ask: typeof zhAsk = {
   cancel: 'Cancel',
   fileConfirm: 'File task',
   filedToast: 'Filed {id}: {title}',
-  filedWorkflow: 'via workflow {name}',
-  agentReply: '—— {name} answered ——'
+  filedWorkflow: 'via workflow {name}'
 };
 
 export default ask;

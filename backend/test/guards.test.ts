@@ -46,26 +46,31 @@ describe('守卫①：前端只走 tRPC（登录登出除外）', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('直接 fetch 只剩登录登出（lib/identity.ts → /api/auth/*）与文件上传/下载（组件 → /api/files）', () => {
+  it('直接 fetch 只剩登录登出（lib/identity.ts → /api/auth/*）、文件上传/下载（组件 → /api/files）与会话事件（lib/session-events.ts → /api/sessions）', () => {
     // 2026-12-21 丙档：真文件的上传（multipart 流）与产物下载（blob）是二进制流，不进 tRPC——组件直打文件合同
+    // 2026-12-21 乙档：会话的实时流是 SSE、发事件是整批原子的 REST 合同，页面只经 lib/session-events.ts 这一个口
     const allowed = [
       'frontend/src/components/artifact-download.tsx',
       'frontend/src/components/intake-materials.tsx',
       'frontend/src/lib/identity.ts',
+      'frontend/src/lib/session-events.ts',
     ];
-    const fetchers = frontendFiles.filter(file => /\bfetch\s*\(|new\s+XMLHttpRequest\b/.test(code(file))).map(rel);
+    const fetchers = frontendFiles.filter(file => /\bfetch\s*\(|new\s+XMLHttpRequest\b|new\s+EventSource\b/.test(code(file))).map(rel);
     expect(fetchers.sort()).toEqual(allowed);
     const paths = [...code(path.join(frontendSrc, 'lib', 'identity.ts')).matchAll(/['"`](\/api\/[^'"`]*)['"`]/g)].map(m => m[1]);
     expect(paths.length).toBeGreaterThan(0);
     expect(paths.every(p => p.startsWith('/api/auth/')), paths.join(', ')).toBe(true);
+    const sessionPaths = [...code(path.join(frontendSrc, 'lib', 'session-events.ts')).matchAll(/['"`](\/api\/[^'"`\s]*)/g)].map(m => m[1]);
+    expect(sessionPaths.every(p => p === '/api/sessions' || p.startsWith('/api/p/')), sessionPaths.join(', ')).toBe(true);
   });
 
-  it('代码里不再出现 /api/ 路径字面量（登录登出与文件合同客户端除外）', () => {
+  it('代码里不再出现 /api/ 路径字面量（登录登出、文件合同客户端与会话事件客户端除外）', () => {
     const offenders: string[] = [];
     for (const file of frontendFiles) {
       if (rel(file) === 'frontend/src/lib/identity.ts') continue;
       if (rel(file) === 'frontend/src/components/intake-materials.tsx') continue;
       if (rel(file) === 'frontend/src/components/artifact-download.tsx') continue;
+      if (rel(file) === 'frontend/src/lib/session-events.ts') continue;
       for (const m of code(file).matchAll(/['"`](\/api\/[^'"`\s]*)/g)) offenders.push(`${rel(file)}: ${m[1]}`);
     }
     expect(offenders).toEqual([]);
@@ -87,7 +92,11 @@ describe('守卫②：后端的 /api 路由只在 serve.ts，且只有保留的 
     }
     // 认证代理 1 条 + 文件合同子应用的两个挂载点（单仓 /api、聚合 /api/p/<项目名>）+ MCP OAuth 回调 1 条
     // （2026-12-21 丙档：MCP 服务器带 OAuth 凭据——回调端点直挂 /api/mcp-oauth，不经项目子应用）
-    expect(found.sort()).toEqual(['backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/mcp-oauth', 'backend/serve.ts /api/p/${name}']);
+    // + 会话三个接口的两个挂载点（2026-12-21 乙档：列历史、发事件、SSE 实时流——流走不了 tRPC；单仓 /api/sessions、聚合 /api/p/<项目名>/sessions）
+    expect(found.sort()).toEqual([
+      'backend/serve.ts /api', 'backend/serve.ts /api/auth/*', 'backend/serve.ts /api/mcp-oauth', 'backend/serve.ts /api/p/${name}',
+      'backend/serve.ts /api/p/${name}/sessions', 'backend/serve.ts /api/sessions',
+    ]);
   });
 
   it('文件合同子应用只有 14 条：工作流 4 + hardesk.json 2 + Agent 库 5 + 文件 3', () => {

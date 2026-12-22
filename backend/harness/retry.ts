@@ -6,7 +6,7 @@
 export function retryableRunError(error: unknown): boolean | null {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   const message = error instanceof Error ? error.message : '';
-  if (code === 'BUDGET_EXCEEDED' || code === 'PI_CONFIG') return false;
+  if (code === 'BUDGET_EXCEEDED' || code === 'PI_CONFIG' || code === 'PI_ABORTED') return false; // 被人打断的运行重跑等于推翻人的决定
   if (code === 'ETIMEDOUT') return true;
   if (code === 'PI_STOP_REASON') {
     // 执行器原话里带着供应商的状态码（如「…（stopReason=error）：HTTP 402」）：只按状态码归类，不看其余内容。

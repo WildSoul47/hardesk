@@ -87,7 +87,46 @@ const components = {
       gate_failed: '闸反复失败',
       merge_failed: '合并失败',
       tool_approval: '工具待批',
-      custom_tool: '等待回传工具结果'
+      custom_tool: '等待回传工具结果',
+      interrupted: '被打断'
+    },
+    interruptedHint: '继续＝这一步从头重跑；也可以废弃',
+    // 节点会话实况（规格 05「打断与中途追加指令」）：任务台「这一步的会话」——流式正文、打断、
+    // 中途追加指令、用量；事件名是厂商的（agent.* / session.*），词条只管人话
+    taskSession: {
+      title: '这一步的会话',
+      running: '运行中',
+      idle: '空闲',
+      reconnecting: '重连中',
+      rescheduling: '重调度中',
+      terminated: '已终止',
+      stopReason: {
+        end_turn: '本轮已收口',
+        requires_action: '等你处理',
+        retries_exhausted: '重试耗尽',
+        refusal: '模型拒答'
+      },
+      usage: '输入 {input} · 输出 {output} tokens',
+      streamPlaceholder: '等待 Agent…',
+      toolCalls: '本轮工具调用',
+      pendingApproval: '待批',
+      interrupt: '打断',
+      interruptConfirm: '确认打断',
+      steerPlaceholder: '中途追加指令——下次模型请求前送达',
+      steerSend: '发送',
+      sentInterrupt: '已打断：这一步停住，任务转等人处置',
+      sentSteer: '指令已送达（下一次模型请求前生效）',
+      sendFailed: '发送失败：{message}',
+      showEvents: '会话事件',
+      hideEvents: '收起会话事件',
+      emptyEvents: '还没有事件',
+      eventUser: '用户',
+      eventMessage: 'Agent',
+      eventThinking: '思考',
+      eventToolUse: '工具调用',
+      eventToolResult: '工具结果',
+      eventError: '错误',
+      eventStatus: '状态'
     },
     toolApprove: '批准使用',
     toolReject: '拒绝',

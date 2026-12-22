@@ -18,7 +18,19 @@ const insights: typeof zhInsights = {
   colMs: 'avg time',
   colOk: 'pass rate',
   colScore: 'avg score',
-  note: 'Credits: 1 token = 1 credit on every harness (no boosted tier). Avg score = review score 1-5 (reviewers only; builders never self-score). Make tiering decisions from this table, not gut feeling.'
+  note: 'Credits: 1 token = 1 credit on every harness (no boosted tier). Avg score = review score 1-5 (reviewers only; builders never self-score). Make tiering decisions from this table, not gut feeling.',
+  // By task / workflow (spec 05 "cost rollup": sessions → tasks → workflows, via sessionsUsage)
+  byTask: {
+    title: 'By task / workflow',
+    colTask: 'Task',
+    colWorkflow: 'Workflow',
+    colSession: 'Session',
+    noTask: '(no task)',
+    noNode: '(no node name)',
+    showSessions: 'Show per-session breakdown',
+    hideSessions: 'Hide per-session breakdown',
+    empty: 'No session usage yet — run a task and it will show up here.'
+  }
 };
 
 export default insights;

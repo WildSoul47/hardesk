@@ -9,6 +9,7 @@
 // - 表定义是建表语句的对照面：backend/test/schema-parity.test.ts 在真 PG 上逐表比对列/类型/可空/索引。
 import { eq } from 'drizzle-orm';
 import { pgSchema, pgTable, text, integer, real, index, boolean, timestamp, jsonb, smallint, primaryKey, uniqueIndex } from 'drizzle-orm/pg-core';
+import type { SessionKind, SessionStatus, SessionUsage, StopReason } from '../../shared/schemas/sessions.js';
 
 /** 项目名 → schema 名（小写、非字母数字全转 _，防注入/防撞保留字） */
 export function schemaNameOf(project: string): string {
@@ -55,6 +56,9 @@ export function makeProjectSchema(schema: string) {
       archived_at: text('archived_at'),
       station: text('station'),
       workflow: text('workflow'),
+      // 冻结快照（2026-12-21 乙档，规格 05「冻结快照」）：提单那一刻按节点解析好的 Agent 定义（库引用＋节点覆盖、
+      // 钉住的技能版本）——之后改库不影响在跑的任务。形状：{ <节点名>: { agent, skills: [{ id, version }] } }
+      snapshots: jsonb('snapshots').$type<Record<string, unknown>>(),
     }, (t) => [
       index('idx_tasks_external').on(t.external_ref),
     ]),
@@ -105,6 +109,7 @@ export function makeProjectSchema(schema: string) {
       score: real('score'),
       harness: text('harness'),
       agent_id: text('agent_id'), // Agent 库里那份的 id（2026-12-21）：成本按 Agent 归账
+      session_id: text('session_id'), // 这次调用属于哪个会话（2026-12-21 乙档）：成本按会话→任务→流程→项目汇总
     }, (t) => [index('idx_operations_created').on(t.created_at)]),
     // 产物（手搭管线，2026-12-04）：按「任务 × 名称 × 版本」留存；正文存 content，file 类存 files（JSON 数组文本）
     artifacts: s.table('artifacts', {
@@ -175,6 +180,36 @@ export function makeProjectSchema(schema: string) {
       content: text('content').notNull(), // 该版本的 SKILL.md 全文
       created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     }, (t) => [uniqueIndex('idx_skill_versions').on(t.skill_id, t.version)]),
+    // 会话（2026-12-21 乙档，规格 05 §一）：把一个 Agent 放进一个运行环境里的一次实际运行。
+    // 快照冻结：创建那一刻把 Agent 配置＋运行环境配置固化进 snapshot——之后改定义不影响在跑的会话；
+    // stop_reason 只在回到 idle 时有意义（规格：停止原因只出现在 session.status_idle 事件里）；
+    // usage 是会话累计用量 { input, output, cacheRead }（span.model_request_end 逐次加、session.usage 整体设）。
+    sessions: s.table('sessions', {
+      id: text('id').primaryKey(), // 全局唯一 UUID
+      kind: text('kind').notNull().$type<SessionKind>(),
+      task_id: text('task_id'), // 节点会话归任务；聊天/建线会话为空
+      node_name: text('node_name'), // 节点会话：流程里的哪个节点
+      title: text('title').notNull().default(''),
+      snapshot: jsonb('snapshot').$type<Record<string, unknown>>().notNull(),
+      status: text('status').notNull().default('idle').$type<SessionStatus>(),
+      metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+      tools: jsonb('tools'), // 工具/MCP 覆盖（整体替换；仅 idle 可改，服务层卡状态）
+      stop_reason: jsonb('stop_reason').$type<StopReason>(),
+      usage: jsonb('usage').$type<SessionUsage>().notNull().default({ input: 0, output: 0, cacheRead: 0 }),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
+    // 会话事件（2026-12-21 乙档，规格 05 §三）：会话与外界交互的唯一通道，服务端持久化成事件历史。
+    // id 全局唯一（UUID——断线续传去重、SSE 的 last-id 都靠它）；processed_at 是客户端的续传锚点
+    // （平台自己发的事件插入即记，客户端事件等消费方标记）。
+    session_events: s.table('session_events', {
+      id: text('id').primaryKey(),
+      session_id: text('session_id').notNull(),
+      name: text('name').notNull(),
+      payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      processed_at: timestamp('processed_at', { withTimezone: true }),
+    }, (t) => [index('idx_session_events').on(t.session_id, t.created_at, t.id)]),
     // 记忆库版本记录（2026-12-21 丙档）：每次写入一条，不可变；可脱敏。
     // file_key＝这个文件在库内的稳定键（相对路径），版本号按它顺延——脱敏抹掉 path 之后编号不断链、不重号
     memory_versions: s.table('memory_versions', {
@@ -285,7 +320,8 @@ export const authSchema = {
 export const instanceSchema = { ...authSchema, ...identitySchema };
 
 const PROJECT_TABLES = ['tasks', 'events', 'ar_sessions', 'settings',
-  'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive', 'skill_versions', 'memory_versions', 'files'];
+  'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive', 'skill_versions', 'memory_versions', 'files',
+  'sessions', 'session_events'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
   'hardesk_identity', 'hardesk_membership', 'hardesk_invite'];
 /** 2026-12-20 项目化退役的三张实例级表：开库时幂等 DROP（pg.ts 引 LEGACY_PUBLIC_DDL，一次每进程） */
@@ -323,7 +359,7 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files', 'sessions', 'session_events'])} TO ${tenant};
     GRANT DELETE ON ${tables(['settings', 'mcp_server'])} TO ${tenant};
   `;
 }
@@ -340,6 +376,7 @@ export function projectDdl(schema: string): string {
       merge_commit TEXT, external_ref TEXT, archived_at TEXT, station TEXT, workflow TEXT
     );
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS merge_retries INTEGER NOT NULL DEFAULT 0; -- 存量 schema 补列（新列幂等迁移）
+    ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS snapshots JSONB; -- 冻结快照（2026-12-21 乙档）：提单那一刻按节点解析好的 Agent 定义
     CREATE INDEX IF NOT EXISTS idx_tasks_external ON ${q('tasks')}(external_ref);
     CREATE TABLE IF NOT EXISTS ${q('events')} (
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, task_id TEXT NOT NULL,
@@ -365,6 +402,7 @@ export function projectDdl(schema: string): string {
       ok INTEGER, summary TEXT, created_at TEXT NOT NULL, score REAL, harness TEXT
     );
     ALTER TABLE ${q('operations')} ADD COLUMN IF NOT EXISTS agent_id TEXT; -- 存量 schema 补列
+    ALTER TABLE ${q('operations')} ADD COLUMN IF NOT EXISTS session_id TEXT; -- 这次调用属于哪个会话（2026-12-21 乙档）
     CREATE INDEX IF NOT EXISTS idx_operations_created ON ${q('operations')}(created_at);
     CREATE TABLE IF NOT EXISTS ${q('artifacts')} (
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -406,6 +444,24 @@ export function projectDdl(schema: string): string {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS idx_memory_versions ON ${q('memory_versions')}(store, file_key, version);
+    -- 会话（2026-12-21 乙档，规格 05 §一）：定义是 Agent＋运行环境，会话是运行；CHECK 照 files 表的 kind 惯例钉住值域
+    CREATE TABLE IF NOT EXISTS ${q('sessions')} (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('node', 'chat', 'ar')),
+      task_id TEXT, node_name TEXT, title TEXT NOT NULL DEFAULT '',
+      snapshot JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle', 'running', 'rescheduling', 'terminated')),
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb, tools JSONB, stop_reason JSONB,
+      usage JSONB NOT NULL DEFAULT '{"input":0,"output":0,"cacheRead":0}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    -- 会话事件（2026-12-21 乙档，规格 05 §三）：id 全局唯一 UUID；processed_at＝续传锚点
+    CREATE TABLE IF NOT EXISTS ${q('session_events')} (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), processed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_events ON ${q('session_events')}(session_id, created_at, id);
     -- 文件（2026-12-21 丙档）：输入与产物同一个对象；task_id 为空＝已上传、还没挂到任务上（提单时才挂）
     CREATE TABLE IF NOT EXISTS ${q('files')} (
       id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL CHECK (kind IN ('input', 'output')),

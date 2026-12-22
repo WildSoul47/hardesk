@@ -19,7 +19,7 @@ export const AGENT_READ_TIMEOUT_MS = 20 * 60_000; // 只读：要在工作区里
 export type RoleRun = (
   prompt: string,
   opts: RunOpts & { timeoutMs: number },
-) => Promise<{ text: string; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }>;
+) => Promise<{ text: string; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[]; rawText?: string }>;
 
 /** 执行原语注册表 + 全局默认；Agent 定义的 harness 可逐调用覆盖 */
 export interface RoleRunnerSet {
@@ -75,7 +75,7 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
      *  执行器没跑完（超时/供应商故障）交回引擎，由它停下等人（用户不要无限循环）；节点上配了运行上限的重试次数
      *  （limits.maxRetries）时，可重试的失败由 makePicker 先自动重跑那么多次，耗尽才回到这里。 */
     /** tools＝这次放行的内置工具（执行器的工具名）：[] 不带工具；有清单＝白名单。超时按能不能改工作区分。 */
-    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }> {
+    async agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[]; rawText?: string }> {
       const { prompt, profile, cwd, tools, skillDirs, withheldTools, grantedTool, mcp } = params;
       const writes = tools.some(t => t === 'write' || t === 'edit' || t === 'bash');
       try {
@@ -84,8 +84,10 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
           timeoutMs: tools.length === 0 ? AGENT_NONE_TIMEOUT_MS : writes ? IMPL_TIMEOUT_MS : AGENT_READ_TIMEOUT_MS,
           profile, bare: tools.length === 0, tools, skillDirs, mcp,
         });
-        return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn, ...(r.notices?.length ? { notices: r.notices } : {}) };
+        return { outcome: parseDeliver(r.text), usage: r.usage, spawn: r.spawn, rawText: r.text, ...(r.notices?.length ? { notices: r.notices } : {}) };
       } catch (err) {
+        // 人打断了这次运行（会话以 end_turn 收口）：是 interrupted，不是「没跑完」——不提醒重跑，任务停下等人
+        if ((err as { code?: unknown } | null)?.code === 'PI_ABORTED') return { outcome: { kind: 'interrupted' }, usage: usageOf(err), spawn: spawnMetaOf(err) };
         return { outcome: { kind: 'failed', reason: String((err as Error)?.message || err).slice(0, 600) }, usage: usageOf(err), spawn: spawnMetaOf(err) };
       }
     },
@@ -121,6 +123,6 @@ export function makeRoles(runs: RoleRunnerSet, defaultKind: HarnessKind): Roles 
 /** 通用角色集形状（显式契约；makeRoles 产出，adapter 复用为 HarnessAdapter） */
 export interface Roles {
   /** 手搭管线 Agent 节点：执行一次，返回交付结果（deliver/ask/missing/failed 四种） */
-  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[] }>;
+  agentNode(params: { prompt: string; profile: HarnessProfileSpec; cwd: string; tools: string[]; skillDirs?: string[]; withheldTools?: { name: string }[]; grantedTool?: string | null; mcp?: McpRun }): Promise<{ outcome: DeliverOutcome; usage: { input: number; output: number }; spawn?: SpawnMeta; notices?: string[]; rawText?: string }>;
   askCard(params: { question: string; context: string; profile: HarnessProfileSpec }): Promise<{ answer: string; usage: { input: number; output: number } }>;
 }

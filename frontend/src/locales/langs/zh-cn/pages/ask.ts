@@ -1,14 +1,30 @@
-// 问 Agent 页词条。
+// 和 Agent 聊页词条（聊天会话：多轮续聊、中途追加指令、打断；进件表单词条原样保留）。
 const ask = {
-  title: '问 Agent',
+  title: '和 Agent 聊',
+  newChat: '新对话',
+  conversations: '最近对话',
+  untitled: '（未命名）',
   fileBtn: '进件',
-  askWho: '问谁',
+  askWho: '跟谁聊',
   pickAgent: '选一份 Agent',
-  emptyHint: '（空）选份 Agent，直接问——它拿自己的定义（模型/人设/执行器）答话。',
+  reconnecting: '实时流没连上——连上后自动补拉历史',
+  emptyHint: '还没有消息。说点什么，直接开聊——它的定义（模型/人设/执行器）在会话创建那一刻就冻结了。',
   you: '你',
   agent: 'Agent',
-  inputPh: '问点什么？（回车发送）',
-  send: '问',
+  thinkingLabel: '思考',
+  working: '思考与工作中…',
+  toolLine: '用了 {name}',
+  toolFailed: '工具出错',
+  stopRetries: '重试耗尽',
+  stopRefusal: '模型拒答',
+  stopAction: '等人处理',
+  inputPh: '说点什么——回车发送，Shift+回车换行',
+  steerHint: '正在执行——现在发送是中途追加指令，会在下一次模型调用前送达',
+  addInstructionsPh: '追加指令（转向）——回车发送，Shift+回车换行',
+  interrupt: '打断',
+  send: '发送',
+  sendFailed: '发送失败：{message}',
+  errorRetryHint: '重发刚才那条消息即可重试（服务端整批原子，不会写一半）。',
   fileModalTitle: '直进件（验收标准必须写硬：可验证、带命令、划边界）',
   fileTitleLabel: '任务标题（一句话，动词开头）',
   fileTitlePh: '如：给 XX 页加 YY 功能',
@@ -19,8 +35,7 @@ const ask = {
   cancel: '取消',
   fileConfirm: '进件',
   filedToast: '已进件 {id}：{title}',
-  filedWorkflow: '走工作流 {name}',
-  agentReply: '—— {name} 答 ——'
+  filedWorkflow: '走工作流 {name}'
 };
 
 export default ask;

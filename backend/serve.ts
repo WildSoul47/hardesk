@@ -40,6 +40,8 @@ import { readHardeskConfig, saveHardeskConfig } from './config-write.js';
 import { assertWorkflowDoc, listWorkflowView, readWorkflowView, saveWorkflowFile } from './workflow-files.js';
 import { getFileMeta, openFileForDownload, saveUploadedMultipartFile } from './files.js';
 import { mcpOauthRoutes } from './mcp-oauth-routes.js';
+import { sessionRoutes } from './sessions-routes.js';
+import { installSessionEventHandlers, sessionScope } from './session-runs.js';
 import { archiveLibraryAgent, getLibraryAgent, listAgentVersions, listLibraryAgents, saveLibraryAgent } from './agents-library.js';
 import { agentIdSchema, agentSaveBody } from '../shared/schemas/agentDefinition.js';
 import { dbError, type DbHandle } from './db/pg.js';
@@ -508,6 +510,23 @@ export async function createHardeskServer(opts: ServeOpts): Promise<Server> {
   // 保险箱是用户级的、不分项目，所以单仓与聚合模式都只挂这一处；必须挂在文件合同之前——合同子应用对不认识的
   // /api/ 路径回 404，挂在它后面就到不了这里。回调不读 Hardesk 会话（授权服务器重定向时带不上），只认 state。
   app.route('/api/mcp-oauth', mcpOauthRoutes());
+
+  // REST 保留——会话的三个接口（2026-12-21 乙档，规格 05）：列历史、发事件、实时流（SSE 走不了 tRPC）。
+  // 会话是项目数据：单仓挂 /api/sessions，聚合模式每项目 /api/p/<项目名>/sessions；外面包一层项目作用域——
+  // 人发的事件在这里落表后交给会话处理器（自定义工具结果回传、工具批准、聊天会话起一轮），处理器据此知道在哪个项目里干活。
+  const scopedSessionRoutes = (pcx: ProjectCtx) => {
+    const scoped = new Hono();
+    scoped.use('*', async (c, next) => sessionScope({ db: pcx.db, repoRoot: pcx.cfg.repoRoot }, next));
+    scoped.route('/', sessionRoutes(pcx, identity));
+    return scoped;
+  };
+  installSessionEventHandlers();
+  // 必须挂在文件合同之前：合同子应用对不认识的 /api/ 路径回 404，挂在它后面就到不了这里
+  if (multi) {
+    for (const [name, pcx] of projects) app.route(`/api/p/${name}/sessions`, scopedSessionRoutes(pcx));
+  } else {
+    app.route('/api/sessions', scopedSessionRoutes(projects.get('default')!));
+  }
 
   // REST 保留第 2–7 条——文件合同（工作流 4 条 + hardesk.json 2 条）。命名空间：单仓挂 /api，聚合模式每项目
   // 一个子应用挂 /api/p/<项目名>（每项目独立 db/cfg/军团）。项目清单与其余一切读写都走 tRPC。

@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { txHandle, dbError, type DbHandle } from './db/pg.js';
 /** 错误消息：先还原驱动原始错误（Drizzle 包装的消息带 SQL 与参数值），再取人话 */
 function messageOf(err: unknown): string {
@@ -23,9 +23,16 @@ import {
 } from './worktree.js';
 import { acquireMergeLease, MergeInProgressError } from './merge-lock.js';
 import { createHarness, type HarnessKind } from './harness/adapter.js';
+import { runHarness } from './harness/runner.js';
+import type { RoleRun } from './harness/roles.js';
+import { bindSession, sessionRunner } from './session-run.js';
+import { pendingUserEvents } from './sessions.js';
 import type { Roles } from './harness/roles.js';
 import { commitMemoryStores, mountMemoryStores } from './memory-stores.js';
 import { catalogOutputFiles, mountInputFiles, taskInputFiles } from './files.js';
+import { snapshotOf, type TaskSnapshots } from './snapshots.js';
+import { nodeSessionLog, stopReasonOf } from './session-log.js';
+import type { DeliverOutcome } from './harness/deliver.js';
 import { evaluateMergeTier } from './risk.js';
 import { loadSkills, modePrompt, resolveSkillMounts, type ResolvedSkillMount } from './skills.js';
 import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, humanSpecOf, stepChangesName, type WorkflowDoc } from './workflow.js';
@@ -528,8 +535,12 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
         const now = (await getTask(db, taskId))!;
         // 合并后收尾阶段（status=merged）不转施工态——收尾节点照跑，终态保持 merged
         if (now.status !== 'implementing' && now.status !== 'merged') await transitionTask(db, taskId, 'implementing');
-        // 站的是谁：内联原样、引用读库、引用并覆盖按字段整体替换。保存时查过；这里再解析一遍，防库里后来变了（归档、改版、删了）
-        const resolved = await resolveNodeAgent(db, cfg?.repoRoot ?? process.cwd(), node);
+        // 站的是谁：提单时冻结过快照就用快照（规格 05「冻结快照」——之后改库、归档、升技能都不影响在跑的任务）；
+        // 没有快照（提单早于本次施工，或提单后流程里新加了节点）才现解析：内联原样、引用读库、引用并覆盖按字段整体替换
+        const frozen = snapshotOf(now, node.name);
+        const resolved = frozen
+          ? { ok: true as const, resolved: { ref: agentSpecOf(node).agent!, agent: frozen.agent, archived: false } }
+          : await resolveNodeAgent(db, cfg?.repoRoot ?? process.cwd(), node);
         if (!resolved.ok) {
           await holdForHuman(db, taskId, 'flow_broken', `「${node.name}」的 Agent 用不了：${resolved.problems.join('；')}`, { station: node.name, problems: resolved.problems });
           result.awaitingHuman += 1;
@@ -537,29 +548,41 @@ async function processTaskDag(ctx: DagCtx, taskId: string, doc: WorkflowDoc): Pr
         }
         const agent = resolved.resolved.agent;
         const writes = agentWritesWorkspace(agent);
-        const { held } = await runAgentStep({
-          db, task: now, doc, workflow: ctx.file, node, writesWorkspace: writes,
-          run: a => adapter.runAgentNode!(a, agent),
-          missingFiles: adapter.missingPaths ? files => adapter.missingPaths!(taskId, files) : undefined,
-          before: adapter.stepBegin ? () => adapter.stepBegin!(taskId) : undefined,
-          afterDeliver: async (check, startedFrom) => {
-            const ids: number[] = [];
-            for (const a of check.artifacts) {
-              const artifactId = (await insertArtifact(db, { taskId, name: a.name, kind: a.kind, producer: node.name, content: a.content ?? null, files: a.files ?? null })).id;
-              ids.push(artifactId);
-              // file 类产物（规格 08「文件」）：Agent 写出的文件由平台编目、可下载；编目失败不影响这次交付（产物行已经在）
-              if (a.kind === 'file' && a.files?.length && adapter.catalogFiles) {
-                try { await adapter.catalogFiles(taskId, artifactId, a.files); }
-                catch (err) { await insertEvent(db, taskId, 'transition_note', { note: `产物《${a.name}》的文件没能编目（任务台里下载不到）：${messageOf(err)}` }); }
+        // 节点会话（规格 05）：开跑前建会话、置 running；收口时按执行结果定停止原因回到 idle
+        const sessionLog = nodeSessionLog(db);
+        const session = await sessionLog.start({ taskId, nodeName: node.name, title: `${task.title} · ${node.name}`, agent, skills: frozen?.skills ?? [] });
+        let step: { held: boolean; outcome: DeliverOutcome | null } = { held: true, outcome: null };
+        try {
+          step = await runAgentStep({
+            db, task: now, doc, workflow: ctx.file, node, writesWorkspace: writes, session,
+            run: a => adapter.runAgentNode!(a, agent),
+            missingFiles: adapter.missingPaths ? files => adapter.missingPaths!(taskId, files) : undefined,
+            before: adapter.stepBegin ? () => adapter.stepBegin!(taskId) : undefined,
+            afterDeliver: async (check, startedFrom) => {
+              const ids: number[] = [];
+              for (const a of check.artifacts) {
+                const artifactId = (await insertArtifact(db, { taskId, name: a.name, kind: a.kind, producer: node.name, content: a.content ?? null, files: a.files ?? null })).id;
+                ids.push(artifactId);
+                // file 类产物（规格 08「文件」）：Agent 写出的文件由平台编目、可下载；编目失败不影响这次交付（产物行已经在）
+                if (a.kind === 'file' && a.files?.length && adapter.catalogFiles) {
+                  try { await adapter.catalogFiles(taskId, artifactId, a.files); }
+                  catch (err) { await insertEvent(db, taskId, 'transition_note', { note: `产物《${a.name}》的文件没能编目（任务台里下载不到）：${messageOf(err)}` }); }
+                }
               }
-            }
-            if (writes && adapter.stepEnd) {
-              const diff = await adapter.stepEnd(taskId, startedFrom, `${task.title.slice(0, 60)}（${node.name}）`);
-              if (diff) ids.push((await insertArtifact(db, { taskId, name: stepChangesName(node.name), kind: 'diff', producer: node.name, content: diff.slice(0, STEP_DIFF_MAX) })).id);
-            }
-            return ids;
-          },
-        });
+              if (writes && adapter.stepEnd) {
+                const diff = await adapter.stepEnd(taskId, startedFrom, `${task.title.slice(0, 60)}（${node.name}）`);
+                if (diff) ids.push((await insertArtifact(db, { taskId, name: stepChangesName(node.name), kind: 'diff', producer: node.name, content: diff.slice(0, STEP_DIFF_MAX) })).id);
+              }
+              return ids;
+            },
+          });
+        } finally {
+          // 会话一定要收口（这一步抛了异常也不例外）：带执行结果的停止原因，没跑完／没法开跑另记一条 session.error
+          const outcome = step?.outcome ?? null;
+          const failed = outcome && (outcome.kind === 'failed' || outcome.kind === 'blocked') ? (outcome as { reason: string }).reason : undefined;
+          await sessionLog.finish(session, stopReasonOf(outcome), failed);
+        }
+        const { held } = step;
         if (held) { result.awaitingHuman += 1; return; }
         result.transitions += 1;
         result.log.push(`#${taskId.slice(0, 8)} Agent 节点「${node.name}」已交付`);
@@ -844,7 +867,21 @@ export interface RealAdapterOpts {
 
 /** 生产适配器：harness 层（可插拔：pi / dsh 双轨）。 */
 export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOpts): EngineAdapter {
-  const roles = injected ?? createHarness(harness ?? 'pi', { repoRoot: cfg.repoRoot });
+  // 今天的执行器（json 模式，一次性）：没绑会话的调用照旧走它
+  const baseRunner: RoleRun = async (prompt, opts) => {
+    const r = await runHarness({ ...opts, repoRoot: cfg.repoRoot }, prompt);
+    return { text: r.text, usage: r.usage, ...(r.spawn ? { spawn: r.spawn } : {}), ...(r.notices?.length ? { notices: r.notices } : {}) };
+  };
+  // 绑了会话的调用（节点会话，规格 05）走 RPC 会话：事件流进会话、可打断、可中途追加指令
+  const roles = injected ?? createHarness(harness ?? 'pi', {
+    repoRoot: cfg.repoRoot,
+    run: sessionRunner({
+      db, base: baseRunner, emitFinal: false,
+      // worker 进程读人发的事件：这次运行开始之后写入的、还没人消费的（已消费过的不会被取走第二次）
+      listUserEvents: (sessionId, sinceIso) => pendingUserEvents(db, sessionId, { sinceIso }),
+      markProcessed: async eventId => { await db.d.update(db.t.session_events).set({ processed_at: new Date() }).where(eq(db.t.session_events.id, eventId)); },
+    }),
+  });
   // 台账轨道盖章 + 本节点技能 id 显形
   const track = harness ?? 'pi';
   const rec = (taskId: string | null, stage: string, usage: { input: number; output: number }, opts: Parameters<typeof recordOp>[4] = {}) =>
@@ -951,7 +988,8 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
         customTools, toolResults: args.toolResults, inputFiles: mountedInputs,
       });
       const t0 = Date.now();
-      const r = await roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools: allowed, skillDirs, withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool, mcp });
+      // 绑着这一步的会话调执行器（没绑就照旧）：运行中的事件经会话句柄进事件流；人发的打断／追加指令从会话事件表读到
+      const r = await bindSession(args.session ?? null, () => roles.agentNode({ prompt, profile: agentProfileOf(node.name, agent), cwd, tools: allowed, skillDirs, withheldTools: [...withheld, ...withheldMcp], grantedTool: args.grantedTool, mcp }));
       let o = r.outcome;
       // 模型点了定义里没有的自定义工具：不让它空等——按提问停下，把可选的工具名告诉人，由人决定怎么继续
       const called = o.kind === 'custom_tool' ? o.tool : null;
@@ -959,6 +997,22 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
         o = { kind: 'ask', question: `我要调用的自定义工具「${called}」不在我的定义里（我有：${customTools.map(t => t.name).join('、') || '无'}）——请确认该用哪个，或让我直接交付` };
       }
       for (const notice of r.notices ?? []) await insertEvent(db, args.taskId, 'transition_note', { note: notice });
+      // 会话里把这一轮的结果记成人话（规格 05）：交付＝摘要；提问＝问题；申请工具／发起自定义工具调用另记对应的 agent.* 事件；
+      // 没交付块＝把执行器最后那条原样记下（让人看到它说了什么）。被打断、没跑完、没法开跑：会话收口时另记 session.error。
+      if (args.session) {
+        try {
+          // 没有事件流的执行器（dsh、假执行器）：把这一轮的总用量补记一条，会话的累计用量才对（事件流记过就不补）
+          if (!args.session.spansEmitted) await args.session.emit('span.model_request_end', { usage: { input: r.usage.input, output: r.usage.output } });
+          if (o.kind === 'custom_tool') await args.session.emit('agent.custom_tool_use', { tool: o.tool, input: o.input });
+          if (o.kind === 'ask_tool') await args.session.emit('agent.tool_use', { id: `pending:${o.tool}`, name: o.tool, input: null });
+          const said = o.kind === 'deliver' ? o.summary || `交付：${o.artifacts.map(a => a.name).join('、')}`
+            : o.kind === 'ask' ? o.question
+            : o.kind === 'ask_tool' ? `申请使用工具「${o.tool}」：${o.reason || '（没说原因）'}`
+            : o.kind === 'custom_tool' ? `请求执行自定义工具「${o.tool}」`
+            : o.kind === 'missing' ? (r.rawText ?? '') : '';
+          if (said.trim()) await args.session.emit('agent.message', { text: said.trim(), delta: false });
+        } catch (err) { await insertEvent(db, args.taskId, 'transition_note', { note: `会话事件没记上：${messageOf(err)}` }); }
+      }
       // 记忆库写回：这一轮正常收口（交付、提问、申请工具、没交付块）之后，把可写挂载里新增或有变的文件写回项目库并记版本；
       // 执行器没跑完（超时、供应商故障）不写回——进程可能半路被掐，文件写没写完说不清。只读挂载从不写回。
       if (agent.memory.some(m => m.access === 'read_write') && o.kind !== 'failed') {
@@ -975,6 +1029,7 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
           : o.kind === 'custom_tool' ? `${node.name} 请求执行自定义工具：${o.tool}`
           : `${node.name}：${o.kind === 'failed' || o.kind === 'blocked' ? o.reason.slice(0, 300) : o.kind}`,
         extra: { station: node.name, agent: agent.id },
+        sessionId: args.session?.id,
       });
       // 输入文件只在这一步里可见：撤掉工作区里的 inputs/（原件在项目文件库），任务分支里不会出现材料的副本
       return { outcome: o, usage: r.usage };
@@ -1136,13 +1191,16 @@ export async function retryTaskMerge(db: DbHandle, cfg: RepoConfig, taskId: stri
 }
 
 /** workflow：提单时点名的流程文件名（手搭管线的入口；必填） */
-/** materials：提单时附带的文本材料（已过 parseIntakeMaterials）。任何任务一创建就自带「任务单」这份产物。 */
-export async function createTask(db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null, materials: IntakeMaterial[] = []): Promise<TaskRow> {
+/** materials：提单时附带的材料（文本或真文件，已过 parseIntakeMaterials）。任何任务一创建就自带「任务单」这份产物。 */
+/** snapshots：冻结快照（规格 05）——提单那一刻按节点解析好的 Agent 定义；调用方用 snapshotWorkflowAgents 算好传进来。
+ *  之后改库不影响这个任务。不传＝没有快照（旧调用点），运行时照旧现解析。 */
+export async function createTask(db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null, materials: IntakeMaterial[] = [], snapshots?: TaskSnapshots): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
   await db.d.insert(db.t.tasks).values({
     id, title, acceptance_criteria: acceptanceCriteria, status: 'intake', retries: 0,
     created_at: now, updated_at: now, workflow: workflow ?? null,
+    ...(snapshots ? { snapshots: snapshots as unknown as Record<string, unknown> } : {}),
   });
   await writeIntakeArtifacts(db, id, title, acceptanceCriteria, materials);
   return (await getTask(db, id))!;

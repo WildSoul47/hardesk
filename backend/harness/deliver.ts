@@ -17,6 +17,7 @@ export type DeliverOutcome =
   | { kind: 'custom_tool'; tool: string; input: Record<string, unknown> } // 发起一次自定义工具调用（等人执行并回传结果后这一步重跑）
   | { kind: 'missing' } // 最终消息里没有交付块
   | { kind: 'failed'; reason: string } // 执行器没跑完（超时、供应商故障等）
+  | { kind: 'interrupted' } // 人打断了这一步（会话以 end_turn 收口；任务停下等人决定继续还是废弃）
   | { kind: 'blocked'; reason: string }; // 这一步根本没法开跑（引用的技能／记忆库／MCP 有问题）——引擎停下等人去修
 
 export const DELIVER_TAG = 'hardesk-deliver';

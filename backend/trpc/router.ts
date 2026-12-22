@@ -13,6 +13,7 @@ import { memoryProcedures } from './routers/memory.js';
 import { filesProcedures } from './routers/files.js';
 import { vaultProcedures } from './routers/vault.js';
 import { mcpAuthProcedures } from './routers/mcp.js';
+import { sessionsProcedures } from './routers/sessions.js';
 
 export type { TrpcDeps, JudgeActor, FailData } from './base.js';
 export { FailCause, fail } from './base.js';
@@ -30,6 +31,7 @@ export function buildAppRouter(deps: TrpcDeps) {
     ...filesProcedures(core),
     ...vaultProcedures(core),
     ...mcpAuthProcedures(core),
+    ...sessionsProcedures(core),
   });
 }
 

@@ -105,7 +105,7 @@ describe('表定义对账：Drizzle 表定义 == 建表语句建出来的表', (
   let db: PgDb;
   afterAll(async () => { await shutdownPool(); });
 
-  it('项目 schema：十四张表的列（名/类型/可空/顺序）与索引逐一对应；建表语句里的表都有定义', async () => {
+  it('项目 schema：十六张表的列（名/类型/可空/顺序）与索引逐一对应；建表语句里的表都有定义', async () => {
     db = await openPg(':memory:');
     const expected = Object.values(db.t).map(fromDrizzle);
     const actual = await readSchema(db.d, db.schema);

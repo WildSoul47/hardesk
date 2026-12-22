@@ -32,7 +32,8 @@ export type HoldKind =
   | 'input_missing' // 要接收的产物还没人交
   | 'command_missing' // 脚本节点选的命令没有登记
   | 'tool_approval' // Agent 申请使用一个没放行的工具（always_ask），等人批准或拒绝
-  | 'custom_tool'; // Agent 发起一次自定义工具调用，等人执行并回传结果
+  | 'custom_tool' // Agent 发起一次自定义工具调用，等人执行并回传结果
+  | 'interrupted'; // 人打断了正在跑的这一步（会话回到空闲）：等人决定继续（这一步重跑）还是废弃
 
 /** 通用节点类型：停在它们上面的任务，「继续」时留在原节点（老开发线的节点照旧回施工） */
 export const GENERIC_NODES = new Set<string>([AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]);
@@ -56,6 +57,18 @@ export interface NodeInput {
   files: string[] | null;
 }
 
+/** 节点会话的句柄（2026-12-21 乙档，规格 05「会话」）：引擎在 Agent 节点开跑前建一个会话（冻结这次的 Agent 定义），
+ *  把它交给适配器——运行中的「平台→客户端」事件（agent.message／agent.thinking／agent.tool_use…）经它记进会话事件流；
+ *  适配器把运行中的句柄登记进会话运行登记表，人发的 user.interrupt／user.message 才找得到这个正在跑的进程。 */
+export interface SessionHandle {
+  id: string;
+  /** 记一条「平台→客户端」事件；返回事件行 */
+  emit: (name: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** 这次运行里执行器的事件流有没有记过「单次模型请求的用量」（span.model_request_end）：没有事件流的执行器（dsh、假执行器）
+   *  由适配器在收口时把这一轮的总用量补记一条，会话的累计用量才对；记过就不补（不重复计） */
+  spansEmitted?: boolean;
+}
+
 export interface AgentNodeArgs {
   taskId: string;
   title: string;
@@ -70,6 +83,7 @@ export interface AgentNodeArgs {
   reminder: string | null; // 上一次没交齐时提醒的话
   grantedTool: string | null; // 人刚批准的这一步可用的那一个工具（只这一步有效；没有＝null）
   toolResults: NodeInput[]; // 人回传的自定义工具执行结果（自这个节点上一次交付以来）
+  session?: SessionHandle | null; // 这一步的节点会话（缺省／假适配器／旧调用点＝null：不记会话事件）
 }
 
 export interface AgentNodeRun {
@@ -303,8 +317,13 @@ export async function runAgentStep(args: {
   before?: () => Promise<string | null>;
   /** 交齐后由调用方落产物、提交改动；返回要作为返工证据带下去的产物 id */
   afterDeliver: (check: Extract<DeliverCheck, { ok: true }>, startedFrom: string | null) => Promise<number[]>;
-}): Promise<{ held: boolean }> {
+  /** 这一步的节点会话（规格 05）：有就交给适配器记会话事件；缺省＝没有（旧调用点、假适配器） */
+  session?: SessionHandle | null;
+}): Promise<{ held: boolean; outcome: DeliverOutcome | null }> {
+  /** 停下等人的那几次都带上「执行器最后一次交回的结果」（引擎据此给这一步的会话定停止原因）；缺输入时执行器没跑＝null */
+  const stopped = (outcome: DeliverOutcome | null): { held: boolean; outcome: DeliverOutcome | null } => ({ held: true, outcome });
   const { db, task, doc, workflow, node, run, missingFiles, before, afterDeliver, writesWorkspace } = args;
+  const session = args.session ?? null;
   const taskId = task.id;
   const spec = agentSpecOf(node);
   const outlets = outletsOf(doc, node);
@@ -319,7 +338,7 @@ export async function runAgentStep(args: {
     if (lostArtifacts.length) parts.push(`要接收的产物还没有人交：${lost(lostArtifacts)}——流程可能没有经过交付它们的节点，请在画布上检查连线`);
     if (lostMaterials.length) parts.push(`提单时没有附带材料：${lost(lostMaterials)}——在任务页「补交材料」后会从这一点继续`);
     await holdForHuman(db, taskId, 'input_missing', `「${node.name}」${parts.join('；')}。`, { station: node.name, missing, missingMaterials: lostMaterials });
-    return { held: true };
+    return stopped(null);
   }
   const rework = await pendingRework(db, taskId, node.name);
   const humanNotes = await pendingHumanNotes(db, taskId, node.name);
@@ -330,33 +349,38 @@ export async function runAgentStep(args: {
   const toolResults = await pendingToolResults(db, taskId, node.name);
   let reminder: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder, grantedTool, toolResults });
+    const r = await run({ taskId, title: task.title, acceptanceCriteria: task.acceptance_criteria, workflow, outlets: outlets.map(o => o.label), node, inputs, rework, humanNotes, previous, reminder, grantedTool, toolResults, session });
     const o = r.outcome;
     if (o.kind === 'failed') {
       await holdForHuman(db, taskId, 'run_failed', `「${node.name}」没有跑完：${o.reason}`, { station: node.name });
-      return { held: true };
+      return stopped(o);
+    }
+    // 人打断了这一步：不提醒重跑、不当「没跑完」——停下等人决定（继续＝这一步从头重跑，或废弃）
+    if (o.kind === 'interrupted') {
+      await holdForHuman(db, taskId, 'interrupted', `「${node.name}」被人打断，这一步没有做完`, { station: node.name });
+      return stopped(o);
     }
     // 这一步根本没法开跑（引用的技能版本、记忆库、MCP 有问题）：属于「流程或引用出了问题」，人去修了再点「继续」
     if (o.kind === 'blocked') {
       await holdForHuman(db, taskId, 'flow_broken', `「${node.name}」没法开跑：${o.reason}`, { station: node.name });
-      return { held: true };
+      return stopped(o);
     }
     if (o.kind === 'ask') {
       await holdForHuman(db, taskId, 'ask', `「${node.name}」要问你：${o.question}`, { station: node.name, question: o.question });
-      return { held: true };
+      return stopped(o);
     }
     if (o.kind === 'ask_tool') {
       await holdForHuman(db, taskId, 'tool_approval', `「${node.name}」申请使用工具「${o.tool}」：${o.reason || '（没说原因）'}`, { station: node.name, tool: o.tool, reason: o.reason });
-      return { held: true };
+      return stopped(o);
     }
     if (o.kind === 'custom_tool') {
       await holdForHuman(db, taskId, 'custom_tool', `「${node.name}」请求执行自定义工具「${o.tool}」——执行后把结果回传，它带着结果继续`, { station: node.name, tool: o.tool, input: o.input });
-      return { held: true };
+      return stopped(o);
     }
     if (o.kind === 'missing') {
       if (attempt === 1) { reminder = '上一条消息里没有交付块。请按「怎么结束这一步」的格式重新交付。'; continue; }
       await holdForHuman(db, taskId, 'deliver', `「${node.name}」跑完了，但没有交付（最后一条消息里没有交付块）；提醒过一次仍然没有`, { station: node.name });
-      return { held: true };
+      return stopped(o);
     }
     const files = o.artifacts.flatMap(a => a.files ?? []);
     const absent = new Set(missingFiles && files.length ? await missingFiles(files) : []);
@@ -364,14 +388,14 @@ export async function runAgentStep(args: {
     if (!check.ok) {
       if (attempt === 1) { reminder = `上一次交付不合格：\n${check.problems.map(p => `- ${p}`).join('\n')}\n请补齐后重新交付。`; continue; }
       await holdForHuman(db, taskId, 'deliver', `「${node.name}」交付不齐（提醒过一次）：${check.problems.join('；')}`, { station: node.name, problems: check.problems });
-      return { held: true };
+      return stopped(o);
     }
     const evidence = await afterDeliver(check, startedFrom);
     const outlet = outlets[check.outletIndex];
     const held = await followOutlet(db, taskId, doc, node, check.outletIndex, outlet?.kind === 'reject' ? 'reject' : 'flow', evidence);
-    return { held };
+    return { held, outcome: o };
   }
-  return { held: true };
+  return stopped(null);
 }
 
 /** 脚本节点：跑一条登记的命令，交付日志，走通过／失败出口（失败时日志随驳回带给对方） */
