@@ -4,13 +4,13 @@ sidebar_label: 02 Agent
 sidebar_position: 2
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled item by item with the project owner in the question-by-question review on 2026-12-19). Before implementation, this spec set is the design premise; for current terminology, see [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md) in the repo root.
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped 2026-12-20, tier A shipped 2026-12-21, tiers B and C shipped 2026-12-21, tier D shipped 2026-12-22.** Everything in this chapter is live; for step-by-step UI walkthroughs see [09](09-walkthrough.md).
 >
 > This chapter covers the agent definition itself: what it is, which thirteen fields it has, how to save it to the library, versioning and the lifecycle, and how to reference it from nodes. The details inside the fields (model, harness, mode, tools, skills, memory mounts, limits) belong to [chapter 03](03-model-harness-mode-tools.md); the workflow wiring on nodes (task for this step, receiving and delivering artifacts, outlets, connections) belongs to [chapter 04](04-workflow.md) — this chapter only links there and does not expand on it.
 
 ## 1. Definition
 
-Same as Zhipu: **an agent is a reusable, versioned configuration** that defines the agent's role and capabilities — the model, the system prompt, tools, MCP, and skills bundled together. Hardesk adds four more things to the same bundle: the harness, the mode, memory mounts (`memory`), and limits (`limits`).
+Same as Zhipu: **an agent is a reusable, versioned configuration** that defines the agent's role and capabilities — the model, the system prompt, tools, MCP, and skills bundled together. Hardesk adds four more things to the same bundle: the harness, the mode, memory mounts (`memory`), and run limits (`limits`).
 
 "Who you are" and "what to do this time" are kept separate:
 
@@ -20,7 +20,7 @@ Same as Zhipu: **an agent is a reusable, versioned configuration** that defines 
 
 ## 2. Inline, library, reference
 
-By default an agent is **inline** in the node. To reuse it, "save as an agent" to put it into the library. Once it is in the library, other nodes can reference it. All three forms shipped with tier A (2026-12-21): the library lives at `agents/<id>.json` at the project root, and every version keeps a full snapshot in the project database.
+By default an agent is **inline** in the node. To reuse it, "save as an agent" puts it into the library. Once it is in the library, other nodes can reference it. All three forms shipped with tier A (2026-12-21): the library lives at `agents/<id>.json` at the project root, and every version keeps a full snapshot (`agent_versions`) in the project database.
 
 | Form | What it is | Where it is stored | Identity |
 |---|---|---|---|
@@ -28,7 +28,7 @@ By default an agent is **inline** in the node. To reuse it, "save as an agent" t
 | In the library | "Save as an agent": give it a name, with a version | `agents/<id>.json` at the project root | `id` plus the display name `name` |
 | Reference | The node points at a definition in the library; individual fields can be overridden in place | Not stored separately; points at `agents/<id>.json` | Uses `id` |
 
-Inline and library differ only in how the configuration is stored; the same configuration means the same thing either way. The library additionally gives it an identity and a version.
+Inline and library differ only in how the configuration is stored; the same configuration means the same thing either way. The library additionally gives it an identity and a version. **The file is the source of truth**: the version increments only when the content truly changes (no change, no new version), full snapshots of older versions are recorded in the project database, and archiving is a flag in the database (the library file stays).
 
 ## 3. Field table (thirteen fields)
 
@@ -41,14 +41,14 @@ Inline and library differ only in how the configuration is stored; the same conf
 | `model` | The model and its parameters | `{id, effort, params}`; `id` is an open string | Same shape as Zhipu (`{id, effort, speed}`), with two changes: adds `params` (Hardesk-only) and does not list `speed` separately (parameters to pass go through `params`). Zhipu only covers the GLM family; Hardesk has no vendor restriction |
 | `harness` | The harness | `pi` / `dsh` (deepseek-harness) | Hardesk-only (Zhipu runs execution on its platform; no such field) |
 | `mode` | The mode, the main knob | `auto` / `plan` / `ask` / `implement` | Hardesk-only; tool presets follow it (see chapter 03) |
-| `tools` | Three kinds of tool entries, all in this one array | Built-in (with presets, usually derived from `mode`), MCP (references the project's registrations), custom | Same three-way structure as Zhipu. Different: no separate `mcp_servers` field — MCP servers are registered at the project layer (see [chapter 06](06-project.md)). Custom entries are not implemented yet (tier C) |
+| `tools` | Three kinds of tool entries, all in this one array | Built-in (with presets, usually derived from `mode`), MCP (references the project's registrations), custom | Same three-way structure as Zhipu. Different: no separate `mcp_servers` field — MCP servers are registered at the project layer (see [chapter 06](06-project.md)); custom entries shipped with tier C (see chapter 03) |
 | `system` | The system prompt: "who you are and how you work" | A string | Same as Zhipu (Hardesk currently calls it `systemPrompt`; a rename, not a change of meaning) |
 | `skills` | Skill mounts | `[{id, version?, mode?}]` | Zhipu uses `{type, skill_id, version}`; Hardesk merges that into `{id, version?, mode?}` and adds `mode`, which sets how the skill binds (Hardesk-only) |
-| `memory` | Memory store mount declaration: which stores to mount, and whether read-only or read-write (a Hardesk-only place for this field) | `[{store, access}]`, where `access` is `read_only` / `read_write` | Different: Zhipu puts mounts in the resources of session creation; Hardesk puts them on the agent definition. The stores themselves are created at the project layer (see [chapter 06](06-project.md)). Not implemented yet (tier C) |
-| `limits` | Budget, retries | An object | Hardesk-only; Zhipu has none (the session `budget` is always null). Not implemented yet (tier B) |
+| `memory` | Memory store mount declaration: which stores to mount, and whether read-only or read-write (a Hardesk-only place for this field) | `[{store, access, instructions?}]`, where `access` is `read_only` / `read_write` | Different: Zhipu puts mounts in the resources of session creation; Hardesk puts them on the agent definition. The stores themselves are created at the project layer (see [chapter 06](06-project.md)) |
+| `limits` | Run limits: usage and retries | `{maxCredits?, maxRetries?}`; both may be omitted | Hardesk-only; Zhipu has none (the session `budget` is always null) |
 | `version` | Version number | An integer, starting at 1 | Same as Zhipu: +1 only when the content truly changes |
 
-`model.effort` is called **reasoning effort** (`effort`; the UI originally called it "thinking effort"). The details of the `model`, `harness`, `mode`, `tools`, `skills`, `memory`, and `limits` groups are in [chapter 03](03-model-harness-mode-tools.md).
+`model.effort` is called **reasoning effort** (`effort`; the UI label is "推理强度（effort）"). The details of the `model`, `harness`, `mode`, `tools`, `skills`, `memory`, and `limits` groups are in [chapter 03](03-model-harness-mode-tools.md).
 
 ## 4. Complete example
 
@@ -73,7 +73,7 @@ Inline and library differ only in how the configuration is stored; the same conf
   "skills":  [ { "id": "linux-driver", "version": "latest" } ],
   "memory":  [ { "store": "kernel-notes", "access": "read_write" } ],
 
-  "limits":  { },                                             // Budget, retries; tier B
+  "limits":  { "maxCredits": 200000, "maxRetries": 2 },       // Usage cap per invocation, auto-rerun count; both optional
   "version": 3
 }
 ```
@@ -82,11 +82,12 @@ Inline and library differ only in how the configuration is stored; the same conf
 
 Implemented (2026-12-21). Same as Zhipu, with the differences noted:
 
-- **Storage**: a versioned agent is stored at `agents/<id>.json` in the project root; full snapshots of older versions are recorded in the database, used to pin versions and for later evaluation comparisons (evaluation is tier D; see [chapter 08](08-roadmap.md)). **The file is the truth**: a file edited outside the save path is recorded as a new version when it is loaded.
-- **Versioning**: `version` starts at 1, and **it increments only when the content truly changes**; if the submitted result is exactly identical to the current version, no new version is created (the same as Zhipu's "no-change detection").
+- **Storage**: a versioned agent is stored at `agents/<id>.json` in the project root; full snapshots of older versions are recorded in the database (`agent_versions`), used to pin versions and for later evaluation comparisons (evaluation shipped with tier D; see [chapter 08](08-roadmap.md)). **The file is the truth**: a file edited outside the save path is recorded as a new version when it is loaded.
+- **Versioning**: `version` starts at 1, and **it increments only when the content truly changes**; if the submitted result is exactly identical to the current version, no new version is created (the same as Zhipu's "no-change detection"). Saves carry `expectedVersion` to guard against overwriting.
 - **Updates**: omitted fields stay untouched; scalars are replaced wholesale; arrays are replaced wholesale; `metadata` merges by key. Passing the current `version` with an update guards against overwriting — if someone else changed it in the meantime, the update is rejected (Zhipu returns 409 for the same semantics).
 - **Version history**: it can be listed; each entry is a complete configuration snapshot of that version (same as Zhipu).
-- **Archiving**: archiving is a flag in the database. Once archived, the agent is read-only; new sessions can no longer reference it, and existing sessions keep running. The operation is idempotent. The `status` field (active / retired) on the old agent cards is folded into archiving.
+- **Archiving**: archiving is a flag in the database; the library file stays. Once archived, the agent is read-only; new sessions can no longer reference it, and existing sessions keep running. The operation is idempotent. The `status` field (active / retired) on the old agent cards is folded into archiving.
+- **Archive blocking**: if a referenced agent is archived, the nodes that reference it are flagged red and filing is blocked.
 - **Anonymous inline**: not stored separately and has no version; it travels with the workflow file.
 
 ## 6. Three ways to reference an agent from a node
@@ -99,7 +100,7 @@ The node's `agent` field takes one of three reference forms. `inline` is the thi
 { "agent": { "type": "inline", "name": "Kernel", "model": { "id": "glm-5.4", "effort": "low" }, "harness": "pi", "mode": "auto", "tools": [ … ], "system": "…" } }
 ```
 
-This node carries its own complete definition: anonymous, behaves exactly as it does today, does not enter the library, and has no version.
+This node carries its own complete definition: anonymous, does not enter the library, and has no version.
 
 > **Note:** The anonymous `inline` agent has no version and does not enter the library. To pin a version or let other nodes reuse it, "save as an agent" into the library.
 
@@ -125,17 +126,17 @@ Changes a few fields for **this node only**, without touching the library. The r
 
 ```mermaid
 flowchart LR
-    I["inline"] -.->|"anonymous, not in the library"| F["frozen into a session snapshot when the task is filed"]
+    I["inline"] -.->|"anonymous, not in the library"| F["frozen into the task snapshot when the task is filed"]
     A["agent reference"] --> L["agents/〈id〉.json in the library, with version snapshots"]
     O["agent_with_overrides (reference with overrides)"] --> L
     L -->|"pin a version or follow the latest"| F
 ```
 
-Figure: how the three forms reach the session snapshot. Reference and reference with overrides resolve through the definition and version snapshots in the library; inline is anonymous and goes there directly. Everything freezes at the moment a task is filed (snapshot freezing is not implemented yet; tier B).
+Figure: how the three forms reach the task snapshot. Reference and reference with overrides resolve through the definition and version snapshots in the library; inline is anonymous and goes there directly. Everything freezes at the moment a task is filed.
 
 Two runtime rules:
 
-- **Snapshot freezing**: at the moment a task is filed, the resolved result is frozen into a snapshot; any later change to the library does not affect tasks that are already running. Not implemented yet (tier B).
+- **Frozen snapshot**: at the moment a task is filed, the resolved agent definition of every agent node in the workflow (library reference ⊕ node overrides, pinned version) and the resolved version of every skill are frozen into the task; later changes to the library, archives, or skill upgrades do not affect tasks already running (shipped with tier B, 2026-12-21).
 - **Archive blocking**: if a referenced agent is archived, the node is flagged red and filing is blocked.
 
 ## 7. Dropped and no longer separate
