@@ -9,6 +9,7 @@ const agents: typeof zhAgents = {
   emptyNoProvider: 'No model provider is configured for this project: new agents cannot be saved. Add a provider and models under Settings → Models first.',
   emptyNoProviderLink: 'Go to Settings → Models',
   clickHint: 'Click a card to edit',
+  evalEntry: 'Evaluate',
   card: {
     version: 'v{n}',
     archived: 'Archived',
