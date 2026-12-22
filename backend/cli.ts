@@ -29,6 +29,7 @@ import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoo
 import { pmReport, statsOverviewLine, tasksBoardLines, projectSummary } from './report.js';
 import { startServe, fullId as fullIdOf } from './serve.js';
 import { addWorkspace, listWorkspaces, removeWorkspace } from './workspace.js';
+import { tickSchedules } from './schedules.js';
 import { parseKnowledge, searchKnowledge } from './knowledge.js';
 import { loadLedger, snapshotListeners, classifyPort, safeKillPort, executeKillPid } from './ports.js';
 import { runDoctorChecks, renderDoctorLine, exitCodeFor } from './doctor.js';
@@ -332,6 +333,9 @@ async function main(): Promise<void> {
         const next = await resolveCfg(cfg.repoRoot);
         const r = await engineTick(db, realAdapter(next), next.policy, { repoRoot: cfg.repoRoot });
         for (const l of r.log) console.log(`[tick] ${l}`);
+        // 定时任务（2026-12-22 丁档，规格 08）：调度就挂在这个常驻循环里——每拍看一次有没有到点的
+        const sched = await tickSchedules({ db, repoRoot: cfg.repoRoot });
+        for (const id of sched.triggered) console.log(`[tick] 定时任务触发 ${id.slice(0, 8)}`);
         const rep = await pmReport(db);
         if (rep.hasAlerts) console.log(`[汇报] ${rep.render().split('\n').slice(0, 6).join('\n[汇报] ')}`);
       } catch (err) {

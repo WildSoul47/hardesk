@@ -14,6 +14,11 @@ import { filesProcedures } from './routers/files.js';
 import { vaultProcedures } from './routers/vault.js';
 import { mcpAuthProcedures } from './routers/mcp.js';
 import { sessionsProcedures } from './routers/sessions.js';
+import { outcomeProcedures } from './routers/outcome.js';
+import { evalsProcedures } from './routers/evals.js';
+import { schedulesProcedures } from './routers/schedules.js';
+import { webhooksProcedures } from './routers/webhooks.js';
+import { channelsProcedures } from './routers/channels.js';
 
 export type { TrpcDeps, JudgeActor, FailData } from './base.js';
 export { FailCause, fail } from './base.js';
@@ -32,6 +37,12 @@ export function buildAppRouter(deps: TrpcDeps) {
     ...vaultProcedures(core),
     ...mcpAuthProcedures(core),
     ...sessionsProcedures(core),
+    // 丁档（2026-12-22）：验收目标、评测与自迭代、定时任务、Webhook 通知、渠道连接
+    ...outcomeProcedures(core),
+    ...evalsProcedures(core),
+    ...schedulesProcedures(core),
+    ...webhooksProcedures(core),
+    ...channelsProcedures(core),
   });
 }
 

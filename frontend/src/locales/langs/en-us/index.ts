@@ -16,6 +16,12 @@ import components from './pages/components';
 import auth from './pages/auth';
 import files from './pages/files';
 import mcpAuth from './pages/mcpAuth';
+// Tier D (2026-12-22): one module each for outcome, evals, schedules, webhooks, channels (disjoint, built in parallel)
+import outcome from './pages/outcome';
+import evals from './pages/evals';
+import schedules from './pages/schedules';
+import webhooks from './pages/webhooks';
+import channels from './pages/channels';
 
 const local: App.I18n.Schema = {
   ...scaffold,
@@ -36,7 +42,12 @@ const local: App.I18n.Schema = {
     components,
     auth,
     files,
-    mcpAuth
+    mcpAuth,
+    outcome,
+    evals,
+    schedules,
+    webhooks,
+    channels
   }
 };
 

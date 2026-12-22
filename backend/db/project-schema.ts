@@ -59,6 +59,9 @@ export function makeProjectSchema(schema: string) {
       // 冻结快照（2026-12-21 乙档，规格 05「冻结快照」）：提单那一刻按节点解析好的 Agent 定义（库引用＋节点覆盖、
       // 钉住的技能版本）——之后改库不影响在跑的任务。形状：{ <节点名>: { agent, skills: [{ id, version }] } }
       snapshots: jsonb('snapshots').$type<Record<string, unknown>>(),
+      // 验收目标（2026-12-22 丁档，规格 08「验收目标」）：提单那一刻冻结的目标——description／rubric／maxIterations
+      // 与评估者（库里一份 Agent 的钉版快照）。形状见 shared/schemas/outcome.ts
+      outcome: jsonb('outcome').$type<Record<string, unknown>>(),
     }, (t) => [
       index('idx_tasks_external').on(t.external_ref),
     ]),
@@ -224,8 +227,124 @@ export function makeProjectSchema(schema: string) {
       actor: text('actor'),
       created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     }, (t) => [index('idx_memory_versions').on(t.store, t.file_key, t.version)]),
+    // —— 丁档（2026-12-22，规格 08 第二节）：质量与自动化五样的表 ——
+    // 验收目标：评估者每评一次一条，不可变（结论五种：needs_revision / satisfied / max_iterations_reached / failed / interrupted）
+    outcome_evaluations: s.table('outcome_evaluations', {
+      id: text('id').primaryKey(),
+      task_id: text('task_id').notNull(),
+      station: text('station').notNull(), // 验收目标闸的节点名
+      iteration: integer('iteration').notNull(), // 第几次评估（从 1 起；max_iterations 计数单位就是它）
+      verdict: text('verdict').notNull().$type<OutcomeVerdict>(),
+      summary: text('summary').notNull().default(''),
+      gaps: jsonb('gaps').$type<unknown[]>().notNull().default([]), // 缺项清单——needs_revision 时作为返工材料送回执行节点
+      session_id: text('session_id'), // 评估者这一轮的会话
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    }, (t) => [index('idx_outcome_evaluations_task').on(t.task_id, t.iteration)]),
+    // 评测集：用例（query 必含，expectedAnswer／expectedToolTrace 可选）＋可检查的评分规则；内容变了版本才 +1
+    eval_sets: s.table('eval_sets', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+      description: text('description').notNull().default(''),
+      rubric: text('rubric').notNull().default(''),
+      cases: jsonb('cases').$type<unknown[]>().notNull().default([]),
+      version: integer('version').notNull().default(1),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
+    // 评测运行：在固定的 Agent 版本（或未入库的候选／草稿）、评测集与评分规则上跑一轮；自迭代的基线与回测也各是一行
+    eval_runs: s.table('eval_runs', {
+      id: text('id').primaryKey(),
+      agent_id: text('agent_id').notNull(),
+      agent_version: integer('agent_version').notNull(), // 被评的那一版（钉住；候选／草稿＝它基于的那一版）
+      set_id: text('set_id').notNull(),
+      kind: text('kind').notNull().$type<EvalRunKind>(), // eval 评测｜baseline 自迭代基线｜candidate 候选回测｜draft 自然语言改出的草稿
+      status: text('status').notNull().default('queued').$type<EvalRunStatus>(),
+      candidate: jsonb('candidate').$type<Record<string, unknown>>(), // 被评的定义（库里那一版的快照，或未入库的候选／草稿）
+      judge: jsonb('judge').$type<Record<string, unknown>>(), // 评分者（库里 Agent 的钉版快照）；空＝只做确定性核对
+      cases: jsonb('cases').$type<unknown[]>().notNull().default([]), // 开跑时冻住的用例
+      rubric: text('rubric').notNull().default(''), // 开跑时冻住的评分规则
+      base_run_id: text('base_run_id'), // 自迭代／对比：对照的那次运行
+      results: jsonb('results').$type<unknown[]>().notNull().default([]), // 逐条结果
+      summary: jsonb('summary').$type<Record<string, unknown>>(), // 得分、通过率、各维度评分
+      error: text('error'),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      finished_at: timestamp('finished_at', { withTimezone: true }),
+    }, (t) => [index('idx_eval_runs_agent').on(t.agent_id, t.created_at)]),
+    // 定时任务：Agent 钉版＋cron＋初始指令；可再点名一条流程（触发时提一单）。漏掉的触发不补跑
+    schedules: s.table('schedules', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+      agent_id: text('agent_id').notNull(),
+      agent_version: integer('agent_version').notNull(), // 钉住的版本：之后升 Agent 不影响已存的定时任务
+      agent_snapshot: jsonb('agent_snapshot').$type<Record<string, unknown>>().notNull(), // 钉住那一版的完整定义
+      schedule: text('schedule'), // cron 五段；空＝只能手动触发
+      timezone: text('timezone').notNull().default('Asia/Shanghai'),
+      instruction: text('instruction').notNull().default(''),
+      workflow: text('workflow'), // Hardesk 独有：点名一条流程文件名，触发时提一单进件
+      status: text('status').notNull().default('active').$type<ScheduleStatus>(), // active｜paused｜archived
+      last_triggered_at: timestamp('last_triggered_at', { withTimezone: true }),
+      next_run_at: timestamp('next_run_at', { withTimezone: true }), // 下一次该跑的时间；暂停／归档／只能手动时为空
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
+    // 定时任务的运行记录：每次触发一条（成功只表示会话／任务建起来了，不表示业务完成）
+    schedule_runs: s.table('schedule_runs', {
+      id: text('id').primaryKey(),
+      schedule_id: text('schedule_id').notNull(),
+      trigger: text('trigger').notNull().$type<'cron' | 'manual'>(),
+      status: text('status').notNull().default('started').$type<'started' | 'finished' | 'failed'>(),
+      session_id: text('session_id'), // 这次触发建的会话（点名了流程时为空，看 task_id）
+      task_id: text('task_id'),
+      agent_version: integer('agent_version').notNull(), // 实际用的 Agent 版本
+      error: text('error'),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      finished_at: timestamp('finished_at', { withTimezone: true }),
+    }, (t) => [index('idx_schedule_runs_schedule').on(t.schedule_id, t.created_at)]),
+    // Webhook 接收地址：签名密钥不在这里（在用户保险箱，键名 HARDESK_WEBHOOK_SECRET_<id>）
+    webhooks: s.table('webhooks', {
+      id: text('id').primaryKey(),
+      url: text('url').notNull(), // HTTPS 接收地址（本机回环地址允许 http，供本地联调）
+      events: jsonb('events').$type<string[]>().notNull().default([]), // 订阅的事件类型；空＝全部
+      status: text('status').notNull().default('active').$type<'active' | 'disabled'>(),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
+    // Webhook 投递：每条通知一行；至多投 3 次，超过 20 分钟的待发放弃。可能重复、乱序，不作为变更日志
+    webhook_deliveries: s.table('webhook_deliveries', {
+      id: text('id').primaryKey(), // webhook-id 头就是它
+      webhook_id: text('webhook_id').notNull(),
+      event: text('event').notNull(),
+      payload: jsonb('payload').$type<Record<string, unknown>>().notNull(), // 不含完整资源：资源 id ＋ 摘要
+      status: text('status').notNull().default('pending').$type<'pending' | 'delivered' | 'failed' | 'dropped'>(),
+      attempts: integer('attempts').notNull().default(0),
+      next_attempt_at: timestamp('next_attempt_at', { withTimezone: true }),
+      last_error: text('last_error'),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      delivered_at: timestamp('delivered_at', { withTimezone: true }),
+    }, (t) => [index('idx_webhook_deliveries_pending').on(t.status, t.next_attempt_at), index('idx_webhook_deliveries_webhook').on(t.webhook_id, t.created_at)]),
+    // 渠道连接：把钉版的 Agent 接到聊天渠道；机密不在这里（在用户保险箱，键名 HARDESK_CHANNEL_<id>_<字段>）
+    channels: s.table('channels', {
+      id: text('id').primaryKey(),
+      kind: text('kind').notNull().$type<ChannelKind>(), // http｜feishu｜wecom｜dingtalk
+      name: text('name').notNull(),
+      agent_id: text('agent_id').notNull(),
+      agent_version: integer('agent_version').notNull(), // 固定版本：发布新版不影响已接入的渠道，切换要显式改绑
+      agent_snapshot: jsonb('agent_snapshot').$type<Record<string, unknown>>().notNull(),
+      config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}), // 非机密的渠道配置
+      status: text('status').notNull().default('active').$type<'active' | 'disabled'>(),
+      created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+      updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    }),
   };
 }
+
+/** 验收目标的评估结论五种（规格 08「验收目标」） */
+export type OutcomeVerdict = 'needs_revision' | 'satisfied' | 'max_iterations_reached' | 'failed' | 'interrupted';
+/** 评测运行的四种来路：评测｜自迭代基线｜候选回测｜草稿（自然语言改出来的） */
+export type EvalRunKind = 'eval' | 'baseline' | 'candidate' | 'draft';
+export type EvalRunStatus = 'queued' | 'running' | 'done' | 'failed';
+export type ScheduleStatus = 'active' | 'paused' | 'archived';
+export type ChannelKind = 'http' | 'feishu' | 'wecom' | 'dingtalk';
 
 export type ProjectSchema = ReturnType<typeof makeProjectSchema>;
 
@@ -321,7 +440,9 @@ export const instanceSchema = { ...authSchema, ...identitySchema };
 
 const PROJECT_TABLES = ['tasks', 'events', 'ar_sessions', 'settings',
   'briefs', 'operations', 'artifacts', 'mcp_server', 'ar_config', 'agent_versions', 'agent_archive', 'skill_versions', 'memory_versions', 'files',
-  'sessions', 'session_events'];
+  'sessions', 'session_events',
+  // 丁档（2026-12-22）：验收目标、评测、定时任务、Webhook、渠道
+  'outcome_evaluations', 'eval_sets', 'eval_runs', 'schedules', 'schedule_runs', 'webhooks', 'webhook_deliveries', 'channels'];
 const AUTH_TABLES = ['user', 'session', 'account', 'verification', 'hardesk_auth_secret',
   'hardesk_identity', 'hardesk_membership', 'hardesk_invite'];
 /** 2026-12-20 项目化退役的三张实例级表：开库时幂等 DROP（pg.ts 引 LEGACY_PUBLIC_DDL，一次每进程） */
@@ -359,8 +480,8 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files', 'sessions', 'session_events'])} TO ${tenant};
-    GRANT DELETE ON ${tables(['settings', 'mcp_server'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files', 'sessions', 'session_events', 'eval_sets', 'eval_runs', 'schedules', 'schedule_runs', 'webhooks', 'webhook_deliveries', 'channels'])} TO ${tenant};
+    GRANT DELETE ON ${tables(['settings', 'mcp_server', 'eval_sets', 'eval_runs', 'webhooks', 'webhook_deliveries', 'channels'])} TO ${tenant};
   `;
 }
 
@@ -377,6 +498,7 @@ export function projectDdl(schema: string): string {
     );
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS merge_retries INTEGER NOT NULL DEFAULT 0; -- 存量 schema 补列（新列幂等迁移）
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS snapshots JSONB; -- 冻结快照（2026-12-21 乙档）：提单那一刻按节点解析好的 Agent 定义
+    ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS outcome JSONB; -- 验收目标（2026-12-22 丁档）：提单那一刻冻结的目标与评估者
     CREATE INDEX IF NOT EXISTS idx_tasks_external ON ${q('tasks')}(external_ref);
     CREATE TABLE IF NOT EXISTS ${q('events')} (
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, task_id TEXT NOT NULL,
@@ -462,6 +584,65 @@ export function projectDdl(schema: string): string {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), processed_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS idx_session_events ON ${q('session_events')}(session_id, created_at, id);
+    -- 丁档（2026-12-22，规格 08 第二节）：验收目标、评测、定时任务、Webhook、渠道五样的表；CHECK 钉住值域（照 sessions 表的惯例）
+    CREATE TABLE IF NOT EXISTS ${q('outcome_evaluations')} (
+      id TEXT PRIMARY KEY, task_id TEXT NOT NULL, station TEXT NOT NULL, iteration INTEGER NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('needs_revision', 'satisfied', 'max_iterations_reached', 'failed', 'interrupted')),
+      summary TEXT NOT NULL DEFAULT '', gaps JSONB NOT NULL DEFAULT '[]'::jsonb, session_id TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_outcome_evaluations_task ON ${q('outcome_evaluations')}(task_id, iteration);
+    CREATE TABLE IF NOT EXISTS ${q('eval_sets')} (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', rubric TEXT NOT NULL DEFAULT '',
+      cases JSONB NOT NULL DEFAULT '[]'::jsonb, version INTEGER NOT NULL DEFAULT 1,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ${q('eval_runs')} (
+      id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, agent_version INTEGER NOT NULL, set_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('eval', 'baseline', 'candidate', 'draft')),
+      status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed')),
+      candidate JSONB, judge JSONB, cases JSONB NOT NULL DEFAULT '[]'::jsonb, rubric TEXT NOT NULL DEFAULT '',
+      base_run_id TEXT, results JSONB NOT NULL DEFAULT '[]'::jsonb, summary JSONB, error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_eval_runs_agent ON ${q('eval_runs')}(agent_id, created_at);
+    CREATE TABLE IF NOT EXISTS ${q('schedules')} (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_id TEXT NOT NULL, agent_version INTEGER NOT NULL,
+      agent_snapshot JSONB NOT NULL, schedule TEXT, timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+      instruction TEXT NOT NULL DEFAULT '', workflow TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
+      last_triggered_at TIMESTAMPTZ, next_run_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ${q('schedule_runs')} (
+      id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL,
+      trigger TEXT NOT NULL CHECK (trigger IN ('cron', 'manual')),
+      status TEXT NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'finished', 'failed')),
+      session_id TEXT, task_id TEXT, agent_version INTEGER NOT NULL, error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON ${q('schedule_runs')}(schedule_id, created_at);
+    CREATE TABLE IF NOT EXISTS ${q('webhooks')} (
+      id TEXT PRIMARY KEY, url TEXT NOT NULL, events JSONB NOT NULL DEFAULT '[]'::jsonb,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ${q('webhook_deliveries')} (
+      id TEXT PRIMARY KEY, webhook_id TEXT NOT NULL, event TEXT NOT NULL, payload JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed', 'dropped')),
+      attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TIMESTAMPTZ, last_error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), delivered_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_pending ON ${q('webhook_deliveries')}(status, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_webhook ON ${q('webhook_deliveries')}(webhook_id, created_at);
+    CREATE TABLE IF NOT EXISTS ${q('channels')} (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('http', 'feishu', 'wecom', 'dingtalk')),
+      name TEXT NOT NULL, agent_id TEXT NOT NULL, agent_version INTEGER NOT NULL, agent_snapshot JSONB NOT NULL,
+      config JSONB NOT NULL DEFAULT '{}'::jsonb,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     -- 文件（2026-12-21 丙档）：输入与产物同一个对象；task_id 为空＝已上传、还没挂到任务上（提单时才挂）
     CREATE TABLE IF NOT EXISTS ${q('files')} (
       id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL CHECK (kind IN ('input', 'output')),

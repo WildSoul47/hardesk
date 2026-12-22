@@ -18,6 +18,12 @@ import components from './pages/components';
 import auth from './pages/auth';
 import files from './pages/files';
 import mcpAuth from './pages/mcpAuth';
+// 丁档（2026-12-22）：验收目标、评测、定时任务、Webhook、渠道各一个模块（互不相交，分头施工）
+import outcome from './pages/outcome';
+import evals from './pages/evals';
+import schedules from './pages/schedules';
+import webhooks from './pages/webhooks';
+import channels from './pages/channels';
 
 const local = {
   ...scaffold,
@@ -38,7 +44,12 @@ const local = {
     components,
     auth,
     files,
-    mcpAuth
+    mcpAuth,
+    outcome,
+    evals,
+    schedules,
+    webhooks,
+    channels
   }
 };
 

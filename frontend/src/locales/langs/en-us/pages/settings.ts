@@ -8,6 +8,7 @@ const settings: typeof zhSettings = {
     groupBasic: 'Basics',
     groupAgent: 'Agent Capabilities',
     groupData: 'Data & Stats',
+    groupAutomation: 'Quality & Automation',
     general: 'General',
     models: 'Models',
     platform: 'Platform',
@@ -16,7 +17,10 @@ const settings: typeof zhSettings = {
     mcp: 'MCP Servers (this project)',
     commands: 'Commands',
     harness: 'Harness Runtimes',
-    usage: 'Usage'
+    usage: 'Usage',
+    schedules: 'Schedules',
+    webhooks: 'Webhooks',
+    channels: 'Channels'
   },
   general: {
     title: 'General',

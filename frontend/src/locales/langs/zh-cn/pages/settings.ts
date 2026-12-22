@@ -6,6 +6,7 @@ const settings = {
     groupBasic: '基础设置',
     groupAgent: 'Agent 能力',
     groupData: '数据与统计',
+    groupAutomation: '质量与自动化',
     general: '常规',
     models: '模型设置',
     platform: '平台参数',
@@ -14,7 +15,10 @@ const settings = {
     mcp: 'MCP 服务器（本项目）',
     commands: '命令',
     harness: 'Harness 工具',
-    usage: '使用统计'
+    usage: '使用统计',
+    schedules: '定时任务',
+    webhooks: 'Webhook 通知',
+    channels: '渠道连接'
   },
   general: {
     title: '常规',
