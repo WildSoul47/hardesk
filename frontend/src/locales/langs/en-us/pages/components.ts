@@ -87,9 +87,13 @@ const components: typeof zhComponents = {
       merge_failed: 'Merge failed',
       tool_approval: 'Tool approval',
       custom_tool: 'Tool result pending',
-      interrupted: 'Interrupted'
+      interrupted: 'Interrupted',
+      outcome_unmet: 'Goal unmet (cap exhausted)',
+      outcome_failed: 'Evaluation failed'
     },
     interruptedHint: 'Continue reruns this step from the start, or abandon',
+    outcomeUnmetHint: 'The revision cap ran out without meeting the goal; all delivered files are kept. Continue re-evaluates once; or re-file with a revised goal, or abandon.',
+    outcomeFailedHint: 'This evaluation did not complete (it does not count against the revision cap). After fixing the cause, press Resume to re-evaluate.',
     // Live node session (spec 05 "interrupt & mid-run steer"): the task console's "This step's session" —
     // streaming text, interrupt, steer, usage; event names are the vendor's, these keys are just human labels
     taskSession: {

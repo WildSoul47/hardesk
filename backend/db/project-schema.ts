@@ -480,7 +480,7 @@ export function grantDdl(schema: string): string {
     REVOKE CREATE ON SCHEMA public FROM ${tenant};
     GRANT USAGE ON SCHEMA "${schema}" TO ${tenant};
     GRANT SELECT, INSERT ON ${tables(PROJECT_TABLES)} TO ${tenant};
-    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files', 'sessions', 'session_events', 'eval_sets', 'eval_runs', 'schedules', 'schedule_runs', 'webhooks', 'webhook_deliveries', 'channels'])} TO ${tenant};
+    GRANT UPDATE ON ${tables(['tasks', 'ar_sessions', 'settings', 'briefs', 'mcp_server', 'ar_config', 'memory_versions', 'files', 'sessions', 'session_events', 'outcome_evaluations', 'eval_sets', 'eval_runs', 'schedules', 'schedule_runs', 'webhooks', 'webhook_deliveries', 'channels'])} TO ${tenant};
     GRANT DELETE ON ${tables(['settings', 'mcp_server', 'eval_sets', 'eval_runs', 'webhooks', 'webhook_deliveries', 'channels'])} TO ${tenant};
   `;
 }

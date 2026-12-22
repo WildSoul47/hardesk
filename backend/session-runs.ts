@@ -164,6 +164,11 @@ export function installSessionEventHandlers(): void {
         // 正在跑（聊天一轮在本进程，节点会话在引擎进程）：那一轮读到它、停下执行器之后才标；没在跑＝空操作，收下就标
         if (session.status !== 'running') await markProcessed(ctx.db, event.id);
         return;
+      case 'user.define_outcome':
+        // 验收目标下发（2026-12-22 丁档，规格 08）：平台代客户端在验收目标闸开跑评估前落进评估会话
+        // （插入即算已处理，不经这里）。经 API 补发的场景在这里标掉——目标只在闸开跑前生效，没有别的动作
+        await markProcessed(ctx.db, event.id);
+        return;
       case 'user.message': {
         if (session.kind === 'chat' && session.status === 'idle') {
           void runChatTurn(ctx, session.id, event.id);

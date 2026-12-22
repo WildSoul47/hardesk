@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { P } from './common.js';
 import type { IntakeMaterial } from './intake.js';
+import { outcomeInputSchema } from './outcome.js';
 
 /** 问一份库里的 Agent（2026-12-21）：agentId 必填（Agent 库的 id） */
 export const askInput = z.object({ ...P, q: z.string(), agentId: z.string({ error: '要指定问哪份 Agent（agentId）' }).min(1, { error: '要指定问哪份 Agent（agentId）' }) });
@@ -11,6 +12,8 @@ export const fileTaskInput = z.object({
   acceptanceCriteria: z.string(),
   workflow: z.string({ error: '提单要选一条流程（workflow）' }).min(1, { error: '提单要选一条流程（workflow）' }),
   materials: z.array(z.object({ name: z.string(), content: z.string().optional(), fileId: z.string().optional() })).optional(),
+  // 验收目标（2026-12-22 丁档，规格 08）：可选——带了就冻结进任务，流程里必须有验收目标闸来检查它
+  outcome: outcomeInputSchema.optional(),
 });
 /** 工具审批：Agent 申请用一个没放行的工具，人批准或拒绝（意见可选） */
 export const toolApproveInput = z.object({

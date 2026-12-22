@@ -25,7 +25,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  BadgeCheck, Bot, ChevronDown, Flag, GitMerge, Inbox, Loader2 as Loader2Icon,
+  BadgeCheck, Bot, ChevronDown, ClipboardCheck, Flag, GitMerge, Inbox, Loader2 as Loader2Icon,
   Plus, Repeat, SquareTerminal, Trash2 as Trash2Icon, TriangleAlertIcon, Undo2, User, Workflow as WorkflowIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react'
@@ -148,6 +148,7 @@ const GATE_KIND: Record<string, LucideIcon> = {
   rerun: Repeat,
   merge: GitMerge,
   script: SquareTerminal,
+  outcome: ClipboardCheck, // 验收目标闸（丁档）：评估者拿着评分标准逐项核对
 }
 /** 工位类型 → 图标（StationNode 与抽屉共用；未知类型兜底 Workflow）。
  *  人工节点是两段式的 hardesk.human（没有 sub），按 kind 取 */
@@ -254,14 +255,16 @@ const MERGE_GATE = 'hardesk.gate.merge'
 const AGENT_NODE = 'hardesk.station.agent'
 const SCRIPT_NODE = 'hardesk.gate.script'
 const HUMAN_NODE = 'hardesk.human'
-/** 该类型最多几个出口（合并闸、脚本、人工=2；Agent 不设上限——多个出口由 Agent 交付时选；
+// 验收目标闸（丁档，2026-12-22）：出口合同照脚本节点——第 1 口=达标（传递）、第 2 口=有缺口（驳回）
+const OUTCOME_GATE = 'hardesk.gate.outcome'
+/** 该类型最多几个出口（合并闸、脚本、人工、验收目标闸=2；Agent 不设上限——多个出口由 Agent 交付时选；
  *  其余=1——没有假装能执行的多余出口） */
 function maxOutletsOf(type: string): number {
   if (type === AGENT_NODE) return Number.POSITIVE_INFINITY
-  return type === MERGE_GATE || type === SCRIPT_NODE || type === HUMAN_NODE ? 2 : 1
+  return type === MERGE_GATE || type === SCRIPT_NODE || type === HUMAN_NODE || type === OUTCOME_GATE ? 2 : 1
 }
 /** 新增出口时的缺省声明（Agent 第 2 口=驳回；合并闸第 2 口=冲突恢复；脚本第 2 口=失败；
- *  人工第 2 口=打回）。缺省中文名由调用方按当前语言传入（声明字符串会存进工作流文件） */
+ *  人工第 2 口=打回；验收目标闸第 2 口=打回）。缺省中文名由调用方按当前语言传入（声明字符串会存进工作流文件） */
 function defaultOutletString(
   type: string,
   oi: number,
@@ -270,13 +273,13 @@ function defaultOutletString(
   if (oi === 0) return 'flow'
   if (type === MERGE_GATE) return `flow:${labels.conflict}`
   if (type === SCRIPT_NODE) return `reject:${labels.fail}`
-  if (type === HUMAN_NODE) return `reject:${labels.sendBack}`
+  if (type === HUMAN_NODE || type === OUTCOME_GATE) return `reject:${labels.sendBack}`
   return `reject:${labels.reject}`
 }
 /** 出口 oi 的类型可选集（固定 kind 的出口只给一个——进件恒触发不进这里；合并闸两口都是 flow 固定；
- *  脚本/人工按下标固定：第 1 口传递、第 2 口驳回） */
+ *  脚本/人工/验收目标闸按下标固定：第 1 口传递、第 2 口驳回） */
 function outletKindChoices(type: string, oi: number): EdgeKind[] {
-  if (type === SCRIPT_NODE || type === HUMAN_NODE) return [oi === 0 ? 'flow' : 'reject']
+  if (type === SCRIPT_NODE || type === HUMAN_NODE || type === OUTCOME_GATE) return [oi === 0 ? 'flow' : 'reject']
   if (type === MERGE_GATE) return ['flow']
   if (type === AGENT_NODE) return ['flow', 'reject']
   return ['flow']
@@ -623,6 +626,15 @@ const ADDABLE_STATIONS: {
       outputs: [`flow:${t('page.flow.humanPassLabel')}`, `reject:${t('page.flow.humanRejectLabel')}`],
     }),
   },
+  {
+    // 验收目标闸（丁档）：节点本身不带配置——验收目标与评估者在提单时给；出口合同照脚本节点
+    type: OUTCOME_GATE,
+    label: '验收目标闸',
+    labelKey: 'page.flow.kindOutcome',
+    params: (t) => ({
+      outputs: [`flow:${t('page.flow.scriptPassLabel')}`, `reject:${t('page.flow.humanRejectLabel')}`],
+    }),
+  },
   // 手搭流程改了代码要合回主干就用它（出口 1=冲突恢复，指回主线上的节点）
   { type: MERGE_GATE, label: '合并闸' },
   { type: 'hardesk.station.done', label: '完成' },
@@ -834,12 +846,12 @@ const nodeTypes: NodeTypes = { station: StationNode, sticky: StickyNode }
 //    画布只读（AR 开放后/动作处理中）时页面层不给这个上下文：「+」整棵不渲染，与连线/删除同一道闸 ——
 const OutletAddCtx = createContext<((src: string, oi: number, type: string) => void) | null>(null)
 
-/** 某类出口允许接出的下一工位类型（连线合同）：驳回口只接 Agent/脚本/人工；审批口只能指向人工节点；
+/** 某类出口允许接出的下一工位类型（连线合同）：驳回口只接 Agent/脚本/人工/验收目标闸；审批口只能指向人工节点；
  *  传递/触发口随意——但不给进件（边禁指回入口）与便签（note 永不参与连接）。类型串取自调色板同一份 ADDABLE_STATIONS。 */
 function outletMenuTypes(kind: EdgeKind): string[] {
-  if (kind === 'reject') return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE]
+  if (kind === 'reject') return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, OUTCOME_GATE]
   if (kind === 'approve') return [HUMAN_NODE]
-  return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, MERGE_GATE, 'hardesk.station.done', 'hardesk.station.escalated']
+  return [AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, OUTCOME_GATE, MERGE_GATE, 'hardesk.station.done', 'hardesk.station.escalated']
 }
 
 /** 出口旁的「+」按钮＋类型菜单（每个空闲出口一个；出口已连线或画布只读时不渲染） */
@@ -1884,6 +1896,13 @@ function StationDrawer(p: StationDrawerProps) {
                   onChange={(patch) => p.onParamsChange(node.name, patch)}
                 />
               )}
+              {/* 验收目标闸（丁档，2026-12-22）：节点本身没有配置——目标与评估者在提单时给，这里只讲清楚这一闸做什么 */}
+              {node.type === OUTCOME_GATE && (
+                <section className="station-drawer-group">
+                  <h3 className="station-drawer-title">{t('page.flow.drawerOutcomeGate')}</h3>
+                  <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outcomeGateHint')}</p>
+                </section>
+              )}
 
               {/* 出口声明：改边类型的唯一入口；出口表本地投影，改动即时上画布 */}
               <section className="station-drawer-group">
@@ -1965,6 +1984,7 @@ function StationDrawer(p: StationDrawerProps) {
                     {node.type === AGENT_NODE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.agentOutletsHint')}</p>}
                     {node.type === SCRIPT_NODE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.scriptOutletsHint')}</p>}
                     {node.type === HUMAN_NODE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.humanOutletsHint')}</p>}
+                    {node.type === OUTCOME_GATE && <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outcomeOutletsHint')}</p>}
                   </div>
                 )}
               </section>
@@ -2151,6 +2171,34 @@ function FlowPage() {
   // Agent 库清单（画布上的 Agent 节点要显示引用的那份叫什么名——清单缓存与抽屉/Agent 页共用）
   const agentsLib = useQuery(api.agentsList.queryOptions())
   const queryClient = useQueryClient()
+
+  // —— 提单表单里的验收目标区（丁档，2026-12-22）：所选流程里有验收目标闸才出。
+  //    交付要求／评分标准／修订上限（1–20，缺省 3）／评估者（库里的 Agent，缺省跟随最新、可钉版本）——
+  //    提单那一刻整份冻结进任务，之后改库不影响这张单。流程里没有闸时这块整个不出现（后端也拦）。 ——
+  const [outcomeOpen, setOutcomeOpen] = useState(false)
+  const [outcomeDesc, setOutcomeDesc] = useState('')
+  const [outcomeRubric, setOutcomeRubric] = useState('')
+  const [outcomeMax, setOutcomeMax] = useState('3')
+  const [outcomeEvaluator, setOutcomeEvaluator] = useState('')
+  const [outcomePin, setOutcomePin] = useState<number | null>(null) // null=跟随最新
+  const hasOutcomeGate = !!doc?.nodes.some((n) => n.type === OUTCOME_GATE)
+  const outcomeAgents = (agentsLib.data?.agents ?? []).filter((a) => !a.archived)
+  // 没选评估者时缺省第一份没归档的；钉的版本对不上清单里那份的现状＝跟随最新（都算成派生值，不开 effect）
+  const outcomeEvaluatorId = outcomeEvaluator || outcomeAgents[0]?.id || ''
+  const evaluatorRow = outcomeAgents.find((a) => a.id === outcomeEvaluatorId)
+  const outcomePinValue = outcomePin !== null && evaluatorRow?.version === outcomePin ? outcomePin : null
+  const outcomeMaxValue = Number(outcomeMax)
+  const outcomeMaxValid = Number.isInteger(outcomeMaxValue) && outcomeMaxValue >= 1 && outcomeMaxValue <= 20
+  const outcomeReady = !hasOutcomeGate || !outcomeOpen || (!!outcomeDesc.trim() && !!outcomeRubric.trim() && !!outcomeEvaluatorId && outcomeMaxValid)
+  /** 打开对话框（或提单成功）时把验收目标区回到初始：目标不跟着上一次的草稿走 */
+  const resetOutcomeForm = () => {
+    setOutcomeOpen(false)
+    setOutcomeDesc('')
+    setOutcomeRubric('')
+    setOutcomeMax('3')
+    setOutcomeEvaluator('')
+    setOutcomePin(null)
+  }
   const arListKey = api.arList.queryKey(undefined)
   const arList = useQuery(api.arList.queryOptions(undefined, { enabled: arMode, retry: false }))
   const arSessions = arList.data?.sessions ?? []
@@ -2427,12 +2475,25 @@ function FlowPage() {
     setFiling(true)
     try {
       const materials = filledMaterials(fileMaterials)
-      const r = await trpc.fileTask.mutate({ title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf, ...(materials.length ? { materials } : {}) })
+      // 验收目标（丁档）：区开着且填齐了才随单带上（提单那一刻在服务端冻结评估者）
+      const outcome = hasOutcomeGate && outcomeOpen && outcomeReady
+        ? {
+            description: outcomeDesc.trim(),
+            rubric: outcomeRubric.trim(),
+            ...(outcomeMaxValue !== 3 ? { maxIterations: outcomeMaxValue } : {}),
+            evaluator: { id: outcomeEvaluatorId, ...(outcomePinValue !== null ? { version: outcomePinValue } : {}) },
+          }
+        : undefined
+      const r = await trpc.fileTask.mutate({
+        title: fileTitle.trim(), acceptanceCriteria: fileAccept.trim(), workflow: activeWf,
+        ...(materials.length ? { materials } : {}), ...(outcome ? { outcome } : {}),
+      })
       toast.success(vt('page.flow.filedToast', { id: r.filed.slice(0, 8), title: r.title, name: activeWf }))
       setFileAsk(false)
       setFileTitle('')
       setFileAccept('')
       setFileMaterials([emptyMaterial()])
+      resetOutcomeForm()
       void queryClient.invalidateQueries(api.board.pathFilter())
     } catch (e) {
       toast.error(toApiError(e).message)
@@ -3340,7 +3401,7 @@ function FlowPage() {
                 variant="outline"
                 disabled={!doc || !!newWf || dirty || activeBroken}
                 title={activeBroken ? t('page.flow.fileBroken') : doc && (newWf || dirty) ? t('page.flow.fileNeedSave') : undefined}
-                onClick={() => setFileAsk(true)}
+                onClick={() => { resetOutcomeForm(); setFileAsk(true) }}
               >
                 {t('page.flow.fileToWorkflow')}
               </Button>
@@ -3635,12 +3696,114 @@ function FlowPage() {
               />
             </div>
             <MaterialsEditor materials={fileMaterials} onChange={setFileMaterials} testId="flow-file-materials" />
+            {/* 验收目标（丁档）：流程里有验收目标闸才出——可折叠，展开后交付要求／评分标准／修订上限／评估者 */}
+            {hasOutcomeGate && (
+              <div className="flex flex-col gap-2.5" data-testid="flow-file-outcome">
+                <button
+                  type="button"
+                  className="flex items-center gap-1.5 text-left text-[13px] font-medium"
+                  onClick={() => setOutcomeOpen((v) => !v)}
+                >
+                  <ChevronDown className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${outcomeOpen ? 'rotate-180' : ''}`} />
+                  {t('page.flow.outcomeSectionOptional')}
+                </button>
+                {outcomeOpen && (
+                  <div className="flex flex-col gap-2.5 rounded-md border border-border p-2.5">
+                    <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outcomeSectionToggle')}</p>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="flow-file-outcome-desc">{t('page.flow.outcomeDescLabel')}</Label>
+                      <Textarea
+                        id="flow-file-outcome-desc"
+                        className="min-h-16 text-sm"
+                        value={outcomeDesc}
+                        placeholder={t('page.flow.outcomeDescPh')}
+                        onChange={(e) => setOutcomeDesc(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="flow-file-outcome-rubric">{t('page.flow.outcomeRubricLabel')}</Label>
+                      <Textarea
+                        id="flow-file-outcome-rubric"
+                        className="min-h-16 text-sm"
+                        value={outcomeRubric}
+                        placeholder={t('page.flow.outcomeRubricPh')}
+                        onChange={(e) => setOutcomeRubric(e.target.value)}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[130px_1fr]">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="flow-file-outcome-max">{t('page.flow.outcomeMaxLabel')}</Label>
+                        <Input
+                          id="flow-file-outcome-max"
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={outcomeMax}
+                          onChange={(e) => setOutcomeMax(e.target.value)}
+                          aria-invalid={!outcomeMaxValid}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="flow-file-outcome-evaluator">{t('page.flow.outcomeEvaluatorLabel')}</Label>
+                        <Select
+                          items={outcomeAgents.map((a) => ({ value: a.id, label: `${a.name}（${a.id} · v${a.version}）` }))}
+                          value={outcomeEvaluatorId || null}
+                          onValueChange={(v) => { setOutcomeEvaluator(String(v ?? '')); setOutcomePin(null) }}
+                        >
+                          <SelectTrigger id="flow-file-outcome-evaluator" size="sm" className="w-full">
+                            <SelectValue placeholder={t('page.ask.pickAgent')} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {outcomeAgents.map((a) => (
+                              <SelectItem key={a.id} value={a.id}>
+                                {`${a.name}（${a.id} · v${a.version}）`}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                    {!outcomeMaxValid && (
+                      <p className="text-xs text-destructive">{vt('page.flow.outcomeMaxHint')}</p>
+                    )}
+                    {evaluatorRow?.version ? (
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="flow-file-outcome-pin">{t('page.flow.agentVersionLabel')}</Label>
+                        <Select
+                          items={[
+                            { value: 'latest', label: t('page.flow.agentVersionFollow') },
+                            { value: String(evaluatorRow.version), label: vt('page.flow.agentVersionPin', { n: evaluatorRow.version }) },
+                          ]}
+                          value={outcomePinValue === null ? 'latest' : String(outcomePinValue)}
+                          onValueChange={(v) => setOutcomePin(v === 'latest' || v === null ? null : Number(v))}
+                        >
+                          <SelectTrigger id="flow-file-outcome-pin" size="sm" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="latest">{t('page.flow.agentVersionFollow')}</SelectItem>
+                            <SelectItem value={String(evaluatorRow.version)}>{vt('page.flow.agentVersionPin', { n: evaluatorRow.version })}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outcomeEvaluatorHint')}</p>
+                      </div>
+                    ) : null}
+                    {outcomeAgents.length === 0 && (
+                      <p className="text-xs leading-5 text-muted-foreground">{t('page.flow.outcomeEvaluatorEmpty')}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setFileAsk(false)}>
               {t('page.ask.cancel')}
             </Button>
-            <Button disabled={filing || !fileTitle.trim() || !fileAccept.trim() || fileMaterialProblems.some(Boolean)} onClick={() => void fileToWorkflow()}>
+            <Button
+              disabled={filing || !fileTitle.trim() || !fileAccept.trim() || fileMaterialProblems.some(Boolean) || !outcomeReady}
+              onClick={() => void fileToWorkflow()}
+            >
               {filing ? <Loader2Icon className="animate-spin" /> : null}
               {t('page.flow.fileConfirm')}
             </Button>
