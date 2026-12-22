@@ -3,7 +3,7 @@ title: "04 The workflow layer"
 sidebar_position: 4
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled with the project owner item by item in the question-by-question review on 2026-12-19). Until implementation, treat this set as the design premise. For current-state terminology, see the root [`GLOSSARY.md`](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped 2026-12-20, tier A shipped 2026-12-21, tiers B and C shipped 2026-12-21, tier D shipped 2026-12-22.** Everything in this chapter is live; for step-by-step UI walkthroughs see [09](09-walkthrough.md).
 >
 > This chapter covers the workflow layer: the workflow plane of the product — workflows, nodes, the task for this step, connections and outlets, artifacts and delivery, script and human nodes, gates and waiting for a human, plus the nine relationship types and the three AR pillars, which hang off the workflow layer but belong to no single workflow. How an agent itself is defined is covered in [chapter 02](02-agent.md) and [chapter 03](03-model-harness-mode-tools.md); how a run (a session) executes is [chapter 05](05-runtime.md); project-layer resources are [chapter 06](06-project.md).
 
@@ -65,7 +65,7 @@ All node types (the complete legal-type table from `workflows/SCHEMA.md`):
 | Agent node | `hardesk.station.agent` | The main character of hand-built workflows; the four wiring items are in the table above |
 | Script node | `hardesk.gate.script` | Runs one project-registered command and delivers the run log; two fixed outlets, pass / fail |
 | Human node | `hardesk.human` | Truly stops and waits for a person to sign off: the approver clicks approve and the flow leaves through the approve outlet; clicking send-back returns along the send-back outlet, with a comment required and carried to the other side as an artifact |
-| Gates (three kinds) | `hardesk.gate.selfcheck` / `rerun` / `merge` | Self-check, re-verification, merge; see section 7 |
+| Gates (four kinds) | `hardesk.gate.selfcheck` / `rerun` / `merge` / `outcome` | Self-check, re-verification, merge, outcome; see section 7 |
 | Done / escalation | `hardesk.station.done` / `escalated` | The workflow's two endpoints: done finishes the normal way; escalated stops and waits for a human — clicking continue leaves through its pass-through outlet |
 | Sticky note | `hardesk.note.sticky` | A comment; never takes part in connections or execution |
 
@@ -85,13 +85,13 @@ An **outlet** is the port through which a node hands its result to the next step
 | `reject` | Reject | Only allowed on agent / script / human nodes; and it must truly go back — following non-reject edges, the target has to be able to walk back to the source |
 | `approve` | Approve | May only point at a human node |
 | `trigger` | Trigger | Belongs only to intake; declared automatically |
-| `escalate` | Escalate | The engine has not wired it up yet; a declared one is rejected outright |
-| `delegate` | Delegate | Same as above; to be unlocked in a later batch |
+| `escalate` | Escalate | Not open: a declared one is rejected outright by validation |
+| `delegate` | Delegate | Same — not open: a declared one is rejected outright by validation |
 
 Three structural rules:
 
-- **One outlet carries at most one connection**: the engine follows only the first connection out of an outlet (fan-out is not supported); to split a flow, declare another outlet.
-- **No dangling outlets**: a node wired into the workflow must connect every outlet it declares — the two outlets of script and human nodes, and every outlet of an agent node, alike.
+- **One outlet carries at most one connection**: the engine follows only the first connection out of an outlet; to split a flow, declare another outlet.
+- **No dangling outlets**: a node wired into the workflow must connect every outlet it declares — the two outlets of script and human nodes and of gates, every outlet of an agent node, and both outlets of the outcome gate, alike.
 - With a single outlet, that outlet is taken by default; with several, the agent picks the route by writing the outlet name in the delivery block, and outlet names must be unique.
 - On the canvas, a free output outlet carries a "+": click it to add the next node and connect it in one step.
 
@@ -115,7 +115,7 @@ Figure: an example workflow — a send-back from Review or Human sign-off return
 
 | Term | Definition |
 |---|---|
-| Artifact | What a node delivers, in three kinds: document (`doc`), repository file reference (`file`), command output (`log`); kept by task, name, and version, and a name is unique within one workflow |
+| Artifact | What a node delivers, in four kinds: document (`doc`), repository file reference (`file`), command output (`log`), code changes (`diff`); kept by task, name, and version, and a name is unique within one workflow |
 | Delivery | How an agent node ends a step — deliver every declared artifact and pick an outlet; **finishing the run is not delivery** |
 | Receives | A node's receives list may only pick artifact names that other nodes have declared; if an artifact it wants to receive is never delivered, the task waits for a human |
 | Materials | What comes attached when a task is filed; each piece becomes its own artifact |
@@ -128,25 +128,53 @@ Delivery runs through the **delivery block** (`hardesk-deliver`, kept): the agen
 {"outlet": "approve", "summary": "one sentence", "artifacts": [{"name": "kernel interface notes", "content": "body"}]}
 ```
 
-Incomplete delivery (a missing artifact, a wrong outlet name, a file path that does not exist) triggers one automatic reminder; if the artifacts still do not come, the task waits for a human. When a human decision is needed, the agent outputs `{"ask": "question"}` instead, which also waits for a human.
+The delivery block can also carry three special outputs:
+
+- `{"ask": "question"}` — a human decision is needed: the task stops and waits for a human ("Agent question"); the session returns to `idle` with `requires_action`, and the task continues once a human answers in the session.
+- `{"ask_tool": "tool name", "reason": "…"}` — a request to use a tool blocked by `always_ask`: the task stops and waits for a human ("Tool approval"); the task console approves or rejects. After approval the node reruns with that one tool, effective for this step only (see [chapter 03](03-model-harness-mode-tools.md)).
+- `{"custom_tool": "name", "input": {…}}` — invoking a custom tool: the task stops and waits for a human ("Tool result pending"); a human returns the result in the task console (or calls the session events API with `user.custom_tool_result`), the result lands as the artifact "Tool result · <tool name>", and the node reruns with the result.
+
+Incomplete delivery (a missing artifact, a wrong outlet name, a file path that does not exist) triggers one automatic reminder; if the artifacts still do not come, the task waits for a human.
 
 > **Tip:** Finishing the run is not delivery — a step ends only when every declared artifact has been delivered and an outlet picked in the delivery block. Incomplete delivery gets one automatic reminder; after that, the task waits for a human.
 
 ## 7. Script nodes, human nodes, gates, the bounce-back limit, waiting for a human
 
-A **script node** runs one registered command (the `commands` in the project `hardesk.json`), automatically delivers the log after the run (named "`<node name>` log"; rename it with `logName`), and on failure the log travels with the rejection to the other side. A **human node**'s `views` are the artifacts shown in the task console at sign-off.
+A **script node** runs one registered command (the `commands` in the project `hardesk.json`), automatically delivers the log after the run (named "`<node name>` log"; rename it with `logName`), and on failure the log travels with the rejection to the other side. If the command is not registered, the task waits for a human ("Unregistered command"). A **human node**'s `views` are the artifacts shown in the task console at sign-off.
 
-The **gates** (`hardesk.gate.*`) come in three kinds:
+The **gates** (`hardesk.gate.*`) come in four kinds:
 
 | Gate | type | In one sentence |
 |---|---|---|
-| Self-check gate | `hardesk.gate.selfcheck` | An execution gate: verifies automatically once implementation finishes; on failure it retries in place, and after two failed attempts in a row it stops and waits for a human |
-| Re-verification gate | `hardesk.gate.rerun` | An execution gate: verifies once more before the merge; same rules — retry on failure, and after two failed attempts in a row it stops and waits for a human |
-| Merge gate | `hardesk.gate.merge` | The merge gate: merges changes back into the trunk. After a successful merge (automatic, or signed by a human) the flow follows outlet 0 to whatever node is there — pointing at done ends the task (final status `merged`); pointing at any other node (say, a knowledge-writing agent) keeps running with status `merged` until done. Outlet ≥ 1 is conflict recovery: it leads wherever it points |
+| Self-check gate | `hardesk.gate.selfcheck` | An execution gate: verifies automatically once implementation finishes; on failure it retries in place, and after two failed attempts in a row it stops and waits for a human ("Gate keeps failing") |
+| Re-verification gate | `hardesk.gate.rerun` | An execution gate: verifies once more before the merge; same rules — retry on failure, and after two failed attempts in a row it stops and waits for a human ("Gate keeps failing") |
+| Merge gate | `hardesk.gate.merge` | The merge gate: merges changes back into the trunk. After a successful merge (automatic, or signed by a human) the flow follows outlet 0 to whatever node is there — pointing at done ends the task (final status `merged`); pointing at any other node (say, a knowledge-writing agent) keeps running with status `merged` until done. Outlet ≥ 1 is conflict recovery: it leads wherever it points, and that node digests the conflict (the conflict material is in the `merge_conflict` event). An environmental failure stops and waits for a human ("Merge failed"); the task console's "Retry merge" reruns the merge loop |
+| Outcome gate | `hardesk.gate.outcome` | Here an independent evaluator checks the task's outcome goal item by item against the workspace files. Passing leaves through outlet 0; gaps leave through outlet 1 (reject), sending the missing items back to the executing node. Both outlets must be connected |
 
-**The bounce-back limit (`loopCap`, default 3)**: the cap on how many times in a row the same outlet can send work back to the same node. Reaching the cap means waiting for a human; after any human decision, the count starts over.
+**How the outcome gate works**: the task sheet carries an outcome goal (a `description` of what to deliver, a scoring `rubric`, a revision cap `max_iterations` of 1–20 defaulting to 3, and an evaluator — one agent from the library, chosen at filing time with its version pinned and frozen; the full field definitions are in [08](08-roadmap.md)). When the task reaches this gate, the evaluator examines the workspace files **read-only**, item by item, and hands in the "Acceptance verdict (<node name>)" (a JSON with the verdict, the item-by-item check, and the gap list). Five verdicts: `needs_revision` (gaps exist and the revision cap is not used up: send the gaps back to the executing node through outlet 1), `satisfied` (pass, leave through outlet 0), `max_iterations_reached` (cap exhausted without meeting the goal: stop and wait for a human, delivered files kept for manual disposition), `failed` (the evaluation itself failed: stop and wait for a human, does not count against the cap), `interrupted` (the evaluation was interrupted: stop and wait for a human). The goal reaches the evaluator's session through a `user.define_outcome` event, and progress flows through `span.outcome_evaluation_*` events (see [05](05-runtime.md)); the evaluator does not verify anything online. Past evaluations and verdicts are visible in the task console's outcome panel; a task without an outcome goal passes straight through this gate.
 
-**Waiting for a human**: the task's waiting state, for nine reasons — human sign-off, incomplete delivery, an open question, the bounce-back limit reached, a broken workflow, unmerged changes, the harness not finishing, missing input, and an unregistered command.
+**The bounce-back limit (`loopCap`, default 3)**: the cap on how many times in a row the same outlet can send work back to the same node. Reaching the cap means waiting for a human ("Repeated returns"); after any human decision, the count starts over.
+
+**Waiting for a human**: the task's waiting state — sixteen kinds, named as the task console's "What is it waiting for" panel names them:
+
+| UI name | When it happens | What "continue" means |
+|---|---|---|
+| Awaiting sign-off | A human node waits for sign-off, or the merge gate waits for a signature | On the human node press approve / send-back (a send-back comment is required); on the merge gate press "Sign & merge" |
+| Incomplete delivery | Artifacts missing, a wrong outlet name, or a nonexistent file path, and still missing after one reminder | Press continue: the stuck node reruns with the note and delivers again |
+| Agent question | The agent output `{"ask": …}` in the delivery block | Answer in the session; the task continues |
+| Repeated returns | The same outlet sent work back to the same node `loopCap` times in a row (default 3) | After a human decides how to proceed, the task moves on and the bounce-back count starts from zero |
+| Broken flow | Something is wrong with the workflow structure or a reference | Fix the workflow or the reference, then the run resumes |
+| Unmerged changes | The session closed out, but the changes sit at the merge gate | Press "Sign & merge" (or "Retry merge") in the task console |
+| Run failed | `maxRetries` exhausted — "retries exhausted" was reported | Press continue: this step runs again |
+| Missing input | An artifact the node wants to receive (filing material) was never delivered | Press "Submit materials" in the task console; once complete the task resumes from where it stopped |
+| Unregistered command | The script node's command is not in the project `hardesk.json`'s `commands` | Register the command in `commands`, then the script node runs |
+| Gate keeps failing | A self-check / re-verification gate failed twice in a row | Handle what the gate's log reports, then press continue so the gate verifies again |
+| Merge failed | A content conflict or an environmental failure | For a conflict, follow the conflict-recovery outlet to the node it points at (the conflict material is in the `merge_conflict` event); for an environmental failure, fix it and press "Retry merge" to rerun the merge loop |
+| Tool approval | The agent asked to use an `always_ask` tool | Press "Approve": the node reruns with that one tool. Press "Reject": the node reruns without the tool (the note is handed to the node) |
+| Tool result pending | The agent invoked a custom tool | Press "Return tool result" in the task console, or send `user.custom_tool_result`; the result lands as "Tool result · <tool name>" and the node reruns with it |
+| Interrupted | A human interrupted on the session (`user.interrupt`) | Press continue: this step reruns from the start; or abandon the task |
+| Goal unmet (cap exhausted) | The outcome gate returned `max_iterations_reached` | Delivered files are kept. Press continue to evaluate once more; or re-file with a revised goal, or abandon |
+| Evaluation failed | The outcome gate returned `failed` / `interrupted` (does not count against the revision cap) | After fixing the cause, press continue and the gate evaluates again |
 
 ## 8. The nine relationship types
 
@@ -161,10 +189,9 @@ Relations between agents — who reports to whom, who works with whom — are a 
 ARBP, Agent CoE, and SSC — three agent definitions built into the product, used to assemble a workflow draft together with a human. Key properties:
 
 - **Method only, no model**: the three definitions carry only responsibilities and prompts; the model is chosen and validated separately in each project.
-- **One copy per project**: the configuration is stored in the project's own database table (an interim home as of 2026-12-20; from step 3 on, each pillar becomes a versioned agent in the library, landing in that project's `agents/`, see [chapter 02](02-agent.md)); no longer "one configured instance shared by all projects".
+- **One copy per project**: the configuration is stored in the project's own database table, never shared across projects; the old "one set configured for the instance, shared by all projects" is gone.
 - **The line-building flow is unchanged**: "draft → verify each one → enable", as before.
 
 ---
 
 For the term-by-term comparison with Zhipu, including the one-level delegation this chapter does not adopt, see [chapter 07](07-glossary.md); for the reasoning behind each ruling, see section 10 of [the comparison document](../rationale/zhipu-managed-agents.md).
-

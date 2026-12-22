@@ -4,7 +4,7 @@ sidebar_label: 06 The project layer
 sidebar_position: 6
 ---
 
-> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped on 2026-12-20, and tier A (the agent definition and its versioned library, the three reference forms in a node, the canvas "+" that adds the next node; the legacy development line retired) shipped on 2026-12-21; tiers B–D are not implemented yet** (settled with the project owner item by item in a question-by-question review on 2026-12-19). Before implementation, this set is the design premise; for current terminology, see the root [GLOSSARY.md](https://github.com/WildSoul47/hardesk/blob/master/GLOSSARY.md).
+> **Status:** **Design finalized; step 1 (default vendor removed, resources moved into the project) shipped 2026-12-20, tier A shipped 2026-12-21, tiers B and C shipped 2026-12-21, tier D shipped 2026-12-22.** Everything in this chapter is live; for step-by-step UI walkthroughs see [09](09-walkthrough.md).
 >
 > This chapter covers the project layer: what a project is, which resources and configuration belong to a project, and how they map to Zhipu's account-level resources. It does not cover the agent definition itself ([02](02-agent.md), [03](03-model-harness-mode-tools.md)), workflow wiring and gates ([04](04-workflow.md)), or sessions and cost accounting ([05](05-runtime.md)).
 
@@ -20,7 +20,7 @@ Three reasons why there is no instance level:
 2. **One fewer scope.** Resources and configuration have exactly one owner level, the project. References and overrides, and validation at save time, only ever check this one place.
 3. **A project sees only its own things.** Projects are isolated by nature; no permission system is needed to keep them apart.
 
-What lands in the project repository (the file-shaped pieces): versioned agents are stored at the project root as `agents/<name>.json` ([02](02-agent.md); shipped 2026-12-21); workflows are files under `workflows/` ([04](04-workflow.md)); the nine relationship types are stored as `relations.json` at the project root, alongside `agents/` and `workflows/` ([04](04-workflow.md)); skills live at the project root in `SKILLS/`; registered commands, guard checks, and the auto-merge policy live in the project's `hardesk.json`.
+What lands in the project repository (the file-shaped pieces): versioned agents are stored at the project root as `agents/<name>.json` ([02](02-agent.md); shipped 2026-12-21); workflows are files under `workflows/` ([04](04-workflow.md)); the nine relationship types are stored as `relations.json` at the project root, alongside `agents/` and `workflows/` ([04](04-workflow.md)); skills live at the project root in `SKILLS/`; memory stores live at the project root in `memory/<store-name>/`; registered commands, guard checks, and the auto-merge policy live in the project's `hardesk.json`.
 
 ### Where today's instance-level things go
 
@@ -30,7 +30,7 @@ There used to be 11 instance-level tables: the 8 login and member tables stay; t
 |---|---|---|
 | Logins, members, roles, invitations | Instance-level tables (8 in total for login and members); supporting multiple projects and ports is a runtime concern of the program itself | Stay at the deployment level: people belong to the deployment, not to a project (see section 5) |
 | MCP registration | Instance-level registration table (1 table) | Each project's own database table; the procedures use the project-level "manage" permission, and agents and workflows validate against the project's own registry (see section 3) |
-| The three AR pillars configuration | Instance-level tables (2 tables); one set for the whole instance, shared by all projects | One copy per project, stored in the project's own database table (an interim home; step 3 merges the pillars into versioned agents in the library, see [04](04-workflow.md)) |
+| The three AR pillars configuration | Instance-level tables (2 tables); one set for the whole instance, shared by all projects | One copy per project, stored in the project's own database table, never shared across projects (see [04](04-workflow.md)) |
 
 Two more things change along with this: the glossary entry "MCP global settings = managed uniformly by the Hardesk instance" is now project-level registration; and model providers collapse from "one instance-level set in AR plus one in `hardesk.json`" into a single place in the project (see section 3).
 
@@ -41,10 +41,10 @@ Zhipu puts "resource configuration" such as environments, the vault, skills, the
 | Zhipu (account-level resource configuration) | Hardesk (project) | Where to look |
 |---|---|---|
 | Environment | Project resource library; the first version has only "local" | Section 3 of this chapter |
-| Vault | Keys live in the user-level safe; project configuration holds only references | Sections 3 and 5 of this chapter |
+| Vault | Keys live in the user-level safe; project configuration holds only references (groupable) | Sections 3 and 5 of this chapter |
 | Skills | `SKILLS/` at the project root; travels with the repository | Section 3 of this chapter |
-| Memory store | Created in the project; agents mount and use it | Section 3 of this chapter |
-| Files | Artifacts flowing through workflows, and filing materials; upload-style input is an addition, not implemented yet, tier C | [04](04-workflow.md), [08](08-roadmap.md) |
+| Memory store | Created in the project (the project root's `memory/<store-name>/`); agents mount and use it | Section 3 of this chapter |
+| Files | Uploaded through `POST /api/files`; filing materials can carry files | Section 3 of this chapter |
 
 MCP is different. Zhipu writes MCP servers directly into the agent definition (`mcp_servers` declares names and URLs, up to 20 per agent), with authentication handled separately by referencing the vault when a session is created. Hardesk uses **project registration**; agents only reference registered entries (see section 3). One point the two agree on: secrets never enter a reusable agent definition.
 
@@ -64,7 +64,7 @@ flowchart LR
     P -. "does not include" .-> L["Login accounts — belong to the deployment"]
 ```
 
-Figure: what is inside a project — two categories, the resource library and project configuration; keys and login accounts are not in the project. The memory store is not implemented yet (tier C).
+Figure: what is inside a project — two categories, the resource library and project configuration; keys and login accounts are not in the project.
 
 ## 3. The resource library and project configuration
 
@@ -73,15 +73,16 @@ Things in a project fall into two categories. For the three judging questions, s
 - **Resource library**: things that change at runtime and are shared by multiple parties. They change at runtime, so they cannot be written into an agent definition; they are shared by multiple parties, so they are collected in one place in the project.
 - **Project configuration**: things that describe "how this project runs".
 
-| Item | Category | Now (after step 1, 2026-12-20) | Afterward |
-|---|---|---|---|
-| Model providers (Hardesk-only) | Resource library | One place only: the project's `hardesk.json` (`harnesses.<harness>.providers`); the default provider is removed | Unchanged; merging the pillars into the library (step 3) does not affect this |
-| Vault references | Resource library | User-level vault; configuration holds only key references | Unchanged; group references, OAuth auto-refresh, and pre-use validation are added with tier C |
-| MCP registration (Hardesk-only) | Resource library | The project's own database table; procedures use the project-level "manage" permission, and agents and workflows validate against the project's own registry | Unchanged |
-| Skill library | Resource library | `SKILLS/` at the project root | Unchanged; must carry versions |
-| Memory store | Resource library | Not implemented yet, tier C | Unchanged; the store starts empty, old card memories are not migrated |
-| Environment | Resource library | Unnamed so far; always runs in the local project repository | Given a name and a reference; the first version has only "local" |
-| Registered commands, guard checks, auto-merge policy (Hardesk-only) | Project configuration | `hardesk.json` | Unchanged; still belongs to the project |
+| Item | Category | Current state (2026-12-22) |
+|---|---|---|
+| Model providers (Hardesk-only) | Resource library | One place only: the project's `hardesk.json` (`harnesses.<harness>.providers`); the default vendor is removed and a new project starts blank |
+| Vault references | Resource library | User-level vault; configuration holds only key references; **credential groups** can be created and referenced by MCP registration; OAuth uses authorization code + PKCE with automatic refresh |
+| MCP registration (Hardesk-only) | Resource library | The project's own database table (the settings page's "MCP servers" section); the procedures use the project-level "manage" permission, and validate-before-use runs before a node starts |
+| Skill library | Resource library | The project root's `SKILLS/`; versioned (the `version` key in the `SKILL.md` frontmatter), snapshots recorded in `skill_versions` |
+| Memory store | Resource library | The project root's `memory/<store-name>/` — the directory is the store; the settings page's "Memory stores" section creates, deletes, redacts, and shows version history |
+| Files | Resource library | Uploaded through `POST /api/files` (500 MB per file, at most 500 per session); filing materials can carry files |
+| Environment | Resource library | The reference lives in the workflow's `settings` ([04](04-workflow.md)) and runs in the local project repository; the first version has only "local" |
+| Registered commands, guard checks, auto-merge policy (Hardesk-only) | Project configuration | `hardesk.json` |
 
 Neither category **holds any agent's definition, and neither acts as a gate** (registration only records "what exists"). Every item can be created on the spot and selected right in the agent editing UI.
 
@@ -96,33 +97,44 @@ Neither category **holds any agent's definition, and neither acts as a gate** (r
 
 Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
 
-- What it is: a collection of credentials — tokens for MCP servers, OAuth credentials, or environment-variable secrets are registered into it and fetched by reference when used.
+- What it is: a collection of credentials — model keys, MCP keys, webhook signing secrets, and channel secrets all live here. **Keys live in the user-level safe** (see section 5), never in the database; project configuration holds only references.
+- **Credential groups**: the safe can hold "credential groups" (a set of keys or OAuth credentials), and MCP registration references a group.
+- **Automatic OAuth refresh**: MCP over OAuth uses authorization code + PKCE, storing the refresh token and its expiry; refresh happens automatically on expiry or a 401, with the callback at `/api/mcp-oauth/callback`.
+- **Validate before use**: before a node that references MCP starts running, credentials are resolved, OAuth about to expire is refreshed first, and connectivity is probed once (see [03](03-model-harness-mode-tools.md)).
 - Key property: **write-only** — tokens and secrets are never echoed back in any response; agents and the workspace cannot get the original text.
-- Similarities and differences with Zhipu: Hardesk stores keys in the **user-level safe** (see section 5); project configuration holds only references. Three Zhipu capabilities — group references (referencing by `vault_ids` when creating a session, up to 20), OAuth auto-refresh, and pre-use validation (checking before a session whether MCP OAuth is still valid) — are not implemented yet, tier C ([08](08-roadmap.md)).
 
 > **Note:** Keys never enter configuration; only references are stored. No configuration file in the project should ever contain a secret in plain text; rotation changes one place only, the user-level safe.
 
 ### MCP registration (Hardesk-only)
 
-- What it is: MCP (Model Context Protocol) servers registered in the project. Each entry records a server this project already has.
-- Key property: agents can only reference registered servers; addresses cannot be written directly into an agent definition. Registration **is not a gate** — being registered does not mean an agent can use it; whether an agent can use a server is decided by that agent's tools configuration ([03](03-model-harness-mode-tools.md)). You can "add MCP" directly in an agent's tools area, registering and selecting it on the spot (modeled on how n8n creates credentials inside a node).
-- Similarities and differences with Zhipu: Zhipu writes servers into the agent definition (`mcp_servers`, name + URL, up to 20); Hardesk uses project registration + agent references, validated at save time to confirm the referenced servers are registered and enabled. Neither side pre-checks connectivity; failures surface as runtime errors.
+- What it is: MCP (Model Context Protocol) servers registered in the project, managed in the settings page's "MCP servers" section. Each entry records a server this project already has.
+- Key property: agents can only reference registered servers; addresses cannot be written directly into an agent definition. Registration **is not a gate** — being registered does not mean an agent can use it; whether an agent can use a server is decided by that agent's tools configuration ([03](03-model-harness-mode-tools.md)). You can "Add MCP" directly in an agent's tools area, registering and selecting it on the spot (modeled on how n8n creates credentials inside a node).
+- Key property: **validate before use** — before a node that references MCP starts running, credentials and connectivity are validated first; failing that stops and waits for a human with the reason stated.
+- Similarities and differences with Zhipu: Zhipu writes servers into the agent definition (`mcp_servers`, name + URL, up to 20); Hardesk uses project registration + agent references, validated at save time to confirm the referenced servers are registered and enabled, and validated again before a node runs.
 
 > **Note:** MCP registration is not a gate — the registration table only answers "which servers does this project have". Whether a given agent can use a given server is decided by its tools configuration.
 
 ### Skill library
 
-- What it is: the `SKILLS/` directory at the project root, one folder per skill: a `SKILL.md` plus reference material and scripts.
-- Key property: skills are injected into the prompt by the engine; having a skill does not require turning on the built-in toolset. A skill is a whole folder and must carry a version. There is no skill marketplace.
+- What it is: the `SKILLS/` directory at the project root, one folder per skill: `SKILLS/<id>/SKILL.md` plus reference material and scripts (compatible with the Anthropic Claude Skills format).
+- Key property: **versioned** — the `SKILL.md` frontmatter may declare `version`; full body snapshots of older versions are recorded in `skill_versions`; the settings page's "Skills" section can upload new versions and retire a skill (retiring keeps the snapshots; references that follow the latest will fail). Skills are injected into the prompt by the engine; having a skill does not require turning on the built-in toolset. There is no skill marketplace.
 - Similarities and differences with Zhipu: Zhipu's skills are account-level resources (a built-in catalog, or uploading `SKILL.md` with companion files; the console has a skill marketplace, and installing is not the same as enabling). Hardesk's skills travel with the project repository; mounted on an agent they take the form `{id, version?, mode?}` ([03](03-model-harness-mode-tools.md)).
 
 ### Memory store
 
-Same as Zhipu: the word and the meaning follow Zhipu's official documentation. **Not implemented yet, tier C** ([08](08-roadmap.md)).
+Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
 
-- What it is: a persistent memory container — sessions are short-lived, the memory store is durable. It is created in the project; agents mount and use it.
-- Key property: memories appear as files; agents read and write them with ordinary file tools. Every write creates an immutable version record — auditable and redactable (content and paths can be erased for a single version while the audit trail is kept). Mounts are read-only or writable.
-- Similarities and differences with Zhipu: Zhipu builds it at the account level and mounts it on sessions; Hardesk builds it in the project, and the agent configuration specifies "which ones to mount, read-only or writable, and what to write" ([03](03-model-harness-mode-tools.md)). The old card memories are not migrated.
+- What it is: a persistent memory container — sessions are short-lived, the memory store is durable. **The directory is the store**: text files under the project root's `memory/<store-name>/`; the settings page's "Memory stores" section creates stores, deletes them, redacts versions, and shows version history.
+- Key property: memories appear as files; agents read and write them with ordinary file tools. **Every write-back creates an immutable version record** (who, which task, before/after summaries) — auditable and redactable (content and paths can be erased for a single version while the record numbering stays unbroken, so the audit trail has no gaps). Mounts are read-only or writable; read-only stores are never written back.
+- **Memory does not travel on the task branch**: a write-back lands as a commit on the main repository's current branch containing only these paths, so the merge gate never touches it (execution details in [03](03-model-harness-mode-tools.md)).
+- Similarities and differences with Zhipu: Zhipu builds it at the account level and mounts it on sessions; Hardesk builds it in the project, and the agent configuration specifies "which ones to mount, read-only or writable, and what to write" ([03](03-model-harness-mode-tools.md)). The old card memories are not migrated; stores start empty.
+
+### Files
+
+Same as Zhipu: the word and the meaning follow Zhipu's official documentation.
+
+- What it is: uploaded file resources. Upload through `POST /api/files`, 500 MB per file, at most 500 files per session.
+- Key property: filing materials can carry files, mounted into the task workspace's `inputs/` — read-only, present for the whole task, never in the task branch. **Uploaded inputs can never be downloaded (403)**; `file`-kind artifacts the agent delivers are cataloged by the platform and downloadable.
 
 ### Environment
 
@@ -164,4 +176,4 @@ All of these moves — removing the default vendor, collapsing providers into on
 
 ---
 
-For the item-by-item comparison of Hardesk and Zhipu and the index of all terms, see [07](07-glossary.md); for the tier assignments of this chapter's not-implemented-yet content, see [08](08-roadmap.md).
+For the item-by-item comparison of Hardesk and Zhipu and the index of all terms, see [07](07-glossary.md); for the build record of this chapter's content, see [08](08-roadmap.md).
