@@ -24,6 +24,7 @@
     "@trpc/server": "11.26.0",
     "ajv": "8.20.0",
     "better-auth": "^1.7.21",
+    "croner": "^11.2.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.18",
     "postgres": "^4.1.1",
