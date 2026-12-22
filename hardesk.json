@@ -1,7 +1,9 @@
 {
   "checks": [
+    "pnpm --dir frontend install --prefer-offline",
     "pnpm typecheck",
-    "node scripts/gate-test.mjs"
+    "pnpm --dir frontend lint",
+    "pnpm --dir frontend build"
   ],
   "autoMerge": true,
   "harnesses": {

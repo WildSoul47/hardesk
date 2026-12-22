@@ -33,7 +33,9 @@ Run the self-iteration line on this repository: a task is filed, an Agent builds
 - Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
 - The first task is a small fix — three node names still shown in Chinese under the English interface (`frontend/src/routes/flow.tsx`).
 - Human acceptance is signed by a delegated sub-agent that reads the change, runs the checks and approves or rejects with notes. The merge gate merges on its own; pushing stays a manual step.
-- Still open: whether the line carries an outcome gate, and whether the full test suite fits the merge gate's 10-minute limit per check.
+- The first run carries no outcome gate. Add one after the line has run once.
+- The build Agent runs on glm-5.3-flash with high reasoning effort, on the `pi` harness, in `implement` mode with the built-in tools.
+- The merge gate for this repository runs three deterministic checks: backend `pnpm typecheck`, frontend lint and frontend build (about half a minute in total, with the frontend dependencies installed first because `frontend/` is not a workspace package). The full suite is not at the gate any more. Measured on 2026-12-22 while other sessions were compiling on the same machine: 9 min 17 s against the gate's 10-minute limit per check, and 12 of 790 cases timed out at 5 s. The acceptance step runs the full suite instead, and CI after a push is the backstop.
 
 ## Open items
 
@@ -46,7 +48,7 @@ Run the self-iteration line on this repository: a task is filed, an Agent builds
 
 ## Working with this repository
 
-- Backend gate: `pnpm typecheck`, then `node scripts/gate-test.mjs` (the full suite on the isolated database `hardesk_identity_test`, 4 workers). Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
+- Backend typecheck: `pnpm typecheck`. Full suite: `node scripts/gate-test.mjs` (on the isolated database `hardesk_identity_test`, 4 workers) — run it for acceptance, not at the merge gate. Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
 - CI runs on Linux. Tests are often written on Windows first: avoid platform-specific commands and buffer-size assumptions.
 - The merge gate allows 10 minutes per check command and 5 minutes for dependency installation (`backend/worktree.ts`, `runCheckCommands`).
 - After a push, watch the real CI with `gh run watch`. Passing the CI steps locally is not the same as CI being green.
