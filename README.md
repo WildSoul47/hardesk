@@ -16,7 +16,7 @@
 
 <img src="docs/images/flow-canvas.png" alt="The Flow Canvas with a pipeline from intake to done" width="100%">
 
-Meet [hardesk](https://hardesk.com/), an open-source, self-hosted agent execution engine. Tasks go in on the built-in board, and the workflow you draw on the canvas runs agents, script and human nodes, and self-check / merge gates to do real git work.
+Meet [hardesk](https://hardesk.com/), an open-source, self-hosted agent execution engine. Tasks go in on the built-in board, and the workflow you draw on the canvas runs agents, script and human nodes, and self-check / merge / outcome gates to do real git work.
 
 > hardesk is an early Alpha and changes often. Suggestions and bug reports are welcome in [Issues](https://github.com/WildSoul47/hardesk/issues).
 
@@ -81,6 +81,16 @@ Use the URL printed by `start`. In the project settings, add a Pi-compatible pro
 - **Human gates, not human babysitting.** Self-check and merge gates, sign-offs, kill-switches. The workflow pauses for decisions, not for instructions.
 - **Cost telemetry built-in.** A per-agent, per-model token and credit ledger shows what every merge cost.
 - **Local accounts.** Invite members and grant sign-off per project, without giving approvers access to system settings or provider credentials. Accounts live in your own Postgres; there is no external identity provider.
+- **Sessions and events.** Every agent run is a session with a persisted, replayable event stream; the task console shows the running step's session live, and you can steer it with mid-run instructions or interrupt it. (Board → task → "This step's session"; the chat page runs on sessions too.)
+- **Memory stores.** Per-project long-term memory as plain markdown folders with immutable, redactable per-file versions; agents mount stores read-only or read-write. (Settings → Memory.)
+- **Credential groups with pre-flight checks.** MCP credentials live in named groups inside the vault; nodes referencing MCP get credentials and connectivity verified before each run, with OAuth tokens refreshed automatically. (Settings → Credential groups / MCP Servers (this project).)
+- **Real files.** Attach files when filing a task — they mount read-only into the task workspace — and `file` artifacts the agents deliver are cataloged and downloadable. (File a task → "Attach a file".)
+- **Custom tools.** When an agent needs the host to run something, it asks in its delivery block; you run it and return the result, and the node reruns with it. (Task console → "Send tool result".)
+- **Outcomes.** File a task with delivery requirements, a rubric, a revision cap and an evaluator agent; an independent read-only evaluator checks the workspace item by item and sends gaps back for another pass. (File a task → "Outcome goal"; the workflow needs an Outcome gate.)
+- **Evaluation and self-improvement.** Build evaluation sets, run them against a pinned agent version, compare two runs for regressions and fixes, and iterate on the system prompt — a human confirms before anything is applied. (Agents page → "Evaluate".)
+- **Scheduled tasks.** Bind an agent to a cron with initial instructions — or name a workflow, and every trigger files a task automatically. (Settings → Schedules.)
+- **Webhook notifications.** Task, session, agent, schedule and memory-store changes pushed to your HTTPS endpoint, signed per Standard Webhooks. (Settings → Webhooks.)
+- **Channel connections.** Connect a pinned agent to chat channels — generic HTTP, Feishu, WeCom, DingTalk; sessions are isolated per chat scope. (Settings → Channels.)
 
 ## Screenshots
 
