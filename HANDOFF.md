@@ -1,0 +1,58 @@
+# Handoff
+
+**Last updated:** 2026-12-22, late evening. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
+
+## Where things stand
+
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `d3a7d5a`, identical to `origin/master`; the working tree is clean; CI is green on that commit.
+
+| Step | Scope | Commits |
+|---|---|---|
+| 1 | Remove the default vendor and the zcode harness; AR, MCP and relations move into the project | `7cbbcaf` `c79f835` |
+| Tier A | One Agent definition with a versioned library; nodes reference Agents three ways; Agent library page; "+" at a free outlet | `ac978cb` `1a3fc62` `ef0c53b` |
+| Legacy cut | The hard-coded development line is gone; nodes are Agent / script / human / gates | `9cc8060` `35d073b` |
+| Tier A, wired | Per-tool approval, model params, skill versions and memory mounts reach execution; the three AR pillars are library Agents | `3c4e443` |
+| Tier C | Real files, custom tools, MCP credential groups with pre-run verification, OAuth | `75821da` |
+| Tier B | Sessions, event stream, freeze-on-file snapshots, chat on sessions | `b1bad8c` `64fd38e` `276a59a` |
+| Tier D | Outcome gate, evals and self-iteration, schedules, webhooks, channels | `f2e17a0` and the batch-4 merges |
+| Docs sync | Chapters 01–10 in both languages | `7bfe56d` `388874b` `ea3265c` |
+| After acceptance | Persona lost on bare-instruction paths; evaluation panel crash; schedule ticks queued behind the engine tick; this project's own merge gate on an isolated database | `e8dca88` `ab0b171` `a940dcb` `4158733` |
+| CI portability | Two tests that only ran on Windows | `d3a7d5a` |
+
+Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database, 4 workers), frontend build and lint clean, docs site builds in both languages.
+
+## Evidence so far
+
+One real task has run end to end through Hardesk — filed, built by an Agent, stopped for human acceptance, signed, merged by the merge gate (2026-12-22, on a repository outside this one). Nothing in this repository has been built through Hardesk yet.
+
+## Next
+
+Run the self-iteration line on this repository: an issue comes in, a task is filed, an Agent builds it, a human accepts it, the merge gate merges it. The decisions about that line are being settled with the owner; record them here once they are.
+
+## Open items
+
+- Held by the owner since 2026-12-20: automatic retry has automated coverage but has not been run through the page and a real engine.
+- After the legacy line was cut, "an Agent node hits its budget → stops for a human → the limit is raised → continue" has not been re-run on a real engine. The 2026-12-19 real run predates the cut.
+- Deliberately left for later (owner's call, 2026-12-22): server-side human-readable reasons are Chinese even under the English interface. It needs its own batch.
+- Deferred by the owner: a few default Agents; the default workspace project as a template source; deploying the docs site, site search, callout styling.
+- Engineering notes from the build, outside the specification: Feishu events are not deduplicated by `event_id`; channel inbound URLs are built from `window.location.origin` and need an external base URL behind a reverse proxy.
+- Small debts: one old `pg-smoke` case takes 86 s under 4 workers (6 s alone) and is held by a 90 s limit — root cause not investigated. The palette and the "+" menu still show three node names in Chinese under the English interface (`frontend/src/routes/flow.tsx`).
+
+## Working with this repository
+
+- Backend gate: `pnpm typecheck`, then `node scripts/gate-test.mjs` (the full suite on the isolated database `hardesk_identity_test`, 4 workers). Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
+- CI runs on Linux. Tests are often written on Windows first: avoid platform-specific commands and buffer-size assumptions.
+- The merge gate allows 10 minutes per check command and 5 minutes for dependency installation (`backend/worktree.ts`, `runCheckCommands`).
+- After a push, watch the real CI with `gh run watch`. Passing the CI steps locally is not the same as CI being green.
+- Any new run path that does not go through `chatPrompt` must put the Agent's system prompt first itself.
+
+## Conventions the owner has set
+
+- The Zhipu Managed Agents definition is the reference: take the union, ask when in doubt, never default to a vendor. Configuration is a superset, clustered by ownership.
+- Everything is done by Agents and Humans. What was cut from the engine becomes Agents in the library, wired by workflows. Lines and Agents are built by AR (the three pillars), not by hand.
+- The canvas is built directly, without prototypes.
+- No compatibility shims: old shapes are removed, not migrated.
+- "Is it all done?" is answered against the specification. Engineering notes from sub-agents are not owed to the specification.
+- Long-running external tasks are watched by a sub-agent, and the main session checks on it every five minutes.
+- Docs are English-first in content; the quality bar is Zhipu's official documentation site.
+- Handoff and other kept documents live in this repository, not on a desktop.
