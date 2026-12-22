@@ -3,7 +3,7 @@
 // 每次连上再补拉一次——所以顺序反了也不丢事件。发事件走 REST（一批 1–10 条，整批原子校验）。
 // 类型一律从 tRPC 推导（Outputs['sessionsEvents']），不手抄服务端的形状。
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PLATFORM_EVENT_NAMES } from '@shared/schemas/sessions'
+import { PLATFORM_EVENT_NAMES, USER_EVENT_NAMES } from '@shared/schemas/sessions'
 import type { Outputs } from '@/lib/trpc'
 
 export type SessionEvent = Outputs['sessionsEvents']['events'][number]
@@ -73,7 +73,9 @@ export function useSessionEvents(sessionId: string | null, opts: { names?: strin
   useEffect(() => {
     if (!sessionId) { setEvents([]); setLive(false); return }
     state.current = { anchor: undefined, streamed: new Set() }
-    const listen = (PLATFORM_EVENT_NAMES as readonly string[]).filter(n => !namesKey || namesKey.split(',').includes(n))
+    // 客户端事件（user.message 等）也要监听：流是全量推的，但客户端不发 listener 就收不到——
+    // 自己刚发的消息要等重连补拉才出现（真环境验收 2026-12-22 抓到：提问后气泡几十秒不渲染）。
+    const listen = ([...PLATFORM_EVENT_NAMES, ...USER_EVENT_NAMES] as readonly string[]).filter(n => !namesKey || namesKey.split(',').includes(n))
     const es = new EventSource(`${sessionBase}/${encodeURIComponent(sessionId)}/stream`)
     let closed = false
     const push = (event: SessionEvent) => { if (!closed) setEvents(list => mergeEvent(list, event)) }
