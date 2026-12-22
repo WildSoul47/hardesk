@@ -98,7 +98,9 @@ describe('文件资源：上传（流式与上限）', () => {
     expect(err.extra.reason).toBe('file_too_large');
     // 4 字节一块：写出第三块前拒收——落盘只消费 12 字节；源头的 read() 会预读进 16KB 缓冲（Node 默认
     // highWaterMark），那不是「读完整流」。无限假流如果被读穿会远超这个数（500 MB 上限的朴素实现要读 5 亿字节）。
-    expect(generated).toBeLessThan(64 * 1024);
+    // 预读多深由 Node 流内部决定、随平台和调度而变（本机 Windows 不到 64KB，GitHub 的 Linux 跑机实测 65548）——
+    // 这里只守「远没读完整流」，不押具体缓冲深度。
+    expect(generated).toBeLessThan(1024 * 1024);
     expect(readdirSync(filesRoot(repoRoot))).toEqual([]);
   });
 });

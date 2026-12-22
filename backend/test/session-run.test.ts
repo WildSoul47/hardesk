@@ -160,8 +160,10 @@ describe('节点会话 × 真实 Pi', () => {
       expect(model.seen.length).toBe(1); // 第一次请求始终吊着，执行器没再发请求
       const spawn = (await listEvents(db, t.id, 'pi_spawn'))[0]?.payload as { pid?: number } | undefined;
       if (spawn?.pid) {
-        const alive = execFileSync('tasklist', ['/FI', `PID eq ${spawn.pid}`, '/NH'], { encoding: 'utf8' });
-        expect(alive).not.toMatch(new RegExp(`^node\\.exe\\s+${spawn.pid}\\b`, 'm'));
+        // 不留执行器进程：跨平台的探活——signal 0 只探测不发送（原先查 Windows 的 tasklist，Linux 跑机上直接 ENOENT，
+        // 2026-12-22 推送后 CI 首跑才暴露）；进程不在抛 ESRCH，EPERM 说明在但没权限发信号，也算在
+        const alive = (() => { try { process.kill(spawn.pid!, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } })();
+        expect(alive).toBe(false);
       }
       void held;
     } finally {
