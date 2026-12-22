@@ -19,6 +19,7 @@ import {
 import type { AgentPatchInput } from '@shared/schemas/agentDefinition'
 import { AgentFields } from '@/components/agents/agent-fields'
 import { McpRegisterDialog } from '@/components/agents/mcp-register-dialog'
+import { EvalPanel, type EvalTarget } from '@/components/agents/eval-panel'
 import { defaultModelIdOf, useAgentOptions } from '@/components/agents/use-agent-options'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -69,6 +70,8 @@ function AgentsPage() {
   const [showVersions, setShowVersions] = useState(false)
   const [openVersion, setOpenVersion] = useState<number | null>(null)
   const [confirmArchive, setConfirmArchive] = useState(false)
+  // 评测面板：从卡片上的「评测」入口打开（对哪份 Agent 做评测/自迭代/草稿）
+  const [evalFor, setEvalFor] = useState<EvalTarget | null>(null)
 
   const getRes = useQuery(
     api.agentsGet.queryOptions({ id: edit?.id ?? '' }, { enabled: edit !== null, staleTime: Infinity, retry: 0 }),
@@ -314,6 +317,18 @@ function AgentsPage() {
                       <Badge variant="outline" className="text-[10px] text-muted-foreground">
                         {t('page.agents.card.version', { n: a.version })}
                       </Badge>
+                      <span className="flex-1" />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        aria-label={`${t('page.agents.evalEntry')} · ${a.name}`}
+                        onClick={e => {
+                          e.stopPropagation()
+                          setEvalFor({ id: a.id, name: a.name, version: a.version })
+                        }}
+                      >
+                        {t('page.agents.evalEntry')}
+                      </Button>
                     </div>
                   </CardContent>
                 </Card>
@@ -505,6 +520,17 @@ function AgentsPage() {
 
       {/* ===== 当场登记 MCP ===== */}
       <McpRegisterDialog open={mcpOpen} onOpenChange={setMcpOpen} onCreated={mcpCreated} />
+
+      {/* ===== 评测面板（评测集 / 运行 / 对比 / 自迭代 / 草稿）===== */}
+      <Dialog open={evalFor !== null} onOpenChange={v => { if (!v) setEvalFor(null) }}>
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[960px]">
+          <DialogHeader>
+            <DialogTitle>{t('page.evals.panelTitle')}</DialogTitle>
+            <DialogDescription className="font-mono">{evalFor?.id}</DialogDescription>
+          </DialogHeader>
+          {evalFor && <EvalPanel agent={evalFor} agents={agents} canManage={isAdmin} />}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

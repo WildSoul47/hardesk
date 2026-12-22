@@ -8,6 +8,7 @@ const agents = {
   emptyNoProvider: '项目还没有配置模型供应商：新建的 Agent 保存不了。先到 设置 → 模型 添加供应商与模型。',
   emptyNoProviderLink: '去 设置 → 模型',
   clickHint: '点击卡片编辑',
+  evalEntry: '评测',
   card: {
     version: '第 {n} 版',
     archived: '已归档',
