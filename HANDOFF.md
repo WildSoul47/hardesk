@@ -25,20 +25,22 @@ Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database,
 
 One real task has run end to end through Hardesk — filed, built by an Agent, stopped for human acceptance, signed, merged by the merge gate (2026-12-22, on a repository outside this one). Nothing in this repository has been built through Hardesk yet.
 
-## Next
+## In flight
 
-Run the self-iteration line on this repository: a task is filed, an Agent builds it, a human accepts it, the merge gate merges it. Decisions taken with the owner on 2026-12-22:
+The self-iteration line is open: `workflows/self-iteration.json`, built by AR on 2026-12-23 (three design rounds, two questions answered by hand, one hand edit of the draft), committed in `6f3e88d`. The first task on it, `ef3be408`, was filed at 11:05 and is being watched by a delegated sub-agent that signs the human acceptance step and waits for the merge gate. Decisions taken with the owner on 2026-12-22:
 
 - The line is built by AR (the three pillars), not by hand: intake → build → human acceptance → merge gate → done.
 - Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
 - The first task is a small fix — three node names still shown in Chinese under the English interface (`frontend/src/routes/flow.tsx`).
+- The build Agent is inline in the workflow file: glm-5.3-flash with high reasoning effort, on the `pi` harness, in `implement` mode with the built-in tools, `limits` of 6,000,000 credits and one retry.
 - Human acceptance is signed by a delegated sub-agent that reads the change, runs the checks and approves or rejects with notes. The merge gate merges on its own; pushing stays a manual step.
 - The first run carries no outcome gate. Add one after the line has run once.
-- The build Agent runs on glm-5.3-flash with high reasoning effort, on the `pi` harness, in `implement` mode with the built-in tools.
 - The merge gate for this repository runs three deterministic checks: backend `pnpm typecheck`, frontend lint and frontend build, with the frontend dependencies installed first because `frontend/` is not a workspace package. Measured on 2026-12-22 in a fresh worktree while other sessions were compiling on the same machine: root install 160 s, frontend install 147 s, typecheck 22 s, lint 11 s, build 40 s — about six and a half minutes in total, each inside its own limit (5 minutes for the install, 10 per check). The full suite is not at the gate any more: the same evening it took 9 min 17 s against the 10-minute limit, and 12 of 790 cases timed out at 5 s. The acceptance step runs the full suite instead, and CI after a push is the backstop.
 
 ## Open items
 
+- From real use on 2026-12-23: in the first AR session the third pillar (SSC) hit the 180-second limit and the whole round was discarded, including the changes of the two pillars that had already finished. The line was built in a second session instead. Worth a task: retry a timed-out pillar once, or keep what the finished pillars produced.
+- Fixed on 2026-12-23 (`4b6507c`): run limits written flat on node parameters (`maxCredits`, `maxRetries`) passed the contract but were never read at runtime, and the AR prompt did not say where limits go. The contract now points at `agent.limits`, the prompt documents it, and a real AR round confirmed the pillars put limits in the right place.
 - Held by the owner since 2026-12-20: automatic retry has automated coverage but has not been run through the page and a real engine.
 - After the legacy line was cut, "an Agent node hits its budget → stops for a human → the limit is raised → continue" has not been re-run on a real engine. The 2026-12-19 real run predates the cut.
 - Deliberately left for later (owner's call, 2026-12-22): server-side human-readable reasons are Chinese even under the English interface. It needs its own batch.
