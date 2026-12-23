@@ -1,10 +1,10 @@
 # Handoff
 
-**Last updated:** 2026-12-22, late evening. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
+**Last updated:** 2026-12-23, early afternoon. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
 
 ## Where things stand
 
-The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `292ef93`, nine commits ahead of `origin/master` (not pushed); CI is green on `d3a7d5a`, the last pushed commit.
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `699f0be` plus this handoff commit, thirteen commits ahead of `origin/master` (not pushed); CI is green on `d3a7d5a`, the last pushed commit.
 
 | Step | Scope | Commits |
 |---|---|---|
@@ -25,11 +25,11 @@ Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database,
 
 Two real tasks have run end to end through Hardesk. The first (2026-12-22, on a repository outside this one) was filed, built by an Agent, stopped for human acceptance, signed and merged by the merge gate. The second (2026-12-23) is this repository's own: task `ef3be408` on the self-iteration line was filed by hand, built by the Agent, accepted by a delegated reviewer and merged by the merge gate (`292ef93`).
 
-## In flight — stopped by the owner at about 12:10 on 2026-12-23
+## The self-iteration line and its first task
 
 The self-iteration line is open: `workflows/self-iteration.json`, built by AR on 2026-12-23 (three design rounds, two questions answered by hand, one hand edit of the draft), committed in `6f3e88d`.
 
-The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by the Agent in 11 minutes (`9f45870`, three files), accepted at the human node by a delegated sub-agent at 11:46 after the fast checks and two full-suite runs, and merged by the merge gate — the merge commit `292ef93` is on local master. The run was stopped while the engine was still cleaning up, so three things are unfinished: the task row still reads `implementing` at the merge gate, and the task worktree `.hardesk/wt/ef3be408` and the branch `hardesk/ef3be408` may still exist. The next engine start finishes that step (it re-runs the merge gate's checks, about ten minutes under load, then marks the task merged). Nothing was pushed. Decisions taken with the owner on 2026-12-22:
+The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by the Agent in 11 minutes (`9f45870`, three files), accepted at the human node by a delegated sub-agent at 11:46 after the fast checks and two full-suite runs, and merged by the merge gate — the merge commit `292ef93` is on local master. The owner stopped the run at about 12:10 while the engine was still cleaning up. When the instance was started again at 13:27 for the headless verification below, the engine finished that step by itself: it re-ran the merge gate's checks (six minutes), found the change already on master, marked the task `merged` at 13:33 and removed the branch and the worktree. One detail from that re-run: the task's recorded `mergeCommit` is the head of master at that moment (`b8bbcac`), not `292ef93`, the commit that carries the change. Nothing has been pushed. Decisions taken with the owner on 2026-12-22:
 
 - The line is built by AR (the three pillars), not by hand: intake → build → human acceptance → merge gate → done.
 - Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
@@ -38,6 +38,23 @@ The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by t
 - Human acceptance is signed by a delegated sub-agent that reads the change, runs the checks and approves or rejects with notes. The merge gate merges on its own; pushing stays a manual step.
 - The first run carries no outcome gate. Add one after the line has run once.
 - The merge gate for this repository runs three deterministic checks: backend `pnpm typecheck`, frontend lint and frontend build, with the frontend dependencies installed first because `frontend/` is not a workspace package. Measured on 2026-12-22 in a fresh worktree while other sessions were compiling on the same machine: root install 160 s, frontend install 147 s, typecheck 22 s, lint 11 s, build 40 s — about six and a half minutes in total, each inside its own limit (5 minutes for the install, 10 per check). The full suite is not at the gate any more: the same evening it took 9 min 17 s against the 10-minute limit, and 12 of 790 cases timed out at 5 s. The acceptance step runs the full suite instead, and CI after a push is the backstop.
+
+## Headless: no console windows (2026-12-23)
+
+The owner asked for Pi to run headless after console windows kept opening during the first task. Cause: the instance had been started without a console, and on Windows a child process started without `windowsHide` then gets a console of its own — a visible window for every Pi, git and pnpm start. On this machine a new console opens as a Windows Terminal window, owned by `WindowsTerminal.exe`, not by the process that started it.
+
+Fix: every child process in `backend/` is started with `windowsHide: true` (`b8bbcac`) — the engine's worker, Pi in both modes (one-shot and RPC), git, the project commands of the merge gate, the port scan. A child started this way gets a console without a window, and everything it starts inherits it. Guard 8 in `backend/test/guards.test.ts` keeps it that way: it fails on a call without `windowsHide: true` and, since `699f0be`, on a child-process starter passed around as a value.
+
+`699f0be` also fixes the watchdog, found while extending the guard. Its restart command pointed at `src/cli.ts`, a path that has never existed in this repository (the entry is `backend/cli.ts`), so the automatic restart after a stalled heartbeat could not have worked; and its default spawn had no `windowsHide`. A test now covers the default path and checks that the entry file exists.
+
+Verified in the real environment on 2026-12-23. The instance was started detached (no console at all) and a WinEvent hook (`EVENT_OBJECT_SHOW`) recorded every window shown — no sampling, no filter by process name.
+
+- Positive control, done twice: a console-less parent starting a child without `windowsHide` for 300 ms opened a Windows Terminal window, and the hook recorded it. The second control ran at the end of a run, so the hook is known to catch short-lived windows and to stay alive.
+- Pi on the RPC path (a chat session, 3 seconds) and on the one-shot runner path (an AR pillar check, about two and a half minutes): no window.
+- Four git history reads and one port scan (PowerShell) in the web process: no window.
+- A full merge-gate run was covered only by the earlier name-filtered sampling and by the guard; it was not repeated under the hook.
+
+The AR pillar check used as the probe writes to this project's pillar configuration: one attempt came back `ok: false` (the model's output was not valid JSON), the next `ok: true`. The configuration shows the passing check.
 
 ## Open items
 
@@ -51,10 +68,13 @@ The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by t
 - Deliberately left for later (owner's call, 2026-12-22): server-side human-readable reasons are Chinese even under the English interface. It needs its own batch.
 - Deferred by the owner: a few default Agents; the default workspace project as a template source; deploying the docs site, site search, callout styling.
 - Engineering notes from the build, outside the specification: Feishu events are not deduplicated by `event_id`; channel inbound URLs are built from `window.location.origin` and need an external base URL behind a reverse proxy.
-- Small debts: one old `pg-smoke` case takes 86 s under 4 workers (6 s alone) and is held by a 90 s limit — root cause not investigated. The palette and the "+" menu still show three node names in Chinese under the English interface (`frontend/src/routes/flow.tsx`).
+- Seen on 2026-12-23 while probing, not fixed: the pillar configuration check does not retry when the model's output is not valid JSON. It reports a failed check at once, and the page shows it until someone runs the check again. A retry, as AR session rounds already do for a bad pillar, would make it less noisy.
+- Small debt in the merge gate: a re-run on a task whose change is already on master records the head of master as `mergeCommit`, not the commit that carries the change (see the first task above). Harmless so far.
+- Small debts: one old `pg-smoke` case takes 86 s under 4 workers (6 s alone) and is held by a 90 s limit — root cause not investigated.
 
 ## Working with this repository
 
+- Every child process started from `backend/` carries `windowsHide: true`; guard 8 fails otherwise. To check for pop-ups for real, start the instance detached (no console) and record windows with a WinEvent hook plus a positive control, as described under "Headless" — sampling by process name misses Windows Terminal windows on this machine.
 - Backend typecheck: `pnpm typecheck`. Full suite: `node scripts/gate-test.mjs` (on the isolated database `hardesk_identity_test`, 4 workers) — run it for acceptance, not at the merge gate. Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
 - CI runs on Linux. Tests are often written on Windows first: avoid platform-specific commands and buffer-size assumptions.
 - The merge gate allows 10 minutes per check command and 5 minutes for dependency installation (`backend/worktree.ts`, `runCheckCommands`).
@@ -71,3 +91,4 @@ The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by t
 - Long-running external tasks are watched by a sub-agent, and the main session checks on it every five minutes.
 - Docs are English-first in content; the quality bar is Zhipu's official documentation site.
 - Handoff and other kept documents live in this repository, not on a desktop.
+- Hardesk runs headless: neither it nor anything it starts may open a console window (owner, 2026-12-23).
