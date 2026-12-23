@@ -4,7 +4,7 @@
 
 ## Where things stand
 
-The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `d3a7d5a`, identical to `origin/master`; the working tree is clean; CI is green on that commit.
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `292ef93`, nine commits ahead of `origin/master` (not pushed); CI is green on `d3a7d5a`, the last pushed commit.
 
 | Step | Scope | Commits |
 |---|---|---|
@@ -23,11 +23,13 @@ Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database,
 
 ## Evidence so far
 
-One real task has run end to end through Hardesk — filed, built by an Agent, stopped for human acceptance, signed, merged by the merge gate (2026-12-22, on a repository outside this one). Nothing in this repository has been built through Hardesk yet.
+Two real tasks have run end to end through Hardesk. The first (2026-12-22, on a repository outside this one) was filed, built by an Agent, stopped for human acceptance, signed and merged by the merge gate. The second (2026-12-23) is this repository's own: task `ef3be408` on the self-iteration line was filed by hand, built by the Agent, accepted by a delegated reviewer and merged by the merge gate (`292ef93`).
 
-## In flight
+## In flight — stopped by the owner at about 12:10 on 2026-12-23
 
-The self-iteration line is open: `workflows/self-iteration.json`, built by AR on 2026-12-23 (three design rounds, two questions answered by hand, one hand edit of the draft), committed in `6f3e88d`. The first task on it, `ef3be408`, was filed at 11:05 and is being watched by a delegated sub-agent that signs the human acceptance step and waits for the merge gate. Decisions taken with the owner on 2026-12-22:
+The self-iteration line is open: `workflows/self-iteration.json`, built by AR on 2026-12-23 (three design rounds, two questions answered by hand, one hand edit of the draft), committed in `6f3e88d`.
+
+The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by the Agent in 11 minutes (`9f45870`, three files), accepted at the human node by a delegated sub-agent at 11:46 after the fast checks and two full-suite runs, and merged by the merge gate — the merge commit `292ef93` is on local master. The run was stopped while the engine was still cleaning up, so three things are unfinished: the task row still reads `implementing` at the merge gate, and the task worktree `.hardesk/wt/ef3be408` and the branch `hardesk/ef3be408` may still exist. The next engine start finishes that step (it re-runs the merge gate's checks, about ten minutes under load, then marks the task merged). Nothing was pushed. Decisions taken with the owner on 2026-12-22:
 
 - The line is built by AR (the three pillars), not by hand: intake → build → human acceptance → merge gate → done.
 - Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
@@ -39,6 +41,9 @@ The self-iteration line is open: `workflows/self-iteration.json`, built by AR on
 
 ## Open items
 
+- From the first run, not diagnosed yet: the merge gate's first attempt failed at the `advance` stage (after all checks had passed) and the automatic retry passed eight minutes later. The `merge_finished` event carries only the stage, not the reason, so the cause is lost. Worth a task: record the failure detail on the event.
+- From the first run, not diagnosed yet: under full load two test files failed when run alone — `schedules.test.ts` (one case; the report says it expects the next run at 09:30 today and gets tomorrow, which looks time-of-day dependent) and `http-surface.test.ts` (error not captured).
+- From the first run: the acceptance step cost far more than the build — two full-suite runs of about 11 minutes each at 100% CPU, plus re-runs of the failed files. While other sessions are compiling on this machine, the full suite is not a usable acceptance signal; the three fast checks are.
 - From real use on 2026-12-23: in the first AR session the third pillar (SSC) hit the 180-second limit and the whole round was discarded, including the changes of the two pillars that had already finished. The line was built in a second session instead. Worth a task: retry a timed-out pillar once, or keep what the finished pillars produced.
 - Fixed on 2026-12-23 (`4b6507c`): run limits written flat on node parameters (`maxCredits`, `maxRetries`) passed the contract but were never read at runtime, and the AR prompt did not say where limits go. The contract now points at `agent.limits`, the prompt documents it, and a real AR round confirmed the pillars put limits in the right place.
 - Held by the owner since 2026-12-20: automatic retry has automated coverage but has not been run through the page and a real engine.
