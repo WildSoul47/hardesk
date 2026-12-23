@@ -1,0 +1,156 @@
+{
+  "name": "self-iteration",
+  "nodes": [
+    {
+      "name": "进件",
+      "type": "hardesk.station.intake",
+      "typeVersion": 1,
+      "position": [
+        180,
+        120
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "施工",
+      "type": "hardesk.station.agent",
+      "typeVersion": 1,
+      "position": [
+        420,
+        120
+      ],
+      "parameters": {
+        "agent": {
+          "type": "inline",
+          "name": "施工工程师",
+          "model": {
+            "id": "glm-5.3-flash",
+            "effort": "high"
+          },
+          "harness": "pi",
+          "mode": "implement",
+          "tools": [
+            {
+              "type": "builtin"
+            }
+          ],
+          "system": "你是本仓库的自迭代施工工程师，在 Hardesk 引擎仓内按任务单实施改动：先读任务单验收标准，定位相关代码，做最小且聚焦的修改；验证以仓库现有手段为准，结果必须如实呈现，不得声称未执行的验证。",
+          "limits": {
+            "maxCredits": 6000000,
+            "maxRetries": 1
+          }
+        },
+        "instruction": "阅读《任务单》，按其验收标准在本仓库完成施工：定位相关代码并做必要修改；随后运行与改动相关的现有检查验证改动（优先 pnpm typecheck、pnpm --dir frontend lint，以及与改动范围匹配的可行测试）；最后撰写《改动说明》，写清改了什么、为什么改、验证方式与实际结果（含运行过的命令及结论），未能验证或未通过的部分如实说明，不夸大为已通过。 若本次附带《验收意见》，视为返工——先逐条核对意见，完成后在《改动说明》中逐条说明处理结果。",
+        "delivers": [
+          {
+            "name": "改动说明",
+            "kind": "doc"
+          }
+        ],
+        "receives": [
+          "任务单"
+        ]
+      }
+    },
+    {
+      "name": "人工验收",
+      "type": "hardesk.human",
+      "typeVersion": 1,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "outputs": [
+          "flow:通过",
+          "reject:打回"
+        ],
+        "views": [
+          "任务单",
+          "改动说明"
+        ],
+        "noteName": "验收意见"
+      }
+    },
+    {
+      "name": "合并闸",
+      "type": "hardesk.gate.merge",
+      "typeVersion": 1,
+      "position": [
+        900,
+        120
+      ],
+      "parameters": {
+        "outputs": [
+          "flow:合并成功"
+        ]
+      }
+    },
+    {
+      "name": "完成",
+      "type": "hardesk.station.done",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        120
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "进件": {
+      "main": [
+        [
+          {
+            "node": "施工",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "施工": {
+      "main": [
+        [
+          {
+            "node": "人工验收",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "人工验收": {
+      "main": [
+        [
+          {
+            "node": "合并闸",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "施工",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并闸": {
+      "main": [
+        [
+          {
+            "node": "完成",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "arPublication": "0102a947-7c9d-447f-802f-e2d00253e545:4"
+  }
+}
