@@ -13,7 +13,8 @@ export type { ProjectCommand };
 const exec = promisify(execFile);
 
 function execProject(file: string, args: string[], opts: { cwd: string; timeout: number }) {
-  return exec(file, args, { ...opts, env: projectChildEnv(), maxBuffer: 20 * 1024 * 1024 });
+  // windowsHide＝无头（2026-12-23）：Hardesk 没有控制台时，不带它的每个子进程都会开一个可见的控制台窗口
+  return exec(file, args, { ...opts, env: projectChildEnv(), maxBuffer: 20 * 1024 * 1024, windowsHide: true });
 }
 
 export interface RepoConfig {

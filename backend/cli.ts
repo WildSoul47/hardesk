@@ -286,6 +286,7 @@ async function main(): Promise<void> {
       const worker = fork(fileURLToPath(import.meta.url), ['start', '--repo', initial.cfg.repoRoot, '--interval', String(ms)], {
         detached: true,
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        windowsHide: true, // 无头：工作进程不占控制台窗口，它拉起的子进程同样无窗（见 harness/runner.ts）
       });
       let closing = false;
       const stopWeb = async () => {
@@ -520,7 +521,7 @@ async function main(): Promise<void> {
     if (existsSync(dbPath) && reports.every(r => r.ok)) {
       try {
         const db = await openDb(dbPath);
-        const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repoPath, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+        const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repoPath, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, windowsHide: true });
         const entries = parseWorktreeList(out, worktreeRoot({ repoRoot: repoPath, baseBranch: 'master', checks: [] }));
         const findings = auditWorktrees((await listTasks(db)).map(t => ({ id: t.id, status: t.status })), TERMINAL_STATUSES, entries);
         if (findings.length === 0) console.log(`坞位对账：${entries.length} 位在册，无泄漏`);

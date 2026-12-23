@@ -42,7 +42,9 @@ function execTracked(cmd: string, args: string[], opts: { cwd?: string; timeout?
     const t0 = Date.now();
     let child: ChildProcess;
     try {
-      child = execFile(cmd, args, opts, (err, stdout, stderr) => {
+      // windowsHide：无头（2026-12-23）。Hardesk 自己没有控制台时（后台启动、桌面壳拉起），不带它的子进程会各开一个可见的控制台窗口；
+      // 带上之后子进程挂在一个没有窗口的控制台上，Pi 再拉起来的命令都继承它，整棵树无窗。
+      child = execFile(cmd, args, { ...opts, windowsHide: true }, (err, stdout, stderr) => {
         const durationMs = Date.now() - t0;
         const meta = { pid: child?.pid ?? 0, exitCode: child?.exitCode ?? (err ? 1 : 0), durationMs, killed: (err as any)?.killed ?? false, aborted: false };
         if (err) reject(Object.assign(err, { stdout, stderr, ...meta }));
@@ -73,7 +75,7 @@ export function execWatched(cmd: string, args: string[], opts: ExecOpts, watch: 
     const t0 = Date.now();
     let child: ChildProcess;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       reject(err);
       return;

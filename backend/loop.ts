@@ -102,7 +102,7 @@ export async function stopLoop(db: DbHandle, killImpl?: (pid: number) => void, e
   const defaultKill = (p: number) => {
     if (process.platform === 'win32') {
       const exe = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\taskkill.exe`;
-      const r = spawnSync(exe, ['/T', '/F', '/PID', String(p)], { stdio: 'ignore' });
+      const r = spawnSync(exe, ['/T', '/F', '/PID', String(p)], { stdio: 'ignore', windowsHide: true });
       if (r.error || r.status !== 0) {
         try { process.kill(p, 0); } catch { return; } // 已死=目标达成
         throw new Error(`taskkill 退出码 ${r.status ?? r.error?.message}，进程 ${p} 仍存活`);

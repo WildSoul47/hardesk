@@ -423,7 +423,7 @@ export function startPiSession(
         delete env.HARDESK_CREDENTIALS;
       }
       const vec = spawnVector('pi', args);
-      child = spawn(vec.cmd, vec.args, { cwd: opts.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(vec.cmd, vec.args, { cwd: opts.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       wireChild();
     } catch (err) {
       cleanup();

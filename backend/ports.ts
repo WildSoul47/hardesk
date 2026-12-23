@@ -175,7 +175,7 @@ function snapshotListenersWindows(): Listener[] {
     '}',
     '$out',
   ].join('\n');
-  const raw = execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+  const raw = execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000, windowsHide: true });
   const seen = new Map<number, Listener>();
   for (const line of raw.split('\n')) {
     const [portS, pidS, process, cmdline] = line.trim().split('\t');
@@ -224,5 +224,5 @@ export function safeKillPort(port: number, opts: { repoRoot: string; force?: boo
 
 /** 执行杀（decision.ok 后调用；Windows taskkill 单 PID，不碰树外的别人） */
 export function executeKillPid(pid: number): void {
-  execFileSync('taskkill', ['/F', '/PID', String(pid)], { stdio: 'pipe' });
+  execFileSync('taskkill', ['/F', '/PID', String(pid)], { stdio: 'pipe', windowsHide: true });
 }

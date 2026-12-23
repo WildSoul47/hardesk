@@ -219,3 +219,45 @@ describe('守卫⑦：界面文案的插值只用单花括号', () => {
     expect(localeFiles.some(file => /:\s*'[^']*\{[a-zA-Z]+\}[^']*'/.test(readFileSync(file, 'utf8')))).toBe(true);
   });
 });
+
+describe('守卫⑧：后端拉子进程一律无头（windowsHide）', () => {
+  // 2026-12-23：Hardesk 自己没有控制台时（后台启动、桌面壳拉起），不带 windowsHide 的子进程各开一个可见的控制台窗口——
+  // Pi、git、pnpm 每起一次弹一个窗。带上之后整棵进程树挂在一个没有窗口的控制台上（Windows 实测：含经 bash 再拉起的孙进程）。
+  const starters = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
+  const backendFiles = walk(path.join(root, 'backend'), ['.ts']).filter(file => !/\/test\/|\.test\.ts$/.test(rel(file)));
+  const offences: string[] = [];
+  let calls = 0;
+  for (const file of backendFiles) {
+    const src = code(file);
+    const names = new Set<string>();
+    for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]/g)) {
+      for (const item of m[1]!.split(',')) {
+        const name = item.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()!.trim();
+        if (starters.includes(name)) names.add(name);
+      }
+    }
+    // promisify(execFile) 这类别名（worktree.ts 的 exec）同样要查
+    for (const m of src.matchAll(/(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*promisify\((\w+)\)/g)) if (names.has(m[2]!)) names.add(m[1]!);
+    for (const name of names) {
+      for (const m of src.matchAll(new RegExp(`(?<![\\w$.])${name}\\s*\\(`, 'g'))) {
+        calls++;
+        const open = m.index! + m[0].length - 1;
+        let depth = 0;
+        let i = open;
+        for (; i < src.length; i++) {
+          if (src[i] === '(') depth++;
+          else if (src[i] === ')' && --depth === 0) break;
+        }
+        if (!/windowsHide\s*:\s*true/.test(src.slice(open, i + 1))) offences.push(`${rel(file)}: ${name}(…) 没带 windowsHide: true`);
+      }
+    }
+  }
+
+  it('后端每一处拉子进程都带 windowsHide: true', () => {
+    expect(offences).toEqual([]);
+  });
+
+  it('守卫不空转：扫到的调用点不少于九处', () => {
+    expect(calls).toBeGreaterThanOrEqual(9);
+  });
+});

@@ -106,7 +106,7 @@ export async function buildGitGraph(repoRoot: string, db: DB, limit: number): Pr
   const raw = execFileSync(
     'git',
     ['log', '--all', '--date-order', `--max-count=${limit}`, '--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s'],
-    { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024, encoding: 'utf8' },
+    { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
   );
   const commits = parseGitLogRaw(raw);
   const id8ToFull = new Map<string, string>();
