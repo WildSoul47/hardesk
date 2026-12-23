@@ -5,7 +5,7 @@ import path from 'node:path';
 import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { AR_ROLES, createArConfigStore, pillarSetHash } from '../ar-config.js';
-import { checkArPillar, createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
+import { arPrompt, checkArPillar, createArSession, listArSessions, updateArSession, type ArContext } from '../ar.js';
 import type { ProviderConfig } from '../harness/registry.js';
 import { memoryArConfigPort, envWithProviders, readyArConfig, testPillars, testProviders } from './ar-config-fixture.js';
 
@@ -21,6 +21,14 @@ const worker = (name: string) => ({ name, type: 'hardesk.station.agent', typeVer
     agent: { type: 'inline', name, model: { id: 'm' }, harness: 'pi', mode: 'ask', tools: [] } } });
 
 describe('AR 建线会话', () => {
+  it('给支柱的提示词写明运行上限的落点：内联 Agent 的 limits，不写在节点参数上（2026-12-23 实测：提示词漏了这一项，支柱把上限写成平铺的节点参数）', () => {
+    const prompt = arPrompt('coe', { goal: '自迭代线', doc: { name: 'self-iteration', nodes: [], connections: {} }, decisions: [], round: 1, mode: 'design',
+      humanKeys: [], priorIssues: [], facts: { taskSheet: '任务单', models: [], skills: [], commands: [], mcps: [], agents: [],
+        project: { baseBranch: 'master', autoMerge: false, checks: [], keyedProviders: [] } } });
+    expect(prompt).toContain('"limits":{"maxCredits"');
+    expect(prompt).toContain('不要写到节点参数上');
+  });
+
   it('坏 JSON 只重试出错的支柱，扁平差量与旧格式一起合并', async () => {
     const db = await openDb(':memory:');
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'hardesk-ar-format-'));

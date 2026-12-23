@@ -83,6 +83,15 @@ describe('合同层：节点参数里的 agent 三种写法', () => {
     const messages = collectWorkflowIssues(doc);
     expect(messages).toContainEqual(expect.stringContaining('parameters.agent 须为对象'));
     expect(messages).toContainEqual(expect.stringContaining('还留着旧的平铺字段（modelRef、access）'));
+    // 运行上限早期的平铺写法：引擎只读 Agent 定义上的 limits，写在节点参数上不生效——要点名指路，不能放行
+    doc.nodes[1]!.parameters = { agent: inline, instruction: '写一句', delivers: [{ name: '稿', kind: 'doc' }], maxCredits: 6000000, maxRetries: 1 };
+    const flatLimits = collectWorkflowIssues(doc);
+    expect(flatLimits).toHaveLength(1);
+    expect(flatLimits[0]).toContain('运行上限写错了位置（maxCredits、maxRetries 写在节点参数上，不会生效）');
+    expect(flatLimits[0]).toContain('parameters.agent.limits');
+    // 上限放进 Agent 定义就是合法写法
+    doc.nodes[1]!.parameters = { agent: { ...inline, limits: { maxCredits: 6000000, maxRetries: 1 } }, instruction: '写一句', delivers: [{ name: '稿', kind: 'doc' }] };
+    expect(collectWorkflowIssues(doc)).toEqual([]);
     doc.nodes[1]!.parameters = { agent: inline, instruction: '写一句', delivers: [{ name: '稿', kind: 'doc' }] };
     expect(collectWorkflowIssues(doc)).toEqual([]);
   });

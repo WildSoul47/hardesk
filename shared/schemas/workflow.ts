@@ -188,6 +188,9 @@ export interface AgentNodeSpec {
 
 /** 旧的平铺写法留在节点参数里的键：这些都已经归 Agent 定义，读到就指路 */
 const OLD_FLAT_KEYS = ['modelRef', 'thinking', 'systemPrompt', 'access', 'mcps', 'skills', 'limits', 'harness'];
+/** 运行上限早期的平铺写法（卡编辑器时代留下的两个键）：引擎只读 Agent 定义上的 limits，写在节点参数上不生效。
+ *  2026-12-23 实测：AR 建线把上限写成了这种形状，其余平铺键都被拦下，这两个却放行。 */
+const FLAT_LIMIT_KEYS = ['maxCredits', 'maxRetries'];
 
 /** 这个节点的 Agent 会不会改工作区（决定要不要多交一份「本步改动」）。内联的看它自己的定义；
  *  引用库里的那份在这里读不到定义——先按「可能会」算，保存时的项目级检查再按真实定义纠正下游的接收。 */
@@ -326,6 +329,8 @@ function pipelineIssues(nodes: WorkflowNode[], connected: Set<string>): Workflow
       for (const problem of spec.agentProblems) add(n, `${at} ${problem}`);
       const stale = OLD_FLAT_KEYS.filter(key => p[key] !== undefined);
       if (stale.length) add(n, `${at} 还留着旧的平铺字段（${stale.join('、')}）：模型、提示词、技能、MCP、运行上限都归 Agent 定义——写进 parameters.agent`);
+      const flatLimits = FLAT_LIMIT_KEYS.filter(key => p[key] !== undefined);
+      if (flatLimits.length) add(n, `${at} 运行上限写错了位置（${flatLimits.join('、')} 写在节点参数上，不会生效）——内联的写进 parameters.agent.limits（{ maxCredits, maxRetries }），引用库里的写进库那份 Agent 的 limits`);
       if (!Array.isArray(p.delivers) || p.delivers.length === 0) {
         add(n, `${at} 还没声明要交付的产物（parameters.delivers 至少一项：名称＋类型 doc/file/log）`);
       }
