@@ -6,7 +6,8 @@
 //    30 分钟，若只在拍首写心跳，长拍期间 watchdog 会误判死亡→双循环互踩同一坞位。
 // ② watchdog 被动探活：不监听端口不常驻不写心跳（并行会话纪律），外部 schtasks/cron 驱动。
 //    三分支：新鲜→退出；超时+有非终态任务→记事件+detached 拉起新 start；从无心跳→提示不动。
-// ③ 重启命令镜像仓库现行启动习惯：npx tsx --env-file=.env src/cli.ts start --repo <root>。
+// ③ 重启命令镜像仓库现行启动习惯：npx tsx --env-file=.env backend/cli.ts start --repo <root>（入口相对仓库根）。
+//    2026-12-23 修刀：这里曾写 src/cli.ts——仓库里从没有这个路径（入口一直是 backend/cli.ts），自愈重拉一直是死的。
 // 批 6 数据层重写：settings 表的读写与三段事务（认领/心跳/释放）全走 Drizzle 构造器；事务经 d.transaction
 // （底层仍是 sql.begin：独占连接并进 postgres:pool 仪表，与原先一致）。
 import { spawn, spawnSync } from 'node:child_process';
@@ -158,7 +159,7 @@ export async function readHeartbeat(db: DbHandle, now: number = Date.now()): Pro
 
 /** detached 拉起所需的最小 spawn 形状（测试注入 mock 用同一形状断言） */
 export interface DetachedChild {
-  pid: number | undefined;
+  pid?: number;
   unref(): void;
   on(event: 'error', listener: (err: Error) => void): unknown;
 }
@@ -190,7 +191,7 @@ export async function runWatchdog(opts: {
   const now = opts.now ?? Date.now();
   const hb = await readHeartbeat(opts.db, now);
   if (!hb) {
-    console.log('watchdog：从无心跳记录（start 循环未启动过），不动作。拉起：npx tsx --env-file=.env src/cli.ts start --repo .');
+    console.log('watchdog：从无心跳记录（start 循环未启动过），不动作。拉起：npx tsx --env-file=.env backend/cli.ts start --repo .');
     return 'no-heartbeat';
   }
   if (hb.ageMs < graceMs) {
@@ -208,7 +209,7 @@ export async function runWatchdog(opts: {
   const args = [
     'tsx',
     ...(envFile ? [`--env-file=${envFile}`] : []),
-    'src/cli.ts',
+    'backend/cli.ts',
     'start',
     '--repo',
     opts.repoRoot,
@@ -221,7 +222,9 @@ export async function runWatchdog(opts: {
     cmd,
     graceMs,
   });
-  const doSpawn: DetachedSpawn = opts.spawnFn ?? (spawn as DetachedSpawn);
+  // 无头（2026-12-23）：watchdog 多半没有控制台（外部调度拉起），这一下不藏窗口就是一个常驻的 cmd 窗口。
+  // 注入的 spawnFn 是测试的口；真缺省在这一处直接调用并带上 windowsHide（守卫⑧不许把 spawn 当值递出去）。
+  const doSpawn: DetachedSpawn = opts.spawnFn ?? ((cmd, args, opts) => spawn(cmd, args, { ...opts, windowsHide: true }));
   const child = doSpawn('npx', args, { cwd: opts.repoRoot, detached: true, stdio: 'ignore', shell: true });
   child.unref();
   child.on?.('error', () => {}); // detached+ignore 下 spawn 异步失败也不炸 watchdog 自身（事件里已有 cmd 可查）

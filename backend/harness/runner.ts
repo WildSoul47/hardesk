@@ -362,8 +362,8 @@ function planningFailureDetail(raw: unknown, key: string): string | undefined {
 
 /** AR accepts only completed assistant output from a no-tool JSONL stream, never raw stdout. */
 function parsePlanningPiJson({ stdout, pid, exitCode, durationMs }: ExecResult, key: string): RunResult {
-  const spawn = { pid, exitCode, durationMs };
-  const fail = (code: string, message: string): never => { throw Object.assign(new Error(message), { code, spawn }); };
+  const meta = { pid, exitCode, durationMs };
+  const fail = (code: string, message: string): never => { throw Object.assign(new Error(message), { code, spawn: meta }); };
   const stop = (reason: 'error' | 'aborted' | 'length' | 'unknown', raw?: unknown): never => {
     const detail = planningFailureDetail(raw, key);
     return fail('PI_STOP_REASON', `Pi 模型调用未完成（stopReason=${reason}）${detail ? `：${detail}` : ''}`);
@@ -402,7 +402,7 @@ function parsePlanningPiJson({ stdout, pid, exitCode, durationMs }: ExecResult, 
   if (reason === 'error' || reason === 'aborted' || reason === 'length') stop(reason, final?.errorMessage);
   if (final && reason !== 'stop') stop('unknown');
   if (!text) fail('PI_NO_ASSISTANT_TEXT', 'Pi JSON 事件流无 assistant 文本输出');
-  return { text: text.replaceAll(key, '[REDACTED]'), usage, spawn };
+  return { text: text.replaceAll(key, '[REDACTED]'), usage, spawn: meta };
 }
 
 /**

@@ -1,8 +1,9 @@
 // 循环自愈地基测试：心跳写读往返 + watchdog 三分支判定（spawn 注入 mock 断言 detached/参数）。
 // 血案背景：start 无声死亡×2 无从取证——心跳+watchdog+pi 留尸是 24h 无人值守的地基。
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { vi, describe, expect, it, afterAll } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { openDb, setSetting, getSetting, type DB } from '../db.js';
@@ -20,6 +21,10 @@ import {
   type DetachedChild,
 } from '../loop.js';
 import { shutdownPool } from '../db/pg.js';
+
+// 真缺省的 spawn 只在「不注入 spawnFn」时走到：换成桩，断言它带的选项（其余用例都注入自己的桩，不受影响）
+const realSpawn = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(), spawn: realSpawn }));
 
 afterAll(async () => { await shutdownPool(); });
 
@@ -103,9 +108,9 @@ describe('watchdog 三分支判定', () => {
     expect(spawnFn).toHaveBeenCalledTimes(1);
     const [cmd, args, opts] = spawnFn.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
     expect(cmd).toBe('npx');
-    expect(args[0]).toBe('tsx'); // 镜像现行启动：npx tsx --env-file=.env src/cli.ts start --repo <root>
+    expect(args[0]).toBe('tsx'); // 镜像现行启动：npx tsx --env-file=.env backend/cli.ts start --repo <root>
     expect(args).toContain('--env-file=.env');
-    expect(args).toContain('src/cli.ts');
+    expect(args).toContain('backend/cli.ts');
     expect(args).toContain('start');
     expect(args[args.indexOf('--repo') + 1]).toBe(repo);
     expect(opts).toMatchObject({ cwd: repo, detached: true, stdio: 'ignore', shell: true });
@@ -115,6 +120,24 @@ describe('watchdog 三分支判定', () => {
     expect(p.activeTasks).toBe(1);
     expect(p.graceMs).toBe(360_000);
     expect(String(p.cmd)).toContain('start');
+  });
+
+  it('分支 b 不注入 spawnFn：真缺省的 spawn 无头（windowsHide），拉起的是仓库里真实存在的入口', async () => {
+    const db = await memDb();
+    await setSetting(db, HEARTBEAT_KEY, new Date(Date.now() - 3_600_000).toISOString());
+    await createTask(db, '活单', '验收标准');
+    realSpawn.mockReset();
+    realSpawn.mockReturnValue(fakeChild());
+    const v = await runWatchdog({ db, repoRoot: '/tmp/repo', graceMs: 360_000 });
+    expect(v).toBe('restarted');
+    expect(realSpawn).toHaveBeenCalledTimes(1);
+    const [cmd, args, opts] = realSpawn.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
+    expect(cmd).toBe('npx');
+    // 入口相对仓库根，文件必须真的在：这里曾写 src/cli.ts（本仓从没有过），自愈重拉一直是死的
+    expect(args[1]).toBe('backend/cli.ts');
+    expect(existsSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', args[1]!))).toBe(true);
+    // watchdog 多半没有控制台（外部调度拉起）：不藏窗口，这一下就是一个常驻的 cmd 窗口
+    expect(opts).toMatchObject({ detached: true, stdio: 'ignore', shell: true, windowsHide: true });
   });
 
   it('分支 b 边界：超时但全是终态任务 → 不重启（无单可跑）', async () => {

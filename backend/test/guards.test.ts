@@ -220,24 +220,56 @@ describe('守卫⑦：界面文案的插值只用单花括号', () => {
   });
 });
 
+/** 一行里的字符串与 // 注释抹成空白（只认不跨行的 '…' "…" `…`）：查「starter 当值传递」时，
+ *  属性名、报错文案里提到的名字、行尾注释里提到的名字都不算引用。 */
+function blankStringsAndComments(line: string): string {
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const end = line.indexOf(ch, i + 1);
+      const stop = end === -1 ? line.length : end + 1;
+      out += ' '.repeat(stop - i);
+      i = stop - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 describe('守卫⑧：后端拉子进程一律无头（windowsHide）', () => {
   // 2026-12-23：Hardesk 自己没有控制台时（后台启动、桌面壳拉起），不带 windowsHide 的子进程各开一个可见的控制台窗口——
   // Pi、git、pnpm 每起一次弹一个窗。带上之后整棵进程树挂在一个没有窗口的控制台上（Windows 实测：含经 bash 再拉起的孙进程）。
+  // 两条规则：① 每一处调用都带 windowsHide: true；② starter 不许当值传递（注入缺省、bind、别名）——那是①扫不到的调用。
+  // ②是同日补的：watchdog 的缺省拉起写成 `opts.spawnFn ?? (spawn as DetachedSpawn)`，①放行，实际漏了一处自愈重启时的常驻窗口。
   const starters = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
+  const importRe = /import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]/g;
+  const promisifyRe = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*promisify\((\w+)\)/g;
   const backendFiles = walk(path.join(root, 'backend'), ['.ts']).filter(file => !/\/test\/|\.test\.ts$/.test(rel(file)));
   const offences: string[] = [];
+  const passedAround: string[] = [];
   let calls = 0;
   for (const file of backendFiles) {
     const src = code(file);
     const names = new Set<string>();
-    for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]/g)) {
+    for (const m of src.matchAll(importRe)) {
       for (const item of m[1]!.split(',')) {
         const name = item.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()!.trim();
         if (starters.includes(name)) names.add(name);
       }
     }
+    // 去掉 import、promisify(execFile)、字符串与注释之后，starter 这个名字再出现就不是调用了
+    const rest = src.replace(importRe, '').replace(/promisify\(\s*\w+\s*\)/g, '').split('\n').map(blankStringsAndComments).join('\n');
+    for (const name of names) {
+      // 属性名不算（spawn: { pid } 是留尸元数据的字段）
+      for (const m of rest.matchAll(new RegExp(`(?<![\\w$.])${name}\\b(?!\\s*\\()(?!\\s*\\??:)`, 'g'))) {
+        passedAround.push(`${rel(file)}: ${m[0]} 被当成值传递——别名调用绕开了 windowsHide 检查，改成直接调用并带上 windowsHide: true`);
+      }
+    }
     // promisify(execFile) 这类别名（worktree.ts 的 exec）同样要查
-    for (const m of src.matchAll(/(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*promisify\((\w+)\)/g)) if (names.has(m[2]!)) names.add(m[1]!);
+    for (const m of src.matchAll(promisifyRe)) if (names.has(m[2]!)) names.add(m[1]!);
     for (const name of names) {
       for (const m of src.matchAll(new RegExp(`(?<![\\w$.])${name}\\s*\\(`, 'g'))) {
         calls++;
@@ -255,6 +287,10 @@ describe('守卫⑧：后端拉子进程一律无头（windowsHide）', () => {
 
   it('后端每一处拉子进程都带 windowsHide: true', () => {
     expect(offences).toEqual([]);
+  });
+
+  it('starter 不当值传递（注入缺省、bind、别名都是绕开上一条的路）', () => {
+    expect(passedAround).toEqual([]);
   });
 
   it('守卫不空转：扫到的调用点不少于九处', () => {
