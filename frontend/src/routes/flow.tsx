@@ -636,9 +636,9 @@ const ADDABLE_STATIONS: {
     }),
   },
   // 手搭流程改了代码要合回主干就用它（出口 1=冲突恢复，指回主线上的节点）
-  { type: MERGE_GATE, label: '合并闸' },
-  { type: 'hardesk.station.done', label: '完成' },
-  { type: 'hardesk.station.escalated', label: '毙单退回' },
+  { type: MERGE_GATE, label: '合并闸', labelKey: 'page.flow.kindMerge' },
+  { type: 'hardesk.station.done', label: '完成', labelKey: 'page.flow.kindDone' },
+  { type: 'hardesk.station.escalated', label: '毙单退回', labelKey: 'page.flow.kindEscalated' },
 ]
 const AR_INTAKE_PRESET: (typeof ADDABLE_STATIONS)[number] = { type: INTAKE, label: '进件', labelKey: 'page.flow.ar.intake' }
 const addableLabel = (s: (typeof ADDABLE_STATIONS)[number], t: (k: string) => string) => (s.labelKey ? t(s.labelKey) : s.label)
