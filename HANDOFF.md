@@ -1,10 +1,10 @@
 # Handoff
 
-**Last updated:** 2026-12-23, early afternoon. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
+**Last updated:** 2026-12-25, morning. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
 
 ## Where things stand
 
-The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `master` is at `699f0be` plus this handoff commit, thirteen commits ahead of `origin/master` (not pushed); CI is green on `d3a7d5a`, the last pushed commit.
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. Everything is pushed: `origin/master` is at this handoff commit, right after `0735ae8`. CI is fully green on `0735ae8` (2026-12-25): 81 test files, frontend typecheck and build, docs site build, Docker images, Compose smoke test.
 
 | Step | Scope | Commits |
 |---|---|---|
@@ -29,7 +29,7 @@ Two real tasks have run end to end through Hardesk. The first (2026-12-22, on a 
 
 The self-iteration line is open: `workflows/self-iteration.json`, built by AR on 2026-12-23 (three design rounds, two questions answered by hand, one hand edit of the draft), committed in `6f3e88d`.
 
-The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by the Agent in 11 minutes (`9f45870`, three files), accepted at the human node by a delegated sub-agent at 11:46 after the fast checks and two full-suite runs, and merged by the merge gate — the merge commit `292ef93` is on local master. The owner stopped the run at about 12:10 while the engine was still cleaning up. When the instance was started again at 13:27 for the headless verification below, the engine finished that step by itself: it re-ran the merge gate's checks (six minutes), found the change already on master, marked the task `merged` at 13:33 and removed the branch and the worktree. One detail from that re-run: the task's recorded `mergeCommit` is the head of master at that moment (`b8bbcac`), not `292ef93`, the commit that carries the change. Nothing has been pushed. Decisions taken with the owner on 2026-12-22:
+The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by the Agent in 11 minutes (`9f45870`, three files), accepted at the human node by a delegated sub-agent at 11:46 after the fast checks and two full-suite runs, and merged by the merge gate — the merge commit `292ef93` is on local master. The owner stopped the run at about 12:10 while the engine was still cleaning up. When the instance was started again at 13:27 for the headless verification below, the engine finished that step by itself: it re-ran the merge gate's checks (six minutes), found the change already on master, marked the task `merged` at 13:33 and removed the branch and the worktree. One detail from that re-run: the task's recorded `mergeCommit` is the head of master at that moment (`b8bbcac`), not `292ef93`, the commit that carries the change. All of it, this line included, was pushed on 2026-12-25. Decisions taken with the owner on 2026-12-22:
 
 - The line is built by AR (the three pillars), not by hand: intake → build → human acceptance → merge gate → done.
 - Tasks are filed by hand. There is no built-in GitHub Issue intake, and none is planned: if issues ever have to flow in on their own, an initiating Agent fetches them over MCP or a plugin.
@@ -59,7 +59,7 @@ The AR pillar check used as the probe writes to this project's pillar configurat
 ## Open items
 
 - From the first run, not diagnosed yet: the merge gate's first attempt failed at the `advance` stage (after all checks had passed) and the automatic retry passed eight minutes later. The `merge_finished` event carries only the stage, not the reason, so the cause is lost. Worth a task: record the failure detail on the event.
-- From the first run, not diagnosed yet: under full load two test files failed when run alone — `schedules.test.ts` (one case; the report says it expects the next run at 09:30 today and gets tomorrow, which looks time-of-day dependent) and `http-surface.test.ts` (error not captured).
+- Fixed on 2026-12-25 (`0735ae8`): one case in `schedules.test.ts` compared the schedule preview — which uses the real clock by design — with a hard-coded date, so it failed from 2026-12-23 on. It was the only failure of the first push (`8024e68`), and it turned CI red; it now checks the shape from the real clock. `http-surface.test.ts`, the other file that failed when run alone on 2026-12-23, has passed alone and in CI since — that one failure happened under full load only.
 - From the first run: the acceptance step cost far more than the build — two full-suite runs of about 11 minutes each at 100% CPU, plus re-runs of the failed files. While other sessions are compiling on this machine, the full suite is not a usable acceptance signal; the three fast checks are.
 - From real use on 2026-12-23: in the first AR session the third pillar (SSC) hit the 180-second limit and the whole round was discarded, including the changes of the two pillars that had already finished. The line was built in a second session instead. Worth a task: retry a timed-out pillar once, or keep what the finished pillars produced.
 - Fixed on 2026-12-23 (`4b6507c`): run limits written flat on node parameters (`maxCredits`, `maxRetries`) passed the contract but were never read at runtime, and the AR prompt did not say where limits go. The contract now points at `agent.limits`, the prompt documents it, and a real AR round confirmed the pillars put limits in the right place.
@@ -77,6 +77,7 @@ The AR pillar check used as the probe writes to this project's pillar configurat
 - Every child process started from `backend/` carries `windowsHide: true`; guard 8 fails otherwise. To check for pop-ups for real, start the instance detached (no console) and record windows with a WinEvent hook plus a positive control, as described under "Headless" — sampling by process name misses Windows Terminal windows on this machine.
 - Backend typecheck: `pnpm typecheck`. Full suite: `node scripts/gate-test.mjs` (on the isolated database `hardesk_identity_test`, 4 workers) — run it for acceptance, not at the merge gate. Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
 - CI runs on Linux. Tests are often written on Windows first: avoid platform-specific commands and buffer-size assumptions.
+- Tests never compare the real clock with a hard-coded date: CI runs on later days. Pass `now` into the service, or assert the shape (after the call, the interval, the local time).
 - The merge gate allows 10 minutes per check command and 5 minutes for dependency installation (`backend/worktree.ts`, `runCheckCommands`).
 - After a push, watch the real CI with `gh run watch`. Passing the CI steps locally is not the same as CI being green.
 - Any new run path that does not go through `chatPrompt` must put the Agent's system prompt first itself.
