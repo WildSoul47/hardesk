@@ -470,7 +470,19 @@ describe('tRPC 接口', () => {
     const got = await memberCaller.scheduleGet({ id: row.id });
     expect(got.schedule.id).toBe(row.id);
     expect(got.runs).toEqual([]);
-    expect((await memberCaller.schedulePreview({ schedule: '30 9 * * *', timezone: 'Asia/Shanghai' })).fires[0]).toBe(FIRST_FIRE);
+    // 预览按设计用真实时钟（「从现在起接下来 5 次」），断言不能写死日期：原先写死 12-23 09:30，过了那个触发点必败
+    // （2026-12-23 起单独跑就败，CI 2026-12-24 也败）。精确日期的推算由上面用固定时钟的纯函数用例盖着；
+    // 这里只验路由给的是同一个东西：都在调用之后、一天一次、都是上海 09:30。
+    const before = Date.now();
+    const preview = await memberCaller.schedulePreview({ schedule: '30 9 * * *', timezone: 'Asia/Shanghai' });
+    const after = Date.now();
+    expect(preview.problem).toBeUndefined();
+    expect(preview.fires).toHaveLength(5);
+    const [first, ...later] = preview.fires.map(f => new Date(f).getTime());
+    expect(first!).toBeGreaterThan(before);
+    expect(first!).toBeLessThanOrEqual(after + 24 * 3600_000);
+    for (const [i, t] of later.entries()) expect(t).toBe(first! + (i + 1) * 24 * 3600_000); // 上海没有夏令时，间隔正好一天
+    for (const f of preview.fires) expect(localStamp(new Date(f), 'Asia/Shanghai').slice(11)).toBe('09:30');
     expect((await rest(memberCaller.scheduleAction({ id: row.id, action: 'pause' }))).status).toBe(403);
 
     // 管理员：存 → 暂停 → 恢复全通；触发走假执行器（服务层注入——路由本身就是薄薄一层转发）
