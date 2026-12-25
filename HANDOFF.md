@@ -4,7 +4,7 @@
 
 ## Where things stand
 
-The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `origin/master` is at `5cae978`; CI is fully green on `0735ae8` (2026-12-25): 81 test files, frontend typecheck and build, docs site build, Docker images, Compose smoke test. Local `master` is four commits ahead of it and not pushed: the second task on the self-iteration line (`164d9dd`, `3b82f40`), a test guard (`db78079`) and this handoff commit.
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. Everything is pushed: `origin/master` is at this handoff commit, right after `d474211`. CI is fully green on `d474211` (2026-12-25): 82 test files, frontend typecheck and build, docs site build, Docker images, Compose smoke test.
 
 | Step | Scope | Commits |
 |---|---|---|
@@ -54,7 +54,7 @@ Acceptance is again the expensive step, an order of magnitude more than the buil
 
 Three things learned, in the order they matter:
 
-- The reviewer's first test command ran without the isolated-database variables and touched the real database, because the database URL defaults to the real one. It checked for residue, and so did the main session independently: none. Tests now refuse to run without the variables (`db78079`). That commit was verified by its own guard test and the files next to it, not by a full green local run — the machine was busy, and a full run produced nothing but timeouts.
+- The reviewer's first test command ran without the isolated-database variables and touched the real database, because the database URL defaults to the real one. It checked for residue, and so did the main session independently: none. Tests now refuse to run without the variables (`db78079`). That commit has no full green local run — the machine was busy, and a full run produced nothing but timeouts — but CI on `d474211` ran the whole suite with it, guard test included, and was green.
 - A task order cannot ask for an English commit message: the engine writes the build commit's subject from the task title. Write titles in English, or leave the criterion out.
 - The line has now run twice end to end, both times accepted on the first try. The reject path (acceptance sends the task back to the build step) has still not run for real.
 
@@ -80,7 +80,6 @@ The AR pillar check used as the probe writes to this project's pillar configurat
 - Done on 2026-12-25 (task `daf24fa6`, `3b82f40`): the merge gate records the failure reason and its kind on `merge_finished`, and the interface shows it. The cause of the first task's `advance` failure stays unknown — it happened before the fix.
 - Open, from the second task: acceptance by a delegated reviewer costs about ten times the build (see above). Candidates: targeted tests plus the three gate checks at acceptance, with the full suite left to CI; or a cheaper reviewer. Owner's call.
 - Open, from the second task: under load the full suite fails on 5-second timeouts in files unrelated to the change (`http-surface`, `pipeline`, `worktree`, `engine`, `evals`), and every re-run is green. Until that is fixed, a red full-suite run on a busy machine is not a signal.
-- Not verified: the isolated-database guard (`db78079`) has no full green local run. CI after the push is the check.
 - Fixed on 2026-12-25 (`0735ae8`): one case in `schedules.test.ts` compared the schedule preview — which uses the real clock by design — with a hard-coded date, so it failed from 2026-12-23 on. It was the only failure of the first push (`8024e68`), and it turned CI red; it now checks the shape from the real clock. `http-surface.test.ts`, the other file that failed when run alone on 2026-12-23, has passed alone and in CI since — that one failure happened under full load only.
 - From the first run: the acceptance step cost far more than the build — two full-suite runs of about 11 minutes each at 100% CPU, plus re-runs of the failed files. While other sessions are compiling on this machine, the full suite is not a usable acceptance signal; the three fast checks are.
 - From real use on 2026-12-23: in the first AR session the third pillar (SSC) hit the 180-second limit and the whole round was discarded, including the changes of the two pillars that had already finished. The line was built in a second session instead. Worth a task: retry a timed-out pillar once, or keep what the finished pillars produced.
