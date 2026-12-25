@@ -1,10 +1,10 @@
 # Handoff
 
-**Last updated:** 2026-12-25, morning. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
+**Last updated:** 2026-12-25, afternoon. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
 
 ## Where things stand
 
-The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. Everything is pushed: `origin/master` is at this handoff commit, right after `0735ae8`. CI is fully green on `0735ae8` (2026-12-25): 81 test files, frontend typecheck and build, docs site build, Docker images, Compose smoke test.
+The Agent-definition work is complete. The specification (`docs/agent-definition/`, ten chapters in English and Chinese) is built end to end, verified in a real environment and synced with the implementation. `origin/master` is at `5cae978`; CI is fully green on `0735ae8` (2026-12-25): 81 test files, frontend typecheck and build, docs site build, Docker images, Compose smoke test. Local `master` is four commits ahead of it and not pushed: the second task on the self-iteration line (`164d9dd`, `3b82f40`), a test guard (`db78079`) and this handoff commit.
 
 | Step | Scope | Commits |
 |---|---|---|
@@ -23,7 +23,7 @@ Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database,
 
 ## Evidence so far
 
-Two real tasks have run end to end through Hardesk. The first (2026-12-22, on a repository outside this one) was filed, built by an Agent, stopped for human acceptance, signed and merged by the merge gate. The second (2026-12-23) is this repository's own: task `ef3be408` on the self-iteration line was filed by hand, built by the Agent, accepted by a delegated reviewer and merged by the merge gate (`292ef93`).
+Three real tasks have run end to end through Hardesk. The first (2026-12-22, on a repository outside this one) was filed, built by an Agent, stopped for human acceptance, signed and merged by the merge gate. The second (2026-12-23) is this repository's own: task `ef3be408` on the self-iteration line was filed by hand, built by the Agent, accepted by a delegated reviewer and merged by the merge gate (`292ef93`). The third (2026-12-25) is the second task on that line, `daf24fa6`, merged in `3b82f40`.
 
 ## The self-iteration line and its first task
 
@@ -38,6 +38,25 @@ The first task on it, `ef3be408`, went the whole way: filed at 11:05, built by t
 - Human acceptance is signed by a delegated sub-agent that reads the change, runs the checks and approves or rejects with notes. The merge gate merges on its own; pushing stays a manual step.
 - The first run carries no outcome gate. Add one after the line has run once.
 - The merge gate for this repository runs three deterministic checks: backend `pnpm typecheck`, frontend lint and frontend build, with the frontend dependencies installed first because `frontend/` is not a workspace package. Measured on 2026-12-22 in a fresh worktree while other sessions were compiling on the same machine: root install 160 s, frontend install 147 s, typecheck 22 s, lint 11 s, build 40 s — about six and a half minutes in total, each inside its own limit (5 minutes for the install, 10 per check). The full suite is not at the gate any more: the same evening it took 9 min 17 s against the 10-minute limit, and 12 of 790 cases timed out at 5 s. The acceptance step runs the full suite instead, and CI after a push is the backstop.
+
+**Second task, 2026-12-25 — `daf24fa6`: the merge gate records why it failed.** The gate's function already returned the reason and its kind (`content` or `env`), but the engine dropped both when writing the `merge_finished` event, and the interface showed "Merge failed (advance)" with an empty reason. An environment failure that passes on retry therefore left no trace — which is what happened to the first task. The change is three files (`164d9dd`): both event writes carry `detail` (capped at 2,000 characters, the same cap as `merge_conflict`) and `kind` on failure, the interface takes the text from the event, and three tests pin it.
+
+How the run went, with the engine started without a console (no window hook was running this time):
+
+| Step | Time | Cost |
+|---|---|---|
+| Filed by hand, 10:15 | — | — |
+| Build | 6 min 15 s, about 5 of them installing dependencies in the fresh worktree | 115,004 input and 14,082 output tokens |
+| Acceptance by a delegated reviewer | 32 min | about 1.5 million tokens |
+| Merge gate | 10 min 30 s | — |
+
+Acceptance is again the expensive step, an order of magnitude more than the build, and most of it was the full suite under load: in two halves it produced 13 timeouts at 5 s, all in files the change does not touch; every re-run was green (75/75 and 371/371). The gate was slower than the day before because the machine was shared with other work.
+
+Three things learned, in the order they matter:
+
+- The reviewer's first test command ran without the isolated-database variables and touched the real database, because the database URL defaults to the real one. It checked for residue, and so did the main session independently: none. Tests now refuse to run without the variables (`db78079`). That commit was verified by its own guard test and the files next to it, not by a full green local run — the machine was busy, and a full run produced nothing but timeouts.
+- A task order cannot ask for an English commit message: the engine writes the build commit's subject from the task title. Write titles in English, or leave the criterion out.
+- The line has now run twice end to end, both times accepted on the first try. The reject path (acceptance sends the task back to the build step) has still not run for real.
 
 ## Headless: no console windows (2026-12-23)
 
@@ -58,7 +77,10 @@ The AR pillar check used as the probe writes to this project's pillar configurat
 
 ## Open items
 
-- From the first run, not diagnosed yet: the merge gate's first attempt failed at the `advance` stage (after all checks had passed) and the automatic retry passed eight minutes later. The `merge_finished` event carries only the stage, not the reason, so the cause is lost. Worth a task: record the failure detail on the event.
+- Done on 2026-12-25 (task `daf24fa6`, `3b82f40`): the merge gate records the failure reason and its kind on `merge_finished`, and the interface shows it. The cause of the first task's `advance` failure stays unknown — it happened before the fix.
+- Open, from the second task: acceptance by a delegated reviewer costs about ten times the build (see above). Candidates: targeted tests plus the three gate checks at acceptance, with the full suite left to CI; or a cheaper reviewer. Owner's call.
+- Open, from the second task: under load the full suite fails on 5-second timeouts in files unrelated to the change (`http-surface`, `pipeline`, `worktree`, `engine`, `evals`), and every re-run is green. Until that is fixed, a red full-suite run on a busy machine is not a signal.
+- Not verified: the isolated-database guard (`db78079`) has no full green local run. CI after the push is the check.
 - Fixed on 2026-12-25 (`0735ae8`): one case in `schedules.test.ts` compared the schedule preview — which uses the real clock by design — with a hard-coded date, so it failed from 2026-12-23 on. It was the only failure of the first push (`8024e68`), and it turned CI red; it now checks the shape from the real clock. `http-surface.test.ts`, the other file that failed when run alone on 2026-12-23, has passed alone and in CI since — that one failure happened under full load only.
 - From the first run: the acceptance step cost far more than the build — two full-suite runs of about 11 minutes each at 100% CPU, plus re-runs of the failed files. While other sessions are compiling on this machine, the full suite is not a usable acceptance signal; the three fast checks are.
 - From real use on 2026-12-23: in the first AR session the third pillar (SSC) hit the 180-second limit and the whole round was discarded, including the changes of the two pillars that had already finished. The line was built in a second session instead. Worth a task: retry a timed-out pillar once, or keep what the finished pillars produced.
@@ -75,7 +97,9 @@ The AR pillar check used as the probe writes to this project's pillar configurat
 ## Working with this repository
 
 - Every child process started from `backend/` carries `windowsHide: true`; guard 8 fails otherwise. To check for pop-ups for real, start the instance detached (no console) and record windows with a WinEvent hook plus a positive control, as described under "Headless" — sampling by process name misses Windows Terminal windows on this machine.
-- Backend typecheck: `pnpm typecheck`. Full suite: `node scripts/gate-test.mjs` (on the isolated database `hardesk_identity_test`, 4 workers) — run it for acceptance, not at the merge gate. Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
+- Backend typecheck: `pnpm typecheck`. Full suite: `node scripts/gate-test.mjs` (on the isolated database `hardesk_identity_test`, 4 workers) — run it for acceptance, not at the merge gate. Any other vitest command needs `HARDESK_DATABASE_URL` pointing at `hardesk_identity_test` and `HARDESK_IDENTITY_TEST=1`; without them the run refuses to start and prints how (`backend/test/isolated-db.ts`). Do not run the full suite while other sessions are compiling on the machine. Frontend: `pnpm build` and `pnpm lint` inside `frontend/` — always run lint; its hook rules have caught real crashes. Docs site: `pnpm build` inside `docs-site/`.
+- Task orders: the build commit's subject is the task title, so a criterion about the commit message's language cannot be met. Keep orders to files that exist, with line references, and spell out test commands together with their environment variables.
+- Watching a run: poll the task's events from the foreground, in loops well under the tool timeout. Never walk a task worktree with `find` — its dependency folders take minutes.
 - CI runs on Linux. Tests are often written on Windows first: avoid platform-specific commands and buffer-size assumptions.
 - Tests never compare the real clock with a hard-coded date: CI runs on later days. Pass `now` into the service, or assert the shape (after the call, the interval, the local time).
 - The merge gate allows 10 minutes per check command and 5 minutes for dependency installation (`backend/worktree.ts`, `runCheckCommands`).
