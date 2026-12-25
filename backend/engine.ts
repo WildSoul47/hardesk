@@ -1122,7 +1122,13 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       try {
         await insertEvent(db, taskId, 'merge_started', { auto: true });
         const r = await mergeTaskBranch(cfg, taskId, t.title);
-        await insertEvent(db, taskId, 'merge_finished', { auto: true, ok: r.ok, stage: r.stage });
+        // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
+        const finished: Record<string, unknown> = { auto: true, ok: r.ok, stage: r.stage };
+        if (!r.ok) {
+          finished.detail = r.detail.slice(0, 2000); // 与 merge_conflict 事件同一口径
+          if (r.kind) finished.kind = r.kind;
+        }
+        await insertEvent(db, taskId, 'merge_finished', finished);
         return r;
       } finally {
         await release();
@@ -1171,7 +1177,11 @@ export async function mergeAndCloseAsync(db: DbHandle, cfg: RepoConfig, taskId: 
     await insertEvent(db, taskId, 'merge_started', { auto: false });
     const rw = await mergeWithRetry(db, taskId, () => mergeTaskBranch(cfg, taskId, task.title));
     if (rw.outcome !== 'merged') {
-      await insertEvent(db, taskId, 'merge_finished', { auto: false, ok: false, stage: rw.result.stage });
+      // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
+      const finished: Record<string, unknown> = { auto: false, ok: false, stage: rw.result.stage };
+      finished.detail = rw.result.detail.slice(0, 2000); // 与 merge_conflict 事件同一口径
+      if (rw.result.kind) finished.kind = rw.result.kind;
+      await insertEvent(db, taskId, 'merge_finished', finished);
       throw new Error(`合并失败（${rw.result.stage}）：${rw.result.detail.slice(0, 200)}`); // 停下等人已在 wrapper 内收口（分类/重试）
     }
     const merge = rw.result;

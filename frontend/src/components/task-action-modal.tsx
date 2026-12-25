@@ -170,7 +170,7 @@ function issueOf(e: TaskEvent): TaskIssue | undefined {
     case 'review_execution_failed':
       return { kind: 'reviewFailed', gate: str(p.gate), text: str(p.detail) }
     case 'merge_finished':
-      return p.ok === false ? { kind: 'mergeFailed', stage: str(p.stage), text: '' } : undefined
+      return p.ok === false ? { kind: 'mergeFailed', stage: str(p.stage), text: str(p.detail) } : undefined
     case 'merge_conflict':
       return { kind: 'mergeConflict', text: str(p.detail) }
     case 'engine_tick_timeout':
