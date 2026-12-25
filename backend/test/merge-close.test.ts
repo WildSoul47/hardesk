@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { openDb, insertEvent, listEvents, getTask } from '../db.js';
 import { countRows, patchTask, taskField } from './db-fixture.js';
 import { shutdownPool } from '../db/pg.js';
-import { createTask, mergeAndCloseAsync, mergeWithRetry, retryTaskMerge } from '../engine.js';
+import { createTask, mergeAndCloseAsync, mergeWithRetry, realAdapter, retryTaskMerge } from '../engine.js';
 import { mergeTaskBranch, type RepoConfig } from '../worktree.js';
 
 const exec = promisify(execFile);
@@ -243,5 +243,66 @@ describe('合并链路的池 checkout 纪律（mergeWithRetry / retryTaskMerge /
     await sleep(80);
     expect(activeOf(db.schema)).toBe(0); // 全链收尾配对归零
     expect(await taskField(db, t.id, 'status')).toBe('merged');
+  }, 60_000);
+});
+
+// —— merge_finished 事件带失败原因（2026-12 案：重试成功后第一次为什么失败再也查不回来）————
+// 失败时事件带 detail（截 2000，与 merge_conflict 同口径）与 kind（返回没有就不带键）；成功事件形状不变。
+
+describe('merge_finished 事件：失败带原因（detail/kind），成功不带', () => {
+  beforeAll(() => { process.env.HARDESK_MERGE_RETRY_DELAY_MS = '0'; });
+  afterAll(() => { delete process.env.HARDESK_MERGE_RETRY_DELAY_MS; });
+
+  it('自动轨：realAdapter.mergeTask 合并失败（任务分支缺失，env）→ 事件 ok=false，stage/detail/kind 与返回一致', async () => {
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '自动轨任务', '验收');
+    const { repo } = await makeSignRepo('hardesk/other', false); // 干净仓，但没有这条任务分支→干跑非冲突失败（env）
+    const cfg = cfgOf(repo);
+    const r = await realAdapter({ db, cfg }).mergeTask!(t.id);
+    expect(r.ok).toBe(false); // 失败路径确认（分支缺失=env，重试预算逻辑在 mergeWithRetry 另测）
+    expect(r.kind).toBe('env');
+    const evts = (await listEvents(db, t.id)).filter(e => e.kind === 'merge_finished');
+    expect(evts).toHaveLength(1);
+    const p = evts[0]!.payload as Record<string, unknown>;
+    expect(p.auto).toBe(true);
+    expect(p.ok).toBe(false);
+    expect(p.stage).toBe(r.stage);
+    expect(p.detail).toBe(r.detail); // 人话原因进事件
+    expect(p.kind).toBe(r.kind); // content/env 二分进事件（引擎重试策略的依据）
+  }, 60_000);
+
+  it('人签轨：mergeAndCloseAsync 合并失败（主树脏，烧满预算停下）→ 事件 ok=false 且带 detail/kind', async () => {
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '人签轨任务', '验收');
+    const branch = `hardesk/${t.id.slice(0, 8)}`;
+    const { repo } = await makeSignRepo(branch, false);
+    await greenAwaitingMerge(db, t.id);
+    writeFileSync(path.join(repo, 'roles.ts'), 'export const ROLES = ["pm"];\nexport const LOCAL_EDIT = 1;\n');
+    await expect(mergeAndCloseAsync(db, cfgOf(repo), t.id)).rejects.toThrow();
+    const evts = (await listEvents(db, t.id)).filter(e => e.kind === 'merge_finished');
+    expect(evts.length).toBeGreaterThan(0);
+    const p = evts.at(-1)!.payload as Record<string, unknown>;
+    expect(p.auto).toBe(false);
+    expect(p.ok).toBe(false);
+    expect(p.stage).toBe('preflight');
+    expect(String(p.detail)).toContain('主工作树有未提交改动'); // 预检人话原因随事件留档
+    expect(p.kind).toBe('env');
+  }, 60_000);
+
+  it('合并成功：merge_finished 只有 auto/ok/stage/mergeCommit，没有 detail/kind 键', async () => {
+    const db = await openDb(':memory:');
+    const t = await createTask(db, '成功任务', '验收');
+    const branch = `hardesk/${t.id.slice(0, 8)}`;
+    const { repo } = await makeSignRepo(branch, false);
+    await greenAwaitingMerge(db, t.id);
+    const { mergeCommit } = await mergeAndCloseAsync(db, cfgOf(repo), t.id);
+    expect(mergeCommit).toBeTruthy();
+    const evts = (await listEvents(db, t.id)).filter(e => e.kind === 'merge_finished');
+    expect(evts).toHaveLength(1);
+    const p = evts[0]!.payload as Record<string, unknown>;
+    expect(p.ok).toBe(true);
+    expect(p.mergeCommit).toBe(mergeCommit);
+    expect('detail' in p).toBe(false);
+    expect('kind' in p).toBe(false);
   }, 60_000);
 });
