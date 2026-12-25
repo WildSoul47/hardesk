@@ -8,7 +8,8 @@ export default defineConfig({
     include: ['backend/test/**/*.test.ts'],
     // 测试进程专用临时根：跑完自清，不在系统 Temp 里堆目录（说明见 backend/test/tmp-root.ts）
     setupFiles: ['backend/test/tmp-root.ts'],
-    globalSetup: ['backend/test/tmp-sweep.ts'],
+    // 先判「只许连隔离库」（backend/test/isolated-db.ts：两个环境变量没带对就整轮拒跑），再清扫临时目录
+    globalSetup: ['backend/test/isolated-db.ts', 'backend/test/tmp-sweep.ts'],
     // afterAll 里的 shutdownPool() 先删本文件建过的全部临时库（DROP SCHEMA CASCADE + 删角色）再断连：大文件几十个库，
     // 多 worker 并行删时 PG 还串行 DDL，收尾会超过默认的 10s——用例全过却报 Hook timed out（2026-12-18/19 两次
     // 全量各撞到 5 个和 1 个文件，单独重跑都绿）。这是打扫卫生的耗时不是挂死：钩子上限放到 60s。
