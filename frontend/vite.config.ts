@@ -18,9 +18,10 @@ export default defineConfig({
   },
   server: {
     fs: { allow: ['..'] },
-    port: 4320,
+    // 4330（2026-12-31 从 4320 挪来）：4320 让给各项目的 hardesk 实例（一个项目一个实例，game-rea=4320），号段见 Projects/docker-ports.md
+    port: 4330,
     proxy: {
-      // changeOrigin:false（原生认证批）：保留浏览器 Host（localhost:4320）转发——Better Auth 对
+      // changeOrigin:false（原生认证批）：保留浏览器 Host（localhost:4330）转发——Better Auth 对
       // 写操作做 Origin 校验且允许 localhost 动态端口；改成 true 会把 Host 重写成 4319，与页面
       // Origin 对不上而被拒。生产为同源部署（无代理），不受影响。
       '/api': { target: 'http://127.0.0.1:4319', changeOrigin: false }, // 同源喂引擎 serve（Hono 后）
