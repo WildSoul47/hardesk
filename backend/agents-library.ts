@@ -8,12 +8,13 @@ import path from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
 import { formatZodError } from '../shared/schemas/format.js';
 import { agentDefinitionSchema, agentPatchSchema, type AgentPatch } from '../shared/schemas/agentDefinition.js';
-import { AGENT_ID_PATTERN, AGENT_ID_RULE, agentContentKey, customToolProblems, sameAgentContent, type AgentDefinition, type AgentHarness, type AgentMode } from '../shared/schemas/agentDef.js';
+import { AGENT_ID_PATTERN, AGENT_ID_RULE, agentContentKey, agentMcpServers, customToolProblems, sameAgentContent, type AgentDefinition, type AgentHarness, type AgentMode } from '../shared/schemas/agentDef.js';
 import type { DbHandle } from './db/pg.js';
 import { insertEvent } from './db.js';
 import { readProjectHarnessConfig } from './harness/registry.js';
 import { loadSkills } from './skills.js';
 import { enabledMcpIds } from './mcp.js';
+import { SELF_MCP_ID } from '../shared/schemas/mcp.js';
 import { memoryDir } from './memory-stores.js';
 import { checkAgentThinking } from './thinking.js';
 import { ContractError } from './contract-error.js';
@@ -196,7 +197,8 @@ export async function agentDefinitionProblems(repoRoot: string, db: DbHandle, ag
   for (const skill of agent.skills) {
     if (!knownSkills.has(skill.id)) problems.push(`${at}引用了不存在的技能「${skill.id}」——到技能库 SKILLS/ 里建，或去掉它`);
   }
-  const mcpIds = agent.tools.filter(t => t.type === 'mcp').map(t => t.server);
+  // 引用登记表里的服务器要查在不在、开没开；保留 id「hardesk」是自带工具（self-tools.ts），随引擎版本走，不用查
+  const mcpIds = agentMcpServers(agent).filter(id => id !== SELF_MCP_ID);
   const enabled = mcpIds.length ? await enabledMcpIds(db, mcpIds) : new Set<string>();
   for (const id of mcpIds) {
     if (!enabled.has(id)) problems.push(`${at}的工具里引用的 MCP「${id}」没有在本项目登记或已停用——到设置的 MCP 分区登记或启用，或去掉它`);

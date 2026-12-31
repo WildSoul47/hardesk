@@ -9,15 +9,16 @@ import path from 'node:path';
 import { openDb } from '../db.js';
 import { createTask, realAdapter } from '../engine.js';
 import type { WorkflowNode } from '../workflow.js';
-import { verifyMcpBeforeRun } from '../mcp.js';
+import { verifyMcpBeforeRun, type McpRun } from '../mcp.js';
 import { makeRoles, type RoleRunnerSet } from '../harness/roles.js';
 import { shutdownPool } from '../db/pg.js';
 import { writeTestProject } from './project-fixture.js';
 import type { AgentDefinition } from '../../shared/schemas/agentDef.js';
 
+// 登记表那一路换成一个空的 McpRun：并装（self-tools.ts 的 mergeRuns）要的是真的一份运行句柄，不是 undefined
 vi.mock('../mcp.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../mcp.js')>();
-  return { ...actual, verifyMcpBeforeRun: vi.fn(), openMcpRun: vi.fn(async () => undefined) };
+  return { ...actual, verifyMcpBeforeRun: vi.fn(), openMcpRun: vi.fn(async (): Promise<McpRun> => ({ tools: [], call: async () => { throw new Error('not_granted'); } })) };
 });
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });

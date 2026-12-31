@@ -90,6 +90,13 @@
 - **与内置工具集并存**：带了内置工具集的就不挂 MCP——运行现状如此，界面写明；只带 MCP 条目的 Agent 正常挂 MCP。
 - 与智谱异同：智谱在 Agent 定义里直写 `mcp_servers`（名称＋URL，会话时另配凭据）再用 `mcp_toolset` 条目引用；Hardesk 只留一个引用条目，登记制归项目层——保存时校验引用的服务器已登记并启用，开跑前再做用前验证。
 
+### Hardesk 自带的工具（保留的服务器 id `hardesk`）
+
+- 有一类条目不用登记：`{ "type": "mcp", "server": "hardesk" }`。它引用的是 Hardesk 自己的工具，随引擎版本走，走的也是 MCP 那一路——逐工具开关、审批、审计留痕都一样。id `hardesk` 是保留的，登记表不接受它。
+- 工具：`file_task`——在一条已有流程上提单，检查与工作台提单同一份（标题、硬验收标准、流程现在能跑、冻结快照）；`external_ref` 把任务和它来自的 GitHub Issue 连起来。`list_tasks`——按 `external_ref`、`id` 或 `status` 查任务，每行带合并提交与最近一次合并闸的结果。
+- 为什么要有：Agent 的子进程拿不到数据库连接（有意为之），所以 Agent 没法经命令行或接口提单。在这之前 Agent 只能改仓里的文件，碰不到任务。
+- 谁能给：能改 Agent 定义的人。提单这件事记在新任务上（谁提的、经哪个工具）。只有提单和查看——没有签字、打回、改别人的单。
+
 ### 自定义工具（`custom`）
 
 - **是什么**：把「执行」交给人的工具。条目 `{ "name", "description", "input_schema" }`；字段约束沿用智谱原文：`name` 1–128 字符、不得以 `mcp__` 开头、同一 Agent 内不重名；`description` 1–4096 字符；`input_schema` 必须是 object 且含 `properties`。

@@ -15,7 +15,7 @@ function messageOf(err: unknown): string {
 }
 import {
   EventRow, TaskRow, TaskStatus, TERMINAL_STATUSES, TRANSITIONS, getTask, listEvents, listTasks, updateTask,
-  insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, INTAKE_PRODUCER, type IntakeMaterial, openBriefExists, autoResolveBriefs, recordOp,
+  insertEvent, insertArtifact, insertBrief, writeIntakeArtifacts, INTAKE_PRODUCER, type IntakeMaterial, openBriefExists, autoResolveBriefs, recordOp, parseIntakeMaterials,
 } from './db.js';
 import {
   RepoConfig, ensureTaskWorktree, mergeTaskBranch, runCheckCommands, taskDiff, commitTaskWork, classifyMergeFailure,
@@ -30,15 +30,22 @@ import { pendingUserEvents } from './sessions.js';
 import type { Roles } from './harness/roles.js';
 import { commitMemoryStores, mountMemoryStores } from './memory-stores.js';
 import { catalogOutputFiles, mountInputFiles, taskInputFiles } from './files.js';
-import { snapshotOf, type TaskSnapshots } from './snapshots.js';
+import { snapshotOf, snapshotWorkflowAgents, type TaskSnapshots } from './snapshots.js';
 import { nodeSessionLog, stopReasonOf } from './session-log.js';
 import type { DeliverOutcome } from './harness/deliver.js';
 import { evaluateMergeTier } from './risk.js';
 import { loadSkills, modePrompt, resolveSkillMounts, type ResolvedSkillMount } from './skills.js';
 import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_NODE, SCRIPT_NODE, HUMAN_NODE, agentSpecOf, humanSpecOf, stepChangesName, type WorkflowDoc } from './workflow.js';
-import { resolveNodeAgent } from './workflow-project.js';
+import { collectProjectIssues, resolveNodeAgent } from './workflow-project.js';
+import { resolveAgentVersion, assertAgentNotArchived, isAgentArchived } from './agents-library.js';
+import { ContractError } from './contract-error.js';
+import { externalRefSchema } from '../shared/schemas/tasks.js';
+import { OUTCOME_NODE } from '../shared/schemas/workflow.js';
+import { freezeOutcome, type OutcomeInput } from '../shared/schemas/outcome.js';
 import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, customToolsOf, effectiveBuiltinTools, PI_TOOL_NAMES, WRITE_TOOLS, type AgentDefinition } from '../shared/schemas/agentDef.js';
-import { openMcpRun, verifyMcpBeforeRun } from './mcp.js';
+import { verifyMcpBeforeRun } from './mcp.js';
+// 与 self-tools 互相引用：两边都只在函数体里用对方，模块顶层不碰（self-tools 要这里的 fileCheckedTask，这里要它的 openAgentToolsRun）
+import { openAgentToolsRun } from './self-tools.js';
 import { readProjectCommands } from './config.js';
 import {
   runAgentStep, runScriptStep, enterHumanStep, followOutlet, holdForHuman, latestHold, outletsOf, outletTarget, nodeOf as nodeIn,
@@ -992,16 +999,19 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
         if (!verified.ok) return { outcome: { kind: 'blocked', reason: verified.problems.join('；') }, usage: { input: 0, output: 0 } };
       }
       const mcp = mcpIds.length
-        ? await openMcpRun(db, async () => mcpIds, evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }),
-          (serverId, tool) => {
-            const entry = agent.tools.find((t): t is Extract<typeof t, { type: 'mcp' }> => t.type === 'mcp' && t.server === serverId);
-            const cfg = (entry?.configs ?? []).find(c => c.name === tool.name);
-            if (cfg?.enabled === false) return false;
-            if (cfg?.permission_policy?.type === 'always_ask' && args.grantedTool !== tool.name) {
-              withheldMcp.push({ name: tool.name });
-              return false;
-            }
-            return true;
+        ? await openAgentToolsRun({
+            db, repoRoot: cfg.repoRoot, by: `agent:${agent.id}`, readPicks: async () => mcpIds,
+            audit: evidence => insertEvent(db, args.taskId, 'mcp_call', { agent: agent.id, station: node.name, ...evidence }),
+            allow: (serverId, tool) => {
+              const entry = agent.tools.find((t): t is Extract<typeof t, { type: 'mcp' }> => t.type === 'mcp' && t.server === serverId);
+              const cfg = (entry?.configs ?? []).find(c => c.name === tool.name);
+              if (cfg?.enabled === false) return false;
+              if (cfg?.permission_policy?.type === 'always_ask' && args.grantedTool !== tool.name) {
+                withheldMcp.push({ name: tool.name });
+                return false;
+              }
+              return true;
+            },
           })
         : undefined;
       // 挂输入文件：拷进工作区 inputs/（任务期间一直在，每次开跑用原件覆盖——Agent 改了也会被还原；提交与「有没有
@@ -1121,7 +1131,7 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       const release = await acquireMergeLease(db, taskId);
       try {
         await insertEvent(db, taskId, 'merge_started', { auto: true });
-        const r = await mergeTaskBranch(cfg, taskId, t.title);
+        const r = await mergeTaskBranch(cfg, taskId, t.title, { externalRef: t.external_ref });
         // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
         const finished: Record<string, unknown> = { auto: true, ok: r.ok, stage: r.stage };
         if (!r.ok) {
@@ -1175,7 +1185,7 @@ export async function mergeAndCloseAsync(db: DbHandle, cfg: RepoConfig, taskId: 
     const notGreen = unpassedGates(gates, doc);
     if (notGreen.length > 0) throw new Error(`门禁未全绿，禁止合并（未通过：${notGreen.join('/')}）`);
     await insertEvent(db, taskId, 'merge_started', { auto: false });
-    const rw = await mergeWithRetry(db, taskId, () => mergeTaskBranch(cfg, taskId, task.title));
+    const rw = await mergeWithRetry(db, taskId, () => mergeTaskBranch(cfg, taskId, task.title, { externalRef: task.external_ref }));
     if (rw.outcome !== 'merged') {
       // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
       const finished: Record<string, unknown> = { auto: false, ok: false, stage: rw.result.stage };
@@ -1240,9 +1250,12 @@ export async function retryTaskMerge(db: DbHandle, cfg: RepoConfig, taskId: stri
  *  之后改库不影响这个任务。不传＝没有快照（旧调用点），运行时照旧现解析。 */
 /** outcome：冻结的验收目标（2026-12-22 丁档，规格 08）——提单那一刻连评估者定义一起定死；形状见 shared/schemas/outcome.ts。
  *  不传＝任务没带验收目标，验收目标闸直接放行。 */
+/** externalRef：来源指针（2027-01-01，Issue 当门）——`github:<owner>/<repo>#<n>`，格式由 externalRefSchema 把关；
+ *  合并提交据此带 `Closes`（见 worktree.ts 的 mergeTaskBranch）。不传＝不是从外部进来的。 */
 export async function createTask(
   db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null,
   materials: IntakeMaterial[] = [], snapshots?: TaskSnapshots, outcome?: Record<string, unknown> | null,
+  externalRef?: string | null,
 ): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -1251,9 +1264,60 @@ export async function createTask(
     created_at: now, updated_at: now, workflow: workflow ?? null,
     ...(snapshots ? { snapshots: snapshots as unknown as Record<string, unknown> } : {}),
     ...(outcome ? { outcome } : {}),
+    ...(externalRef ? { external_ref: externalRef } : {}),
   });
   await writeIntakeArtifacts(db, id, title, acceptanceCriteria, materials);
   return (await getTask(db, id))!;
+}
+
+/** 提单的入参（fileTask 路由与 Agent 的 file_task 共用一份规则） */
+export interface FilingInput {
+  title: string;
+  acceptanceCriteria: string;
+  workflow: string;
+  materials?: { name: string; content?: string; fileId?: string }[];
+  outcome?: OutcomeInput;
+  externalRef?: string;
+}
+
+/** 提单的完整检查与落库：标题＋硬验收标准、点名一条已有且现在能跑的流程、材料合法、冻结快照算得出、
+ *  （带了）验收目标有处检查且评估者在库——任何一步不过都抛 ContractError(400) 带人话。过不了就拦在提单这一步，
+ *  别等跑到那一步才停下。fileTask 路由（人提单）与 Agent 的 file_task（Agent 提单）都走这一份，规则不会分叉。 */
+export async function fileCheckedTask(db: DbHandle, repoRoot: string, input: FilingInput): Promise<TaskRow> {
+  const title = input.title.trim();
+  const acceptanceCriteria = input.acceptanceCriteria.trim();
+  if (!title || !acceptanceCriteria) throw new ContractError(400, 'body 缺 title 或 acceptanceCriteria（验收标准必须写硬：可验证、带命令、划边界）');
+  const workflow = (input.workflow ?? '').trim();
+  if (!workflow) throw new ContractError(400, 'body 缺 workflow（提单要选一条流程）');
+  if (!listWorkflowFiles(repoRoot).some(w => w.file === workflow)) throw new ContractError(400, `流程「${workflow}」不存在或不可用——先在画布上建好并保存`);
+  const { doc: wfDoc } = loadWorkflowForCanvas(repoRoot, workflow);
+  const wfIssues = await collectProjectIssues(repoRoot, db, wfDoc);
+  if (wfIssues.length) throw new ContractError(400, `流程「${workflow}」现在不能提单：${wfIssues.join('；')}`);
+  const materials = parseIntakeMaterials(input.materials);
+  if (!materials.ok) throw new ContractError(400, materials.error);
+  // 冻结快照（规格 05）：提单那一刻按节点把 Agent 定义与技能版本定下来，之后改库不影响这个任务
+  const frozen = await snapshotWorkflowAgents(db, repoRoot, wfDoc);
+  if (frozen.problems.length) throw new ContractError(400, `流程「${workflow}」现在不能提单：${frozen.problems.join('；')}`);
+  // 验收目标（2026-12-22 丁档，可选）：带了就先校验再冻结——流程里必须有验收目标闸（无处检查就提不了）；
+  // 评估者必须是库里未归档的 Agent（钉了版本须有那一版），定义整份快照随目标冻结（之后改库、归档都不影响）
+  let outcome: ReturnType<typeof freezeOutcome> | undefined;
+  if (input.outcome) {
+    const wanted = input.outcome;
+    if (!wfDoc.nodes.some(n => n.type === OUTCOME_NODE)) {
+      throw new ContractError(400, '这条流程里没有验收目标闸，验收目标无处检查——在画布上加一个，或去掉验收目标');
+    }
+    const evaluator = await resolveAgentVersion(db, repoRoot, wanted.evaluator.id, wanted.evaluator.version);
+    assertAgentNotArchived(evaluator.id, await isAgentArchived(db, evaluator.id));
+    outcome = freezeOutcome(wanted, { id: evaluator.id, version: evaluator.version, agent: evaluator });
+  }
+  const externalRef = (input.externalRef ?? '').trim();
+  const ref = externalRefSchema.safeParse(externalRef);
+  if (externalRef && !ref.success) throw new ContractError(400, ref.error.issues[0]?.message ?? '来源格式不对');
+  // 材料里的真文件要挂到任务上：未知／已挂别处／超每任务上限由服务层拒（ContractError），调用方折成人话而不是 500
+  const tk = await createTask(db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots, outcome ?? null, externalRef || null);
+  // Webhook 通知（丁档）：提单只推 id 与摘要；排通知出错不影响提单
+  void notify(db, 'task.filed', { id: tk.id, title: tk.title, status: tk.status, workflow }).catch(() => {});
+  return tk;
 }
 
 // ---------------------------------------------------------------------------

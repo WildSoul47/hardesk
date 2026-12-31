@@ -657,21 +657,25 @@ describe('成本对比与技能显形（Slice 3.5）', () => {
   });
 });
 
-// —— 桥退役统一轨：板面/总览不再区分来源，外部指针不外露；存量桥单照常本地签字合并 ——
+// —— 桥退役统一轨：板面/总览不再按来源分轨，旧桥的外部指针不外露；存量桥单照常本地签字合并 ——
+// 2027-01-01 起的例外：GitHub Issue 的来源指针上面板（Issue 当门，板面行显示链接），见 externalRef
 describe('板面统一轨（桥退役）', () => {
-  it('board：legacy plane 行与本地行同形——无 project 判别字段、无 external_ref 泄露', async () => {
+  it('board：legacy plane 行与本地行同形——无 project 判别字段、旧桥指针不外露；GitHub 来源指针上面板', async () => {
     const opts = await memOpts();
     const legacy = await createTask(opts.db, '旧桥进件单', '验收');
     await patchTask(opts.db, legacy.id, { external_ref: 'plane:legacy-i1' }); // 存量行：来源指针留在库里
     await patchTask(opts.db, legacy.id, { status: 'implementing' });
     const local = await createTask(opts.db, '本地根单', '验收');
+    const fromIssue = await createTask(opts.db, '从 Issue 来的单', '验收', null, [], undefined, null, 'github:octocat/hello#7');
     const { c } = await boot(opts);
     const rows = await c.board();
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     for (const row of rows) {
       expect(row).not.toHaveProperty('project'); // 来源判别字段已删（统一轨）
-      expect(row).not.toHaveProperty('external_ref'); // 外部指针是库内溯源位，不上面板
     }
+    expect(rows.find(r => r.id === legacy.id)?.externalRef).toBeNull(); // 旧桥指针是库内溯源位，不上面板
+    expect(rows.find(r => r.id === local.id)?.externalRef).toBeNull(); // 手工提的单没有来源
+    expect(rows.find(r => r.id === fromIssue.id)?.externalRef).toBe('github:octocat/hello#7');
     expect(JSON.stringify(rows)).not.toContain('plane:'); // 深层也无泄露
     expect(rows.some((r: any) => r.id === local.id)).toBe(true);
   });

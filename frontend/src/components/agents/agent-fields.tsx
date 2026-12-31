@@ -33,6 +33,7 @@ import {
   type ToolEntry,
 } from '@shared/schemas/agentDef'
 import type { SkillMode } from '@shared/schemas/skills'
+import { SELF_MCP_ID } from '@shared/schemas/mcp'
 
 type BuiltinEntry = Extract<ToolEntry, { type: 'builtin' }>
 type McpEntry = Extract<ToolEntry, { type: 'mcp' }>
@@ -414,8 +415,11 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
   }
   const removeMcpEntry = (server: string) =>
     setTools(value.tools.filter(e => !(e.type === 'mcp' && e.server === server)))
-  const mcpNameOf = (id: string) => mcps.find(m => m.id === id)?.name ?? id
-  const mountableMcps = mcps.filter(m => !mcpEntries.some(e => e.server === m.id))
+  // Hardesk 自带的工具（file_task / list_tasks，保留 id，见 shared/schemas/mcp.ts）不用登记、所有能编辑 Agent 的人都挂得上：
+  // 固定排在清单最前；登记表里已启用的服务器跟在后面
+  const mcpChoices: AgentMcpOption[] = [{ id: SELF_MCP_ID, name: f('mcpSelfName') }, ...mcps.filter(m => m.id !== SELF_MCP_ID)]
+  const mcpNameOf = (id: string) => mcpChoices.find(m => m.id === id)?.name ?? id
+  const mountableMcps = mcpChoices.filter(m => !mcpEntries.some(e => e.server === m.id))
   // —— 自定义工具行（丙档）——
   const addCustomTool = () =>
     setTools([...value.tools, { type: 'custom', name: '', description: '', input_schema: { type: 'object', properties: {} } }])
@@ -661,9 +665,10 @@ export function AgentFields({ value, onChange, idLocked, harnesses, skills, mcps
               ))}
             </div>
           )}
-          {mcps.length === 0 ? (
+          {mcps.length === 0 && (
             <p className="text-xs text-muted-foreground">{f('mcpEmpty')}</p>
-          ) : (
+          )}
+          {mountableMcps.length > 0 && (
             <Select
               items={Object.fromEntries(mountableMcps.map(m => [m.id, m.name]))}
               value={null}

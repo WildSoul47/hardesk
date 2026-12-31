@@ -115,8 +115,16 @@ function isMcpAddress(url: string): boolean {
   }
 }
 
+/** 保留的登记 id（2027-01-01）：Agent 工具条目写 `server: 'hardesk'` 引用的是 Hardesk 自带的工具（file_task / list_tasks），
+ *  不是登记表里的一台服务器——登记时拒绝占这个 id。自带工具随引擎版本走，不用核实。 */
+export const SELF_MCP_ID = 'hardesk';
+const SELF_ID_RULE = `MCP ID「${SELF_MCP_ID}」留给 Hardesk 自带的工具，不能拿它登记外部服务器`;
+
 /** 新建一条连接：设置之外带上 id */
-export const mcpCreateBodySchema = z.strictObject({ ...mcpSettingsSchema.shape, id: mcpIdSchema }, { error: notSettings });
+export const mcpCreateBodySchema = z.strictObject({
+  ...mcpSettingsSchema.shape,
+  id: mcpIdSchema.refine((id) => id !== SELF_MCP_ID, { error: SELF_ID_RULE }),
+}, { error: notSettings });
 export type McpCreateBody = z.input<typeof mcpCreateBodySchema>;
 
 /** 核实一个发现的工具：必须明确核实了只读行为（verifiedReadOnly 只认真）。入口只取类型，approveMcpTool 用它校验 */

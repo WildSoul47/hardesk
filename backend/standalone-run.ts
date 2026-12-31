@@ -13,7 +13,8 @@ import { agentMcpServers } from '../shared/schemas/agentDef.js';
 import type { DbHandle } from './db/pg.js';
 import { commitMemoryPaths } from './engine.js';
 import { commitRootMemoryChanges, memoryDir, snapshotMemoryStores } from './memory-stores.js';
-import { openMcpRun, verifyMcpBeforeRun, type McpCallEvidence, type McpRun } from './mcp.js';
+import { verifyMcpBeforeRun, type McpCallEvidence, type McpRun } from './mcp.js';
+import { openAgentToolsRun } from './self-tools.js';
 import { loadSkills, modePrompt, resolveSkillMounts } from './skills.js';
 
 /** 开跑前备好的东西：拼进系统提示词的正文、技能池目录、MCP 运行句柄，以及收尾用的记忆写回 */
@@ -73,13 +74,16 @@ export async function prepareStandaloneRun(args: {
     if (!verified.ok) return { ok: false, reason: verified.problems.join('；') };
   }
   const mcp = mcpIds.length
-    ? await openMcpRun(db, async () => mcpIds, evidence => void args.onMcpCall?.(evidence), (serverId, tool) => {
-      const entry = agent.tools.find((t): t is Extract<typeof t, { type: 'mcp' }> => t.type === 'mcp' && t.server === serverId);
-      const cfg = (entry?.configs ?? []).find(c => c.name === tool.name);
-      if (cfg?.enabled === false) return false;
-      if (cfg?.permission_policy?.type === 'always_ask') return false;
-      return true;
-    })
+    ? await openAgentToolsRun({
+        db, repoRoot, by: source, readPicks: async () => mcpIds, audit: evidence => void args.onMcpCall?.(evidence),
+        allow: (serverId, tool) => {
+          const entry = agent.tools.find((t): t is Extract<typeof t, { type: 'mcp' }> => t.type === 'mcp' && t.server === serverId);
+          const cfg = (entry?.configs ?? []).find(c => c.name === tool.name);
+          if (cfg?.enabled === false) return false;
+          if (cfg?.permission_policy?.type === 'always_ask') return false;
+          return true;
+        },
+      })
     : undefined;
   const systemPrompt = [agent.system, pinnedSkillText, memoryText, modePrompt(agent.mode)].filter(Boolean).join('\n\n');
   return {

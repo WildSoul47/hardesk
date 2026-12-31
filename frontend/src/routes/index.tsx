@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
+import { IssueLink } from '@/components/issue-link'
 import {
   EngineBadge, TaskActionModal, useIssueLabel, useTaskIssue, useTaskStatusLabel, useVt,
 } from '@/components/task-action-modal'
@@ -253,6 +254,8 @@ function Board() {
                   {/* 带故障标记的行：接一段「最近问题」（事件流按需取，见 RowIssue） */}
                   {needsIssue(task) ? <RowIssue task={task} /> : null}
                 </span>
+                {/* 从 Issue 进来的单：标题后面挂上它的链接（手工提的单没有这一项） */}
+                <IssueLink externalRef={task.externalRef} />
                 <div className="flex shrink-0 items-center gap-1.5">
                   {/* M12b 终态收窄后放开 merged：行内可进弹窗归档（abandoned 原本就有入口） */}
                   <Button size="xs" variant="outline" onClick={() => openAction(task)}>

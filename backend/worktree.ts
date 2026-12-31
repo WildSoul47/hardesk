@@ -6,6 +6,7 @@ import path from 'node:path';
 import { projectChildEnv } from './child-env.js';
 import type { ProjectCommand } from '../shared/schemas/commands.js';
 import { dirtyFilesSchema, worktreeEntrySchema, type WorktreeEntry } from '../shared/schemas/git.js';
+import { githubIssueOf } from '../shared/schemas/tasks.js';
 
 // 登记命令的形状在仓库根 shared/schemas/commands.ts（Zod schema）；这里原样转出，调用方的导入路径不变。
 export type { ProjectCommand };
@@ -451,12 +452,14 @@ function conflictMessage(baseBranch: string, branch: string, files: string[]): s
 }
 
 /** 合并闭环：预检（主工作树相交性→冲突干跑）→ --no-ff 合并→干净复验→ff 推进 base→删支清坞位。
- *  任一步红：base 分毫不动，P2 语义由调用方接手。 */
+ *  任一步红：base 分毫不动，P2 语义由调用方接手。
+ *  externalRef（2027-01-01，Issue 当门）：任务的来源指针——是 GitHub Issue 就把 `Closes <owner>/<repo>#<n>` 写进
+ *  合并提交正文；Hardesk 不推送，所以是改动推到默认分支的那一刻 GitHub 才关那个 Issue。 */
 export async function mergeTaskBranch(
   cfg: RepoConfig,
   taskId: string,
   title: string,
-  opts: { check?: (mergeWorktreePath: string) => Promise<GateRunResult> } = {},
+  opts: { check?: (mergeWorktreePath: string) => Promise<GateRunResult>; externalRef?: string | null } = {},
 ): Promise<TaskMergeResult> {
   const { repoRoot, baseBranch } = cfg;
   const branch = taskBranch(taskId);
@@ -513,7 +516,10 @@ export async function mergeTaskBranch(
     // 从不跑 pre-commit 钩子的旧语义）；无 MERGE_HEAD = Already up to date（旧轨同语义不落新提交）
     const mergeHead = await git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: mergeWt }).catch(() => null);
     if (mergeHead) {
-      await git(['commit', '--no-verify', '-m', `hardesk(${taskId.slice(0, 8)}): merge ${title} [task:${taskId}]`], { cwd: mergeWt, timeout: 30_000 });
+      const commitArgs = ['commit', '--no-verify', '-m', `hardesk(${taskId.slice(0, 8)}): merge ${title} [task:${taskId}]`];
+      const issue = githubIssueOf(opts.externalRef);
+      if (issue) commitArgs.push('-m', `Closes ${issue.owner}/${issue.repo}#${issue.number}`);
+      await git(commitArgs, { cwd: mergeWt, timeout: 30_000 });
     }
     const head = await git(['rev-parse', 'HEAD'], { cwd: mergeWt });
     sha = head.stdout.trim();

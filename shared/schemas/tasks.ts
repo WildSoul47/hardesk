@@ -6,12 +6,34 @@ import { outcomeInputSchema } from './outcome.js';
 
 /** 问一份库里的 Agent（2026-12-21）：agentId 必填（Agent 库的 id） */
 export const askInput = z.object({ ...P, q: z.string(), agentId: z.string({ error: '要指定问哪份 Agent（agentId）' }).min(1, { error: '要指定问哪份 Agent（agentId）' }) });
+/** 来源指针（2027-01-01，Issue 当门）：`github:<owner>/<repo>#<Issue 号>`——任务记住自己来自哪个 GitHub Issue。
+ *  合并提交据此带 `Closes <owner>/<repo>#<n>`（推上去 GitHub 自己关 Issue），界面据此显示链接。
+ *  旧 Plane 桥写过的 `plane:<id>` 行只供存量溯源，不再产生。 */
+export const EXTERNAL_REF_RULE = '来源须写成 github:<owner>/<repo>#<Issue 号>，例如 github:octocat/hello-world#12';
+const GITHUB_REF = /^github:([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)#(\d+)$/;
+export const externalRefSchema = z.string({ error: EXTERNAL_REF_RULE }).trim().regex(GITHUB_REF, EXTERNAL_REF_RULE);
+export type ExternalRef = z.infer<typeof externalRefSchema>;
+export interface GithubIssue { owner: string; repo: string; number: number }
+/** 来源指针是 GitHub Issue 时拆开返回，否则 null */
+export function githubIssueOf(ref: string | null | undefined): GithubIssue | null {
+  const m = ref ? GITHUB_REF.exec(ref) : null;
+  return m ? { owner: m[1]!, repo: m[2]!, number: Number(m[3]) } : null;
+}
+export const githubIssueUrl = (issue: GithubIssue): string => `https://github.com/${issue.owner}/${issue.repo}/issues/${issue.number}`;
+/** `owner/repo#n`（命令行 --issue 的简写）→ 来源指针；写法不对返回 undefined */
+export function externalRefOfShorthand(value: string): string | undefined {
+  const ref = `github:${value.trim()}`;
+  return externalRefSchema.safeParse(ref).success ? ref : undefined;
+}
+
 export const fileTaskInput = z.object({
   ...P,
   title: z.string(),
   acceptanceCriteria: z.string(),
   workflow: z.string({ error: '提单要选一条流程（workflow）' }).min(1, { error: '提单要选一条流程（workflow）' }),
   materials: z.array(z.object({ name: z.string(), content: z.string().optional(), fileId: z.string().optional() })).optional(),
+  // 来源 Issue（可选）：带上就记在任务上
+  externalRef: externalRefSchema.optional(),
   // 验收目标（2026-12-22 丁档，规格 08）：可选——带了就冻结进任务，流程里必须有验收目标闸来检查它
   outcome: outcomeInputSchema.optional(),
 });

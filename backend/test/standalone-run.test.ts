@@ -10,17 +10,19 @@ import { openDb } from '../db.js';
 import { shutdownPool } from '../db/pg.js';
 import { prepareStandaloneRun } from '../standalone-run.js';
 import { createMemoryStore, listMemoryVersions } from '../memory-stores.js';
-import { openMcpRun, verifyMcpBeforeRun } from '../mcp.js';
+import { openMcpRun, verifyMcpBeforeRun, type McpRun } from '../mcp.js';
 import { writeTestProject } from './project-fixture.js';
 import type { AgentDefinition } from '../../shared/schemas/agentDef.js';
 
+// 登记表那一路换成一个空的 McpRun：并装（self-tools.ts 的 mergeRuns）要的是真的一份运行句柄，不是 undefined。
+// vi.mock 会被提到文件最前面，工厂里不能引用文件顶层的变量——这里只能内联写
 vi.mock('../mcp.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../mcp.js')>();
-  return { ...actual, verifyMcpBeforeRun: vi.fn(), openMcpRun: vi.fn(async () => undefined as never) };
+  return { ...actual, verifyMcpBeforeRun: vi.fn(), openMcpRun: vi.fn(async (): Promise<McpRun> => ({ tools: [], call: async () => { throw new Error('not_granted'); } })) };
 });
 
 const dirs: string[] = [];
-afterEach(() => { vi.mocked(verifyMcpBeforeRun).mockReset(); vi.mocked(openMcpRun).mockReset(); vi.mocked(openMcpRun).mockImplementation(async () => undefined as never); });
+afterEach(() => { vi.mocked(verifyMcpBeforeRun).mockReset(); vi.mocked(openMcpRun).mockReset(); vi.mocked(openMcpRun).mockImplementation(async (): Promise<McpRun> => ({ tools: [], call: async () => { throw new Error('not_granted'); } })); });
 afterAll(async () => { await shutdownPool(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -115,13 +117,16 @@ describe('无人值守一轮的运行准备（技能／记忆库／MCP）', () =
     expect(openMcpRun).not.toHaveBeenCalled();
 
     vi.mocked(verifyMcpBeforeRun).mockResolvedValue({ ok: true });
-    const fakeRun = { tools: [], call: async () => '' };
+    const fakeRun: McpRun = { tools: [{ name: 'hardesk_mcp_1', label: 'safe', description: 'safe: 读审计', parameters: { type: 'object' as const } }], call: async () => 'AUDIT OK' };
     let allow: ((serverId: string, tool: { name: string }) => boolean) | undefined;
-    vi.mocked(openMcpRun).mockImplementation(async (_db, _picks, _audit, allowFn) => { allow = allowFn as typeof allow; return fakeRun as never; });
+    vi.mocked(openMcpRun).mockImplementation(async (_db, _picks, _audit, allowFn) => { allow = allowFn as typeof allow; return fakeRun; });
     const ok = await prepareStandaloneRun({ db, repoRoot: repo, agent, source: 'test:1' });
     expect(ok.ok).toBe(true);
     if (!ok.ok) return;
-    expect(ok.prep.mcp).toBe(fakeRun);
+    // 给执行器的是并装后的句柄（2027-01-01 起与自带工具并装，不再是 openMcpRun 的原对象）：工具清单照搬、调用照样落到那一台
+    expect(ok.prep.mcp).not.toBe(fakeRun);
+    expect(ok.prep.mcp?.tools).toEqual(fakeRun.tools);
+    expect(await ok.prep.mcp!.call('hardesk_mcp_1', {})).toBe('AUDIT OK');
     const decisions = ['safe', 'danger', 'off'].map(name => allow!('audit', { name }));
     expect(decisions).toEqual([true, false, false]);
     // 没引用 MCP 的 Agent：不验证、不开

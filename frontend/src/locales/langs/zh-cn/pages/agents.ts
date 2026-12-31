@@ -106,7 +106,8 @@ const agents = {
     policyAlwaysAllow: '自动执行',
     policyAlwaysAsk: '每次先问',
     mcpLabel: 'MCP 工具集（引用本项目登记的服务器）',
-    mcpPickPlaceholder: '添加已登记的服务器…',
+    mcpSelfName: 'Hardesk 自带（提单／查单）',
+    mcpPickPlaceholder: '添加服务器…',
     mcpEmpty: '没有已启用的 MCP 服务器——到 设置 → MCP 登记，或点「添加 MCP」当场登记。',
     mcpRemove: '移除 {name}',
     // 自定义工具（丙档，规格 03 §4）：模型发起调用、人执行后回传结果

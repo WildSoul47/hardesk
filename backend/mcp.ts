@@ -12,7 +12,7 @@ import type { DbHandle } from './db/pg.js';
 import { discoverTools, matchesTool, readTool, validToolArgs, type McpTool } from './mcp-http.js';
 import { ensureVaultOAuthEntry, listVaultGroups, resolveKey, saveVaultGroup } from './credentials.js';
 import { beginOAuth, oauthEntryForServer, refreshOAuthEntry } from './mcp-oauth.js';
-import { verifiedToolSchema, mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpAuthSchema, mcpSettingsSchema, MCP_ID_RULE, type McpAuth, type McpSettings, type VerifiedTool } from '../shared/schemas/mcp.js';
+import { verifiedToolSchema, mcpApproveBodySchema, mcpCreateBodySchema, mcpIdSchema, mcpAuthSchema, mcpSettingsSchema, MCP_ID_RULE, SELF_MCP_ID, type McpAuth, type McpSettings, type VerifiedTool } from '../shared/schemas/mcp.js';
 
 export type { McpSettings };
 
@@ -381,9 +381,9 @@ export async function probeMcpServer(serverUrl: string, headers: McpAuthHeaders,
 
 /** 引擎在节点跑前对 Agent 引用的 MCP 逐台「用前验证」：解析凭据（OAuth 到期先刷）+ initialize 探测；
  *  任何失败都汇成可执行的人话——引擎据此挂起任务等人处理。口径与 openMcpRun 一致：
- *  未登记/停用的服务器不参与运行，也不拦任务。 */
+ *  未登记/停用的服务器不参与运行，也不拦任务。自带工具（保留 id hardesk，见 self-tools.ts）随引擎版本走，不用验证。 */
 export async function verifyMcpBeforeRun(db: DbHandle, mcpIds: string[]): Promise<{ ok: true } | { ok: false; problems: string[] }> {
-  const ids = [...new Set(mcpIds)].filter(isMcpId);
+  const ids = [...new Set(mcpIds)].filter(id => isMcpId(id) && id !== SELF_MCP_ID);
   if (ids.length === 0) return { ok: true };
   const problems: string[] = [];
   for (const id of ids) {

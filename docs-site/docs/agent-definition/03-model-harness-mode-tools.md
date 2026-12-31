@@ -93,6 +93,13 @@ sidebar_position: 3
 - **Coexisting with the built-in toolset**: an agent carrying the built-in toolset gets no MCP tools attached — that is the runtime reality, stated in the UI; agents with only MCP entries attach MCP normally.
 - Compared with Zhipu: Zhipu writes `mcp_servers` directly in the agent definition (name + URL, credentials configured separately at session time) and then references them with `mcp_toolset` entries; Hardesk keeps only a single reference entry, registered at the project layer — on save, Hardesk validates that the referenced server is registered and enabled, and validate-before-use runs again at node start.
 
+### Hardesk's own tools (reserved server id `hardesk`)
+
+- One entry needs no registration: `{ "type": "mcp", "server": "hardesk" }`. It references Hardesk's own tools. They ship with the engine and ride the same MCP path — per-tool switches, approval and the audit trail all work the same way. The id `hardesk` is reserved; the registry refuses it.
+- Tools: `file_task` files a task on an existing workflow, with the same checks as filing from the workbench (title, hard acceptance criteria, a workflow that can run now, frozen snapshots); `external_ref` links the task to the GitHub Issue it came from. `list_tasks` lists tasks by `external_ref`, `id` or `status`, each row carrying its merge commit and the outcome of the last merge-gate attempt.
+- Why it exists: an agent's process never receives the database connection (by design), so an agent cannot file through the CLI or the API. Before this, agents could only change files in the repository; tasks were out of reach.
+- Who grants it: whoever can edit the agent definition. Each filing is recorded on the new task (who filed, through which tool). It is filing and reading only — not signing, rejecting or editing someone else's task.
+
 ### Custom tools (`custom`)
 
 - **What it is:** a tool whose execution is handed to a human. The entry is `{ "name", "description", "input_schema" }`; field constraints carry over verbatim from Zhipu's spec: `name` 1–128 characters, must not start with `mcp__`, no duplicate names within one agent; `description` 1–4096 characters; `input_schema` must be an object and contain `properties`.
