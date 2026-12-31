@@ -1,0 +1,36 @@
+# A task for Hardesk to pick up. Only maintainers can use it for real: the `hardesk` label is applied on creation
+# only for people with write access, and only labeled issues are picked up. See "Issues" in the README.
+name: Task for Hardesk
+description: Work you want Hardesk to run. It needs hard acceptance criteria.
+title: "[Task] "
+labels: ["hardesk"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write acceptance criteria that are hard: verifiable, with commands, bounded. The intake reads the **Acceptance criteria** section below and copies it into the task as is; without it, the issue is not picked up.
+  - type: textarea
+    id: what
+    attributes:
+      label: What to do
+      description: The change you want, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: One criterion per line, each with the command that proves it.
+      placeholder: |
+        - `pnpm typecheck` passes
+        - `pnpm exec vitest run backend/test/<file>` passes, and the new test asserts …
+        - No file outside … changes
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Files, line references, related issues. Optional.
+    validations:
+      required: false

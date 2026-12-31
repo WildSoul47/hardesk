@@ -128,6 +128,16 @@ Use the URL printed by `start`. In the project settings, add a Pi-compatible pro
 
 Early Alpha, primarily exercised by a single operator. Invitations and per-project approvals have not yet been validated in a full team deployment. Run it on a trusted machine with trusted repositories only.
 
+## Issues
+
+Issues are the front door for all work on Hardesk. Nothing is worked on until it is an issue.
+
+- **File.** Maintainers use the *Task for Hardesk* template: say what to do, and write **acceptance criteria** that are hard — verifiable, with commands, bounded. Anyone can use the bug report template; a maintainer turns confirmed reports into tasks.
+- **Label.** An issue is picked up only when it carries the `hardesk` label. The label is the go signal, and only maintainers can add it; an unlabeled issue never starts anything.
+- **Run.** An intake agent checks every 15 minutes, files each labeled issue as a task, and comments on the issue with the task id. Labels follow the state: `hardesk-filed`, `hardesk-merged`, `hardesk-failed`, `hardesk-needs-acceptance`.
+- **Close.** The merge commit carries `Closes <owner>/<repo>#<n>`, so GitHub closes the issue when the change reaches the default branch. Nothing is pushed automatically.
+- **Again.** To have another go at an issue, remove its state label; the next round files a new task.
+
 ## Contributing
 
 Report bugs and rough edges in [Issues](https://github.com/WildSoul47/hardesk/issues); pull requests are welcome.

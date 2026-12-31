@@ -1,0 +1,42 @@
+# For everyone. A maintainer turns confirmed reports into tasks with acceptance criteria (the "Task for Hardesk"
+# template) and adds the `hardesk` label; only then is work picked up. See "Issues" in the README.
+name: Bug report
+description: Something does not work as documented.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to write this down. A maintainer reads every report, turns confirmed ones into a task with acceptance criteria, and labels it for Hardesk to run.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit, image tag or release you ran.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant output, if any. Paste, do not screenshot.
+      render: shell
+    validations:
+      required: false

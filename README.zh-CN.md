@@ -128,6 +128,16 @@ pnpm hardesk start --web --repo <你的 git 仓路径> --interval 10000
 
 早期 Alpha，目前主要由一个人在用。邀请和项目级审批还没有在完整的团队部署里验证过。请只在可信的机器上运行可信的仓库。
 
+## Issue
+
+所有活都从 Issue 进：没有 Issue，就没有活。
+
+- **提。** 维护者用 *Task for Hardesk* 模板：说清要做什么，并写下**硬的验收标准**——可验证、带命令、划边界。任何人都可以用 bug 报告模板；维护者会把确认的报告转成任务。
+- **标签。** 只有带 `hardesk` 标签的 Issue 才会被接。标签就是放行，只有维护者能加；没贴标签的 Issue 不会启动任何事。
+- **跑。** 进件 Agent 每 15 分钟查一轮，把带标签的 Issue 提成任务，并在 Issue 下留言写任务号。标签跟着状态走：`hardesk-filed`、`hardesk-merged`、`hardesk-failed`、`hardesk-needs-acceptance`。
+- **关。** 合并提交带 `Closes <owner>/<repo>#<n>`，改动推到默认分支时 GitHub 自己关掉 Issue。不会自动推送。
+- **再来一次。** 想让一个 Issue 重跑，把它的状态标签摘掉，下一轮会重新提单。
+
 ## 参与
 
 发现的 bug 和不顺手的地方请提 [Issues](https://github.com/WildSoul47/hardesk/issues)，也欢迎提 PR。
