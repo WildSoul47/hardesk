@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { startPiSession, type PiRpcEvent, type PiSessionRun } from './harness/pi-rpc.js';
 import { runHarness, type RunOpts, type RunResult } from './harness/runner.js';
 import type { RoleRun } from './harness/roles.js';
-import type { DbHandle } from './db/pg.js';
+import { dbError, type DbHandle } from './db/pg.js';
 import type { SessionHandle } from './pipeline.js';
 
 /** 「这次调用属于哪个会话」：引擎在调执行器前把句柄绑进去，运行器从这里取 */
@@ -96,25 +96,50 @@ export function sessionRunner(deps: SessionRunnerDeps & { emitFinal?: boolean })
 export async function runInSession(deps: SessionRunnerDeps, handle: SessionHandle, opts: RunOpts & { timeoutMs: number }, prompt: string, opts2: { emitFinal: boolean } = { emitFinal: true }): Promise<RunResult> {
   const mcpToolNames = new Set(opts.mcp?.tools.map(t => t.name) ?? []);
   const startedAt = new Date(Date.now() - 1000).toISOString(); // 留 1 秒余量：开跑前一瞬发的事件也算这次运行的
-  let queue: Promise<unknown> = Promise.resolve(); // 事件按到达顺序落库
+  // 一条事件写不进库不能弄死引擎（2027-01-01：tool_result 带 \u0000 被 PG 拒收，落库一抛、链就断了，引擎进程跟着退出）：
+  // 每条自己接住、记数，后面的事件照写；收口时写进 notices 给人看。库里不可用属于另一种故障，由收口那一步照常暴露。
+  const failed: { name: string; error: unknown }[] = [];
+  const record = (name: string, error: unknown): void => {
+    failed.push({ name, error });
+    // 只报第一条、只报原始错误的码和人话：Drizzle 的包装消息带 SQL 全文与参数值，不进日志
+    if (failed.length === 1) console.error(`[session] 会话事件没写进库（会话 ${handle.id}，事件 ${name}）：${failureText(error)}`);
+  };
+  const emit = async (name: string, payload: Record<string, unknown>): Promise<void> => {
+    try {
+      await handle.emit(name, payload);
+      if (name === 'span.model_request_end') handle.spansEmitted = true;
+    } catch (error) { record(name, error); }
+  };
+  let queue: Promise<unknown> = Promise.resolve(); // 事件按到达顺序落库；每条自己接住，这条链不会拒
   const run = startPiSession({ ...opts, ...(deps.repoRoot ? { repoRoot: deps.repoRoot } : {}), onEvent: (event: PiRpcEvent) => {
     queue = queue.then(async () => {
-      const mapped = translatePiEvent(event, mcpToolNames);
-      if (mapped?.name === 'span.model_request_end') handle.spansEmitted = true;
-      if (mapped) await handle.emit(mapped.name, mapped.payload);
-      const final = opts2.emitFinal ? finalMessageOf(event) : null;
-      if (final) await handle.emit('agent.message', { text: final.text, delta: false });
+      try {
+        const mapped = translatePiEvent(event, mcpToolNames);
+        if (mapped) await emit(mapped.name, mapped.payload);
+        const final = opts2.emitFinal ? finalMessageOf(event) : null;
+        if (final) await emit('agent.message', { text: final.text, delta: false });
+      } catch (error) { record('event', error); }
     });
   } }, prompt);
   const stop = startPolling(deps, handle, run, startedAt);
   try {
     const result = await run.done;
-    await queue.catch(() => {});
+    await queue;
     if (result.aborted) throw Object.assign(new Error('这一步被人打断'), { code: ABORTED_CODE, usage: result.usage, spawn: result.spawn });
-    return { text: result.text, usage: { input: result.usage.input, output: result.usage.output }, ...(result.spawn ? { spawn: result.spawn } : {}), ...(result.notices?.length ? { notices: result.notices } : {}) };
+    const notices = [...(result.notices ?? []), ...(failed.length
+      ? [`这次运行有 ${failed.length} 条会话事件没写进库（第一条 ${failed[0]!.name}：${failureText(failed[0]!.error)}）`] : [])];
+    return { text: result.text, usage: { input: result.usage.input, output: result.usage.output }, ...(result.spawn ? { spawn: result.spawn } : {}), ...(notices.length ? { notices } : {}) };
   } finally {
     await stop(); // 等在途的那一拍读表送完再放行：收口方之后看到的「还没人消费」才是真没送到
   }
+}
+
+/** 写库失败的原因，给人看的一行：驱动原始错误的码＋人话（去掉 Drizzle 的包装），截到 200 字。
+ *  detail／where 不带：那两栏会夹着语句里的参数值（见 pg.ts dbError 的说明），不进日志和事件 */
+function failureText(error: unknown): string {
+  const raw = dbError(error) as { code?: unknown; message?: unknown } | null;
+  const code = raw && raw.code != null && raw.code !== '' ? `${String(raw.code)} ` : '';
+  return `${code}${String(raw?.message ?? error).slice(0, 200)}`;
 }
 
 /** 每秒读一次会话上人发的事件（worker 进程看不到工作台的内存，只看表）：interrupt→中止；message→追加指令。

@@ -8,7 +8,9 @@
 //   不做任何运行时转换；行类型由这些表定义推导（见 db.ts）。Better Auth 的四表例外——它按自己的字段名映射。
 // - 表定义是建表语句的对照面：backend/test/schema-parity.test.ts 在真 PG 上逐表比对列/类型/可空/索引。
 import { eq } from 'drizzle-orm';
-import { pgSchema, pgTable, text, integer, real, index, boolean, timestamp, jsonb, smallint, primaryKey, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgSchema, pgTable, integer, real, index, boolean, timestamp, smallint, primaryKey, uniqueIndex } from 'drizzle-orm/pg-core';
+// text / jsonb 不用 pg-core 原装的：取 pg-safe.ts 那两个（同一个 SQL 类型，写库前清掉 PG 存不了的字符，理由见那边）
+import { text, jsonb } from './pg-safe.js';
 import type { SessionKind, SessionStatus, SessionUsage, StopReason } from '../../shared/schemas/sessions.js';
 
 /** 项目名 → schema 名（小写、非字母数字全转 _，防注入/防撞保留字） */

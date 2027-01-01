@@ -1,6 +1,6 @@
 # Handoff
 
-**Last updated:** 2026-12-25, afternoon. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
+**Last updated:** 2027-01-01, evening. This is the running handoff between working sessions. Update the top sections whenever a piece of work lands. The repository is public: keep other projects' names, credentials and personal notes out of this file.
 
 ## Where things stand
 
@@ -20,6 +20,8 @@ The Agent-definition work is complete. The specification (`docs/agent-definition
 | CI portability | Two tests that only ran on Windows | `d3a7d5a` |
 
 Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database, 4 workers), frontend build and lint clean, docs site builds in both languages.
+
+On top of that, 2027-01-01, local on `master` and not pushed: Issues as the front door (engine side, repository conventions) and two engine fixes — the sections below. Checked on that tree: typecheck 0 errors; backend 826/827 on the isolated database with 4 workers (85 files) — the one failure was a 5-second timeout in a test from this batch (`self-tools`), which sat at 4.9 s on an idle machine because its local endpoint waited out the keep-alive timeout on close; fixed, it takes 1.4 s. Every file touched afterwards was re-run green on its own (`loop`, `resident-loops`, `sessions`, `node-sessions`, `schedules`, `self-tools`, `mcp-runtime`). Frontend lint 0 errors and build clean.
 
 ## Evidence so far
 
@@ -75,8 +77,32 @@ Verified in the real environment on 2026-12-23. The instance was started detache
 
 The AR pillar check used as the probe writes to this project's pillar configuration: one attempt came back `ok: false` (the model's output was not valid JSON), the next `ok: true`. The configuration shows the passing check.
 
+## One bad character killed the engine (2027-01-01)
+
+Seen on an instance of another repository: a teardown Agent ran a shell command that printed a binary asset. The tool result contained NUL bytes, and the row could not be written — PostgreSQL rejects `\u0000` in `jsonb` (`22P05`) and in `text` (`22021`). Nothing caught it. The session's event queue rejected, later events of that run were silently dropped, and the unhandled rejection ended the engine process. The task stayed in `implementing`; the workbench stayed up; somebody had to notice.
+
+Two fixes, both with tests that fail on the old code:
+
+- **Data.** Every `text` and `jsonb` column of every project table is now defined in `backend/db/pg-safe.ts`: same SQL types, but the value is cleaned on the way to the driver. NUL is removed; a lone surrogate becomes U+FFFD (PostgreSQL rejects those in `jsonb` too). Everything else is byte for byte what was written, including the six characters `\u0000` when they are literal text. The column definitions in `backend/db/project-schema.ts` import these two instead of the ones from Drizzle, so columns added later are covered by default. `events.payload` holds JSON text, so NUL survives there as an escape — nothing is lost on that path.
+- **Run time.** In `runInSession` (`backend/session-run.ts`) each event write catches its own failure: the queue no longer rejects, later events are still written, the first failure goes to the log (error code and message only — never the statement or its parameters), and the result carries a notice ("N session events were not written: first `agent.tool_result`: 22P05 …"), which the engine records on the task as a `transition_note`. A failed `span.model_request_end` no longer counts as "usage recorded", so the adapter adds the total as before.
+
+Tests: `backend/test/pg-safe.test.ts` (the pure cleaners; the real `tool_result` shape on the real database; keys, text columns, plain values round-tripping) and `backend/test/session-run-resilience.test.ts` (a fake executor emitting one event per macrotask; the write of one event fails). The schema parity test still passes: the SQL types did not change.
+
+## Issues are the front door (2027-01-01, local commits, not pushed)
+
+The owner decided that all work comes in through GitHub Issues of the public repository, starting with this one; operations and sales follow later, each on its own repository. What is in place:
+
+- **Agents can file tasks.** `backend/self-tools.ts` is a built-in MCP server with the reserved id `hardesk` (the registry refuses that id): `file_task` files through the same checks as the workbench (`fileCheckedTask`), `list_tasks` looks tasks up by source, id or status. An Agent references it with `{ "type": "mcp", "server": "hardesk" }` in its tools. Needed because Agent child processes cannot reach the database on purpose.
+- **A task remembers its source.** Three opaque fields, filled by whoever files: `external_ref` (a key, up to 200 characters), `external_url` (a link shown on the task), `merge_note` (a line copied into the body of the merge commit). Hardesk stores them and does not interpret them — it knows nothing about GitHub or any other forges. The intake Agent fills them because it knows the system it reads from.
+- **Repository conventions.** `.github/ISSUE_TEMPLATE/`: a task form (label `hardesk`, acceptance criteria required) and a bug report form; blank issues are off. Five labels exist on the repository: `hardesk`, `hardesk-filed`, `hardesk-merged`, `hardesk-failed`, `hardesk-needs-acceptance`. The READMEs have an "Issues" section.
+
+What is not done yet: the intake clerk itself. It is configuration, not code — a token for the repository stored in Hardesk's own vault, a credential group, the GitHub MCP server registered with six approved tools, a library Agent `intake` (cheap model, only the two MCP entries) and a schedule every 15 minutes. The owner parked this on 2027-01-01 ("not important right now") before the token was created. Until it exists, issues are picked up by hand.
+
+Known gaps on this path: the MCP registry has no static headers, so the `X-MCP-Lockdown` switch rides in a vault entry; an idle intake round still opens a session record (96 a day); Agents have only `file_task` and `list_tasks` for things inside Hardesk; one instance serves one repository.
+
 ## Open items
 
+- Fixed on 2027-01-01: a NUL byte in a tool result could not be stored, and the failed write ended the engine process (section "One bad character killed the engine"). The task that hit it was left in `implementing` and picks up where it stopped once its instance runs the fixed code.
 - Done on 2026-12-25 (task `daf24fa6`, `3b82f40`): the merge gate records the failure reason and its kind on `merge_finished`, and the interface shows it. The cause of the first task's `advance` failure stays unknown — it happened before the fix.
 - Open, from the second task: acceptance by a delegated reviewer costs about ten times the build (see above). Candidates: targeted tests plus the three gate checks at acceptance, with the full suite left to CI; or a cheaper reviewer. Owner's call.
 - Open, from the second task: under load the full suite fails on 5-second timeouts in files unrelated to the change (`http-surface`, `pipeline`, `worktree`, `engine`, `evals`), and every re-run is green. Until that is fixed, a red full-suite run on a busy machine is not a signal.
