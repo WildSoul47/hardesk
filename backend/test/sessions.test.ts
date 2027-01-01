@@ -223,6 +223,25 @@ describe('平台事件', () => {
     await emitSessionEvent(db, s.id, 'session.usage', { usage: { input: 1, output: 2, cacheRead: 3 } }); // 整体覆盖
     expect((await getSession(db, s.id))!.usage).toEqual({ input: 1, output: 2, cacheRead: 3 });
   });
+
+  it('工具输出带 NUL 字节也能落库（22P05 清洗）：NUL 换成替换符，事件照常入流（#7）', async () => {
+    const s = await createSession(db, { kind: 'node', taskId: 't-nul', nodeName: 'n', snapshot: {} });
+    // Agent 用 bash 读二进制文件：工具结果文本里就是有 \u0000——修复前这条 insert 被 Postgres 弹飞（22P05）
+    const row = await emitSessionEvent(db, s.id, 'agent.tool_result', {
+      id: 't1', name: 'bash',
+      output: '=== splits0.xml (8512 bytes) ===\n\u0003\u0000binary\u0000tail\n',
+    });
+    expect(row.name).toBe('agent.tool_result');
+    expect(row.payload.output).not.toContain('\u0000');
+    expect(row.payload.output).toContain('\uFFFD');
+    expect((row.payload.output as string).split('\uFFFD')).toHaveLength(3); // 两处 NUL 各换一个
+    // 嵌在对象／数组里的 NUL 一并清洗
+    const nested = await emitSessionEvent(db, s.id, 'agent.tool_use', { id: 't2', name: 'bash', input: { cmd: 'cat f', files: ['a\u0000b'] } });
+    expect(JSON.stringify(nested.payload)).not.toContain('\\u0000');
+    // 洗过之后这些事件在真实 Postgres 上读得回来（修复前整条 insert 拒收，会话事件流从此断流）
+    const { events } = await listSessionEvents(db, s.id, { names: ['agent.tool_result', 'agent.tool_use'] });
+    expect(events.map(e => e.name)).toEqual(['agent.tool_result', 'agent.tool_use']);
+  });
 });
 
 // —— 列历史：过滤、续传锚点、游标翻页 ————————————————————————————————————————

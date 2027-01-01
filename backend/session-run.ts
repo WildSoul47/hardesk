@@ -99,11 +99,20 @@ export async function runInSession(deps: SessionRunnerDeps, handle: SessionHandl
   let queue: Promise<unknown> = Promise.resolve(); // 事件按到达顺序落库
   const run = startPiSession({ ...opts, ...(deps.repoRoot ? { repoRoot: deps.repoRoot } : {}), onEvent: (event: PiRpcEvent) => {
     queue = queue.then(async () => {
-      const mapped = translatePiEvent(event, mcpToolNames);
-      if (mapped?.name === 'span.model_request_end') handle.spansEmitted = true;
-      if (mapped) await handle.emit(mapped.name, mapped.payload);
-      const final = opts2.emitFinal ? finalMessageOf(event) : null;
-      if (final) await handle.emit('agent.message', { text: final.text, delta: false });
+      try {
+        const mapped = translatePiEvent(event, mcpToolNames);
+        if (mapped?.name === 'span.model_request_end') handle.spansEmitted = true;
+        if (mapped) await handle.emit(mapped.name, mapped.payload);
+        const final = opts2.emitFinal ? finalMessageOf(event) : null;
+        if (final) await handle.emit('agent.message', { text: final.text, delta: false });
+      } catch (err) {
+        // 事件落库失败不能毒掉整条队列：队列一旦 rejected，后面每条事件的处理都会被跳过、
+        // 最后又被结尾的 catch 静默吞掉——一次失败等于整段事件流无声蒸发（#7）。记日志、
+        // 在会话里落一条 session.error 人话，队列继续活着，后面的事件照常落库。
+        const reason = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+        console.error(`[session] 事件落库失败（${handle.id}）：${reason}`);
+        await handle.emit('session.error', { message: `事件落库失败，这一条没记上：${reason}`.slice(0, 500) }).catch(() => {});
+      }
     });
   } }, prompt);
   const stop = startPolling(deps, handle, run, startedAt);
