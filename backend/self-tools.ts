@@ -23,12 +23,15 @@ interface SelfToolSpec {
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+/** 回给模型的来源三样：都是空的就不带这个键 */
+const externalOf = (t: { external_ref?: string | null; external_url?: string | null; merge_note?: string | null }): { ref: string | null; url: string | null; merge_note: string | null } | null =>
+  t.external_ref || t.external_url || t.merge_note ? { ref: t.external_ref ?? null, url: t.external_url ?? null, merge_note: t.merge_note ?? null } : null;
 
 export const SELF_TOOLS: readonly SelfToolSpec[] = [
   {
     name: 'file_task',
     description: 'File a new task in Hardesk on an existing workflow. The acceptance criteria must be hard: verifiable, with commands, bounded. ' +
-      'external_ref links the task to the GitHub Issue it came from.',
+      '"external" records where the task comes from (key, link, and a line for the merge commit).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -40,26 +43,42 @@ export const SELF_TOOLS: readonly SelfToolSpec[] = [
           description: 'Text materials attached to the task',
           items: { type: 'object', properties: { name: { type: 'string' }, content: { type: 'string' } }, required: ['name'] },
         },
-        external_ref: { type: 'string', description: 'Source pointer "github:<owner>/<repo>#<n>" when the task comes from a GitHub Issue' },
+        external: {
+          type: 'object',
+          description: 'Where the task comes from. Hardesk stores it and does not interpret it — you fill it because you know the system you read from.',
+          properties: {
+            ref: { type: 'string', description: 'Opaque key you will look the task up by later (for example "github:<owner>/<repo>#12"); 1–200 characters' },
+            url: { type: 'string', description: 'http(s) link shown on the task; no credentials in it' },
+            merge_note: { type: 'string', description: 'A line written into the body of the merge commit — typically the keyword that makes the source system close its item (up to 500 characters)' },
+          },
+        },
       },
       required: ['title', 'acceptance_criteria', 'workflow'],
     },
     async run(db, repoRoot, by, args) {
       const materials = Array.isArray(args.materials) ? args.materials as FilingInput['materials'] : undefined;
+      // 模型那边用 snake_case（与其它 MCP 工具一致），提单规则那边用 camelCase——这里对一下，别让哪一样悄悄丢掉
+      const ext = args.external && typeof args.external === 'object' && !Array.isArray(args.external) ? args.external as Record<string, unknown> : undefined;
+      // 空串当作没给（规则那边 optional 不收空串）；三样都没给就传一个空对象过去，由规则那边报「至少给一样」
+      const external: FilingInput['external'] | undefined = ext ? {
+        ...(text(ext.ref) ? { ref: text(ext.ref) } : {}),
+        ...(text(ext.url) ? { url: text(ext.url) } : {}),
+        ...(text(ext.merge_note) ? { mergeNote: text(ext.merge_note) } : {}),
+      } : undefined;
       const input: FilingInput = {
         title: text(args.title), acceptanceCriteria: text(args.acceptance_criteria), workflow: text(args.workflow), materials,
-        ...(text(args.external_ref) ? { externalRef: text(args.external_ref) } : {}),
+        ...(external ? { external } : {}),
       };
       const task = await fileCheckedTask(db, repoRoot, input);
       // 谁提的记在新任务上：Agent 提的单没有「提单人」这个身份列，这条事件就是溯源
       if (by) await insertEvent(db, task.id, 'transition_note', { from: '', to: 'intake', note: `由 ${by} 经 file_task 提单`, filed_by: by, external_ref: task.external_ref ?? null });
-      return JSON.stringify({ filed: task.id, title: task.title, workflow: task.workflow ?? null, external_ref: task.external_ref ?? null });
+      return JSON.stringify({ filed: task.id, title: task.title, workflow: task.workflow ?? null, external: externalOf(task) });
     },
   },
   {
     name: 'list_tasks',
     description: 'List the tasks of this project, filtered by external_ref, id (full id or its 8-character prefix) or status. ' +
-      'Each row carries the status, the merge commit and the outcome of the last merge-gate attempt.',
+      'Each row carries its external source, the status, the merge commit and the outcome of the last merge-gate attempt.',
     inputSchema: {
       type: 'object',
       properties: { external_ref: { type: 'string' }, id: { type: 'string' }, status: { type: 'string' } },
@@ -76,7 +95,7 @@ export const SELF_TOOLS: readonly SelfToolSpec[] = [
         const last = merges[merges.length - 1];
         out.push({
           id: t.id, status: t.status, title: t.title, workflow: t.workflow ?? null,
-          external_ref: t.external_ref ?? null, merge_commit: t.merge_commit ?? null,
+          external: externalOf(t), merge_commit: t.merge_commit ?? null,
           ...(last ? { last_merge: {
             ok: last.payload.ok === true, stage: text(last.payload.stage),
             detail: typeof last.payload.detail === 'string' ? last.payload.detail.slice(0, 500) : null, at: last.created_at,

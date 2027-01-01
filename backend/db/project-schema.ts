@@ -53,6 +53,10 @@ export function makeProjectSchema(schema: string) {
       updated_at: text('updated_at').notNull(),
       merge_commit: text('merge_commit'),
       external_ref: text('external_ref'),
+      // 来源的另两样（2027-01-01，Issue 当门）：链接（界面上可点）与合并附言（合并时写进提交正文，如让来源系统关单的关键字）。
+      // 三样都由提单的人或 Agent 填，Hardesk 不解释——它不知道那是哪个平台
+      external_url: text('external_url'),
+      merge_note: text('merge_note'),
       archived_at: text('archived_at'),
       station: text('station'),
       workflow: text('workflow'),
@@ -494,9 +498,11 @@ export function projectDdl(schema: string): string {
       id TEXT PRIMARY KEY, title TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'intake', plan TEXT, branch TEXT,
       retries INTEGER NOT NULL DEFAULT 0, merge_retries INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      merge_commit TEXT, external_ref TEXT, archived_at TEXT, station TEXT, workflow TEXT
+      merge_commit TEXT, external_ref TEXT, external_url TEXT, merge_note TEXT, archived_at TEXT, station TEXT, workflow TEXT
     );
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS merge_retries INTEGER NOT NULL DEFAULT 0; -- 存量 schema 补列（新列幂等迁移）
+    ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS external_url TEXT; -- 来源链接（2027-01-01，Issue 当门）
+    ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS merge_note TEXT; -- 合并附言（同上）
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS snapshots JSONB; -- 冻结快照（2026-12-21 乙档）：提单那一刻按节点解析好的 Agent 定义
     ALTER TABLE ${q('tasks')} ADD COLUMN IF NOT EXISTS outcome JSONB; -- 验收目标（2026-12-22 丁档）：提单那一刻冻结的目标与评估者
     CREATE INDEX IF NOT EXISTS idx_tasks_external ON ${q('tasks')}(external_ref);

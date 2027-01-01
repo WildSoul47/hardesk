@@ -28,7 +28,6 @@ import { TRPCError } from '@trpc/server';
 import { buildAppRouter } from './trpc/router.js';
 import { desc, gte, like, sql } from 'drizzle-orm';
 import { putConfigInput, workflowDocInput } from '../shared/schemas/settings.js';
-import { githubIssueOf } from '../shared/schemas/tasks.js';
 import { workflowShape } from '../shared/schemas/board.js';
 import { DB, listTasks, listEvents, getSetting, openUrgentBriefs, taskCounts, TaskRow } from './db.js';
 import { foldGateStatus, TickPolicy } from './engine.js';
@@ -199,9 +198,8 @@ export interface BoardTask {
   station: string | null;
   archivedAt: string | null;
   updatedAt: string;
-  /** 来源指针（2027-01-01，Issue 当门）：github:<owner>/<repo>#<n>——板面行与任务台上据此显示 Issue 链接；
-   *  不是 GitHub 来源（手工提的单、旧桥的行）＝null */
-  externalRef: string | null;
+  /** 来源链接（2027-01-01，Issue 当门）：任务从外部来时带的链接（Issue、工单……），板面行与任务台显示成可点的链接；没有＝null */
+  externalUrl: string | null;
   /** 合并瞬态（2026-11-13 案）：任务级合并租约活着→ { since }（存活秒数锚点）；不在合并→ null。
    *  不新增 TASK_STATUS——TRANSITIONS/白名单零涟漪；服务端租约为单一稳定源，30s+ 全程不闪。 */
   merging: { since: string } | null;
@@ -223,8 +221,8 @@ export async function boardJson(db: DbHandle, includeArchived = false): Promise<
       station: t.station ?? null, // Slice 3a：图上节点（执行位置）
       archivedAt: t.archived_at ?? null,
       updatedAt: t.updated_at,
-      // 来源指针只把 GitHub Issue 的那一种上面板（板面行与任务台据此显示链接）；旧 Plane 桥的 `plane:<id>` 行是库内溯源位，照旧不外露
-      externalRef: githubIssueOf(t.external_ref) ? t.external_ref! : null,
+      // 来源链接：有就上面板（行上显示成可点的链接）；来源指针与合并附言不上板面——旧桥的 `plane:<id>` 行照旧不外露
+      externalUrl: t.external_url ?? null,
       merging: merging.get(t.id) ? { since: merging.get(t.id)!.since } : null, // 合并瞬态：服务端租约锚点
     });
   }

@@ -39,7 +39,7 @@ import { parseWorkflowDoc, collectWorkflowIssues, repairableWorkflowView, AGENT_
 import { collectProjectIssues, resolveNodeAgent } from './workflow-project.js';
 import { resolveAgentVersion, assertAgentNotArchived, isAgentArchived } from './agents-library.js';
 import { ContractError } from './contract-error.js';
-import { externalRefSchema } from '../shared/schemas/tasks.js';
+import { externalInput, type ExternalInput } from '../shared/schemas/tasks.js';
 import { OUTCOME_NODE } from '../shared/schemas/workflow.js';
 import { freezeOutcome, type OutcomeInput } from '../shared/schemas/outcome.js';
 import { agentMcpServers, agentWritesWorkspace, builtinEntryOf, customToolsOf, effectiveBuiltinTools, PI_TOOL_NAMES, WRITE_TOOLS, type AgentDefinition } from '../shared/schemas/agentDef.js';
@@ -1131,7 +1131,7 @@ export function realAdapter({ db, cfg, harness, roles: injected }: RealAdapterOp
       const release = await acquireMergeLease(db, taskId);
       try {
         await insertEvent(db, taskId, 'merge_started', { auto: true });
-        const r = await mergeTaskBranch(cfg, taskId, t.title, { externalRef: t.external_ref });
+        const r = await mergeTaskBranch(cfg, taskId, t.title, { mergeNote: t.merge_note });
         // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
         const finished: Record<string, unknown> = { auto: true, ok: r.ok, stage: r.stage };
         if (!r.ok) {
@@ -1185,7 +1185,7 @@ export async function mergeAndCloseAsync(db: DbHandle, cfg: RepoConfig, taskId: 
     const notGreen = unpassedGates(gates, doc);
     if (notGreen.length > 0) throw new Error(`门禁未全绿，禁止合并（未通过：${notGreen.join('/')}）`);
     await insertEvent(db, taskId, 'merge_started', { auto: false });
-    const rw = await mergeWithRetry(db, taskId, () => mergeTaskBranch(cfg, taskId, task.title, { externalRef: task.external_ref }));
+    const rw = await mergeWithRetry(db, taskId, () => mergeTaskBranch(cfg, taskId, task.title, { mergeNote: task.merge_note }));
     if (rw.outcome !== 'merged') {
       // 失败时人话原因与 content/env 二分随事件留档（成功事件形状不变）——否则重试成功后第一次失败无从查起
       const finished: Record<string, unknown> = { auto: false, ok: false, stage: rw.result.stage };
@@ -1250,12 +1250,13 @@ export async function retryTaskMerge(db: DbHandle, cfg: RepoConfig, taskId: stri
  *  之后改库不影响这个任务。不传＝没有快照（旧调用点），运行时照旧现解析。 */
 /** outcome：冻结的验收目标（2026-12-22 丁档，规格 08）——提单那一刻连评估者定义一起定死；形状见 shared/schemas/outcome.ts。
  *  不传＝任务没带验收目标，验收目标闸直接放行。 */
-/** externalRef：来源指针（2027-01-01，Issue 当门）——`github:<owner>/<repo>#<n>`，格式由 externalRefSchema 把关；
- *  合并提交据此带 `Closes`（见 worktree.ts 的 mergeTaskBranch）。不传＝不是从外部进来的。 */
+/** external：任务的来源（2027-01-01，Issue 当门）——指针、链接、合并附言三样，由提单的人或 Agent 填，这里原样存、不解释
+ *  （那是哪个平台，提单的知道；Hardesk 不知道）。合并时 mergeNote 写进提交正文，见 worktree.ts 的 mergeTaskBranch。不传＝没有来源。 */
+export interface TaskExternal { ref?: string | null; url?: string | null; mergeNote?: string | null }
 export async function createTask(
   db: DbHandle, title: string, acceptanceCriteria: string, workflow?: string | null,
   materials: IntakeMaterial[] = [], snapshots?: TaskSnapshots, outcome?: Record<string, unknown> | null,
-  externalRef?: string | null,
+  external?: TaskExternal | null,
 ): Promise<TaskRow> {
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -1264,7 +1265,9 @@ export async function createTask(
     created_at: now, updated_at: now, workflow: workflow ?? null,
     ...(snapshots ? { snapshots: snapshots as unknown as Record<string, unknown> } : {}),
     ...(outcome ? { outcome } : {}),
-    ...(externalRef ? { external_ref: externalRef } : {}),
+    ...(external?.ref ? { external_ref: external.ref } : {}),
+    ...(external?.url ? { external_url: external.url } : {}),
+    ...(external?.mergeNote ? { merge_note: external.mergeNote } : {}),
   });
   await writeIntakeArtifacts(db, id, title, acceptanceCriteria, materials);
   return (await getTask(db, id))!;
@@ -1277,7 +1280,7 @@ export interface FilingInput {
   workflow: string;
   materials?: { name: string; content?: string; fileId?: string }[];
   outcome?: OutcomeInput;
-  externalRef?: string;
+  external?: ExternalInput;
 }
 
 /** 提单的完整检查与落库：标题＋硬验收标准、点名一条已有且现在能跑的流程、材料合法、冻结快照算得出、
@@ -1310,11 +1313,17 @@ export async function fileCheckedTask(db: DbHandle, repoRoot: string, input: Fil
     assertAgentNotArchived(evaluator.id, await isAgentArchived(db, evaluator.id));
     outcome = freezeOutcome(wanted, { id: evaluator.id, version: evaluator.version, agent: evaluator });
   }
-  const externalRef = (input.externalRef ?? '').trim();
-  const ref = externalRefSchema.safeParse(externalRef);
-  if (externalRef && !ref.success) throw new ContractError(400, ref.error.issues[0]?.message ?? '来源格式不对');
+  // 来源（可选）：指针、链接、合并附言各过各的规则（shared/schemas/tasks.ts）。Hardesk 只存不解释——
+  // 比如「Closes owner/repo#12 能让 GitHub 关单」是提单的 Agent 才知道的事，它自己写进合并附言
+  let external: TaskExternal | null = null;
+  if (input.external) {
+    const parsed = externalInput.safeParse(input.external);
+    if (!parsed.success) throw new ContractError(400, parsed.error.issues[0]?.message ?? '来源格式不对');
+    const { ref, url, mergeNote } = parsed.data;
+    external = { ref: ref || null, url: url || null, mergeNote: mergeNote || null };
+  }
   // 材料里的真文件要挂到任务上：未知／已挂别处／超每任务上限由服务层拒（ContractError），调用方折成人话而不是 500
-  const tk = await createTask(db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots, outcome ?? null, externalRef || null);
+  const tk = await createTask(db, title.slice(0, 300), acceptanceCriteria.slice(0, 8000), workflow, materials.materials, frozen.snapshots, outcome ?? null, external);
   // Webhook 通知（丁档）：提单只推 id 与摘要；排通知出错不影响提单
   void notify(db, 'task.filed', { id: tk.id, title: tk.title, status: tk.status, workflow }).catch(() => {});
   return tk;

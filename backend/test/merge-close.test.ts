@@ -186,19 +186,19 @@ describe('mergeAndCloseAsync：合并闸预检人话直达签字人', () => {
     expect(notes.some(e => String((e.payload as any).note).includes('不相交'))).toBe(true); // 日志说明
   }, 60_000);
 
-  it('任务带 GitHub 来源（2027-01-01 Issue 当门）：合并提交正文带 Closes <owner>/<repo>#<n>；没有来源就不带', async () => {
+  it('任务带合并附言（2027-01-01 Issue 当门）：合并提交正文照抄那一句（比如提单的 Agent 写的 Closes …）；没有就不带', async () => {
     const db = await openDb(':memory:');
-    const withRef = await createTask(db, '从 Issue 来的单', '验收', null, [], undefined, null, 'github:octocat/hello#12');
+    const withNote = await createTask(db, '从 Issue 来的单', '验收', null, [], undefined, null, { ref: 'github:octocat/hello#12', mergeNote: 'Closes octocat/hello#12' });
     const plain = await createTask(db, '手工提的单', '验收');
-    const a = await makeSignRepo(`hardesk/${withRef.id.slice(0, 8)}`, false);
+    const a = await makeSignRepo(`hardesk/${withNote.id.slice(0, 8)}`, false);
     const b = await makeSignRepo(`hardesk/${plain.id.slice(0, 8)}`, false);
-    await greenAwaitingMerge(db, withRef.id);
+    await greenAwaitingMerge(db, withNote.id);
     await greenAwaitingMerge(db, plain.id);
     const bodyOf = async (repo: string, sha: string) => (await exec('git', ['log', '-1', '--format=%B', sha], { cwd: repo })).stdout;
-    const { mergeCommit } = await mergeAndCloseAsync(db, cfgOf(a.repo), withRef.id);
+    const { mergeCommit } = await mergeAndCloseAsync(db, cfgOf(a.repo), withNote.id);
     const body = await bodyOf(a.repo, mergeCommit);
-    expect(body).toContain('Closes octocat/hello#12'); // 推到默认分支后 GitHub 据此关 Issue
-    expect(body).toContain(`[task:${withRef.id}]`);
+    expect(body).toContain('Closes octocat/hello#12'); // Hardesk 只是照抄：这句话能不能让 GitHub 关单，是写它的 Agent 自己的事
+    expect(body).toContain(`[task:${withNote.id}]`);
     const plainMerge = await mergeAndCloseAsync(db, cfgOf(b.repo), plain.id);
     expect(await bodyOf(b.repo, plainMerge.mergeCommit)).not.toContain('Closes');
   }, 120_000);

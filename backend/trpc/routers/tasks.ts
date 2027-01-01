@@ -55,9 +55,9 @@ export function tasksProcedures(core: TrpcCore) {
         const { proj } = await open(ctx.viewer, 'file', input.project);
         const tk = await contract(() => fileCheckedTask(proj.db, proj.cfg.repoRoot, {
           title: input.title, acceptanceCriteria: input.acceptanceCriteria, workflow: input.workflow,
-          materials: input.materials, outcome: input.outcome, externalRef: input.externalRef,
+          materials: input.materials, outcome: input.outcome, external: input.external,
         }));
-        return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null, externalRef: tk.external_ref ?? null };
+        return { filed: tk.id, title: tk.title, workflow: tk.workflow ?? null, externalUrl: tk.external_url ?? null };
       }),
     /** 工具审批：Agent 申请用一个没放行的工具（always_ask），人批准（放行那一个工具重跑）或拒绝（意见可选） */
     toolApprove: t.procedure

@@ -27,7 +27,7 @@ import { useAuth } from '@/lib/auth'
 import { SubmitMaterials, type IntakeMaterial } from '@/components/intake-materials'
 import { ArtifactDownloadButton } from '@/components/artifact-download'
 import { SessionLivePanel } from '@/components/session-live-panel'
-import { IssueLink } from '@/components/issue-link'
+import { ExternalLink } from '@/components/external-link'
 
 export interface TaskActionTarget {
   id: string
@@ -35,8 +35,8 @@ export interface TaskActionTarget {
   status: string
   /** 看板行带（板面 updatedAt）：事件流缓存 key 的一部分——行有变化即换 key 重拉 */
   updatedAt?: string
-  /** 来源指针（github:<owner>/<repo>#<n>）：从 Issue 进来的单才有，任务台上显示链接 */
-  externalRef?: string | null
+  /** 来源链接：从外部（Issue、工单……）进来的单才有，任务台上显示成可点的链接 */
+  externalUrl?: string | null
 }
 
 // vue-i18n 风格插值桥：词条文件平移自 Vue 仓（单花括号 {n} 占位），而 i18next 默认 {{n}}——
@@ -735,11 +735,11 @@ export function TaskActionModal({ open, onOpenChange, task, onDone }: TaskAction
           <span className="font-mono text-xs">{task.id.slice(0, 8)}</span>
           <span className="text-muted-foreground">{t('page.components.taskAction.titleLabel')}</span>
           <span className="leading-snug">{task.title}</span>
-          {/* 从 Issue 进来的单：一行来源链接（手工提的单没有这一行） */}
-          {task.externalRef ? (
+          {/* 从外部进来的单：一行来源链接（手工提的单没有这一行） */}
+          {task.externalUrl ? (
             <>
-              <span className="text-muted-foreground">{t('page.components.taskAction.issueLabel')}</span>
-              <IssueLink externalRef={task.externalRef} className="text-sm" />
+              <span className="text-muted-foreground">{t('page.components.taskAction.sourceLabel')}</span>
+              <ExternalLink url={task.externalUrl} className="text-sm" />
             </>
           ) : null}
           {/* 状态给人话（原始枚举留在 title 里备查） */}

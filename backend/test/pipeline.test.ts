@@ -508,18 +508,23 @@ describe('接口：提单选流程、产物、签收、保存检查', () => {
     expect((await listTasks(db)).map(t => t.workflow)).toEqual(['p']);
   });
 
-  it('提单可带来源 Issue（2027-01-01）：记在任务上并随回包返回；写法不对被拒；不带就是空', async () => {
+  it('提单可带来源（2027-01-01）：指针、链接、合并附言原样记在任务上，回包带链接；链接不合法被拒；不带就是空', async () => {
     const r = repo({ p: doc('p', [INTAKE(), DONE()], { 进件: to('完成') }) });
     const { db, c } = await api(r);
-    const filed = await c.fileTask({ title: '从 Issue 来', acceptanceCriteria: '验收', workflow: 'p', externalRef: 'github:octocat/hello#12' });
-    expect(filed).toMatchObject({ workflow: 'p', externalRef: 'github:octocat/hello#12' });
-    expect((await listTasks(db)).find(t => t.id === filed.filed)?.external_ref).toBe('github:octocat/hello#12');
-    const bad = await rest(c.fileTask({ title: '坏来源', acceptanceCriteria: '验收', workflow: 'p', externalRef: 'plane:1' }));
+    const external = { ref: 'github:octocat/hello#12', url: 'https://github.com/octocat/hello/issues/12', mergeNote: 'Closes octocat/hello#12' };
+    const filed = await c.fileTask({ title: '从 Issue 来', acceptanceCriteria: '验收', workflow: 'p', external });
+    expect(filed).toMatchObject({ workflow: 'p', externalUrl: external.url });
+    expect(await listTasks(db).then(ts => ts.find(t => t.id === filed.filed))).toMatchObject({
+      external_ref: external.ref, external_url: external.url, merge_note: external.mergeNote,
+    });
+    const bad = await rest(c.fileTask({ title: '坏链接', acceptanceCriteria: '验收', workflow: 'p', external: { url: 'javascript:alert(1)' } }));
     expect(bad.status).toBe(400);
-    expect(((await bad.json()) as { error: string }).error).toContain('github:');
+    expect(((await bad.json()) as { error: string }).error).toContain('http');
+    const empty = await rest(c.fileTask({ title: '空的来源', acceptanceCriteria: '验收', workflow: 'p', external: {} }));
+    expect(empty.status).toBe(400); // 三样都没给＝不要带这个对象
     const plain = await c.fileTask({ title: '手工单', acceptanceCriteria: '验收', workflow: 'p' });
-    expect(plain.externalRef).toBeNull();
-    expect((await listTasks(db)).find(t => t.id === plain.filed)?.external_ref).toBeNull();
+    expect(plain.externalUrl).toBeNull();
+    expect(await listTasks(db).then(ts => ts.find(t => t.id === plain.filed)?.external_ref)).toBeNull();
   });
 
   it('产物：清单不带正文，正文按 id 取', async () => {

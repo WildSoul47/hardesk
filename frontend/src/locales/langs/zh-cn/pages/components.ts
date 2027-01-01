@@ -4,7 +4,7 @@ const components = {
     title: '任务台',
     task: '任务',
     titleLabel: '标题',
-    issueLabel: '来源 Issue',
+    sourceLabel: '来源',
     status: '状态',
     mergeBtn: '签字合并',
     mergeHint: '签字合并？（git --no-ff 合入 + 复验 + 删支清坞位）',

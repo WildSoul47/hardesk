@@ -25,7 +25,6 @@ import { parseIntakeMaterials } from './db.js';
 import { RepoConfig, worktreeRoot, revertMerge, parseWorktreeList, auditWorktrees } from './worktree.js';
 import { engineTick, fileCheckedTask, listWorkflowFiles, mergeAndCloseAsync, retryTaskMerge, realAdapter, resumeTask, transitionTask, TickTimeoutError } from './engine.js';
 import { ContractError } from './contract-error.js';
-import { externalRefOfShorthand } from '../shared/schemas/tasks.js';
 import { listLibraryAgents, resolveAgentVersion } from './agents-library.js';
 import { claimLoop, DEFAULT_GRACE_MS, HEARTBEAT_REFRESH_MS, runWatchdog, stopLoop } from './loop.js';
 import { startResidentLoops } from './resident-loops.js';
@@ -145,19 +144,19 @@ async function main(): Promise<void> {
     const given = process.argv.flatMap((a, i) => a === '--material' && process.argv[i + 1] ? [process.argv[i + 1]] : []);
     const materials = parseIntakeMaterials(given.map(m => { const k = m.indexOf('='); return k > 0 ? { name: m.slice(0, k), content: m.slice(k + 1) } : null; }));
     if (!materials.ok) throw new Error(materials.error);
-    // --issue <owner>/<repo>#<n>（可选，2027-01-01 Issue 当门）：来源 Issue，记在任务上；合并提交据此带 Closes
-    const issue = arg('issue');
-    const externalRef = issue === undefined ? undefined : externalRefOfShorthand(issue);
-    if (issue !== undefined && !externalRef) throw new Error('--issue 要写成 <owner>/<repo>#<n>，例如 octocat/hello-world#12');
+    // --ref <指针> --url <链接> --merge-note <附言>（都可选，2027-01-01 Issue 当门）：任务的来源，记在任务上。Hardesk 不解释它们——
+    // 比如「Closes owner/repo#12 能让 GitHub 在改动落地时关单」，写进 --merge-note 是提单的人自己知道的事
+    const ref = arg('ref'), url = arg('url'), mergeNote = arg('merge-note');
+    const external = ref !== undefined || url !== undefined || mergeNote !== undefined ? { ref, url, mergeNote } : undefined;
     // 检查与落库走 fileCheckedTask——与工作台提单、Agent 的 file_task 同一份规则（流程现在能不能跑、冻结快照都在这里）
     let t: Awaited<ReturnType<typeof fileCheckedTask>>;
     try {
-      t = await fileCheckedTask(db, cfg.repoRoot, { title, acceptanceCriteria: accept, workflow, materials: materials.materials, externalRef });
+      t = await fileCheckedTask(db, cfg.repoRoot, { title, acceptanceCriteria: accept, workflow, materials: materials.materials, external });
     } catch (err) {
       if (err instanceof ContractError) throw new Error(err.message); // 命令行只要人话，不要堆栈
       throw err;
     }
-    console.log(`已进件 ${t.id.slice(0, 8)}：${t.title}（流程 ${workflow}）${t.external_ref ? `，来源 ${t.external_ref}` : ''}`);
+    console.log(`已进件 ${t.id.slice(0, 8)}：${t.title}（流程 ${workflow}）${t.external_url || t.external_ref ? `，来源 ${t.external_url || t.external_ref}` : ''}`);
     return;
   }
   if (cmd === 'tasks') {

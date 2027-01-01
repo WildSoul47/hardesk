@@ -1,5 +1,5 @@
 // Hardesk 自带工具（2027-01-01，Issue 当门；backend/self-tools.ts）：Agent 经保留 id「hardesk」拿到 file_task / list_tasks。
-// 验这里的东西：提单规则与人提单同一份（engine.ts 的 fileCheckedTask）、来源指针落库、提单人记在任务上、
+// 验这里的东西：提单规则与人提单同一份（engine.ts 的 fileCheckedTask）、来源三样原样落库、提单人记在任务上、
 // 查单行与最近一次合并闸结果、逐工具放行、审计留痕、入参不合法被拒、规则没过回人话不抛；
 // 与登记表的服务器并装时编号连续、各走各的路；保留 id 不能被登记、用前验证跳过它、Agent 库保存时引用它不算「没登记」。
 // 不跑真模型；登记表服务器用本机的一个 MCP 端点（与 mcp-runtime.test.ts 同做法）。
@@ -19,7 +19,7 @@ import { mergeRuns, openAgentToolsRun, openSelfToolsRun } from '../self-tools.js
 import { approveMcpTool, createMcpServer, discoverMcpServer, verifyMcpBeforeRun, type McpCallEvidence } from '../mcp.js';
 import { saveLibraryAgent } from '../agents-library.js';
 import { SELF_MCP_ID } from '../../shared/schemas/mcp.js';
-import { externalRefOfShorthand, githubIssueOf, githubIssueUrl } from '../../shared/schemas/tasks.js';
+import { externalLinkLabel } from '../../shared/schemas/tasks.js';
 import { writeTestProject } from './project-fixture.js';
 import type { WorkflowDoc } from '../workflow.js';
 
@@ -52,39 +52,55 @@ async function project() {
 
 const collect = () => { const evidence: McpCallEvidence[] = []; return { evidence, audit: (e: McpCallEvidence) => { evidence.push(e); } }; };
 
+// Hardesk 不知道什么是 GitHub：这里的三样只是「提单的 Agent 自己知道的事」的例子——换成别的平台，引擎一行不改
+const GITHUB_EXTERNAL = { ref: 'github:octocat/hello#12', url: 'https://github.com/octocat/hello/issues/12', merge_note: 'Closes octocat/hello#12' };
+
 describe('file_task：Agent 提单', () => {
-  it('提单成功：任务落库、来源指针记上、冻结快照在、提单人记在任务上、审计留痕', async () => {
+  it('提单成功：任务落库、来源三样原样记上、冻结快照在、提单人记在任务上、审计留痕', async () => {
     const { repo, db } = await project();
     const { evidence, audit } = collect();
     const run = openSelfToolsRun({ db, repoRoot: repo, by: 'agent:clerk', audit });
     expect(run.tools.map(t => [t.name, t.label])).toEqual([['hardesk_mcp_1', 'file_task'], ['hardesk_mcp_2', 'list_tasks']]);
     const out = JSON.parse(await run.call('hardesk_mcp_1', {
       title: '  #12 示例  ', acceptance_criteria: '跑得通', workflow: 'p',
-      materials: [{ name: 'issue.md', content: '正文' }], external_ref: 'github:octocat/hello#12',
-    })) as { filed: string; title: string; workflow: string; external_ref: string };
-    expect(out).toEqual({ filed: out.filed, title: '#12 示例', workflow: 'p', external_ref: 'github:octocat/hello#12' });
+      materials: [{ name: 'issue.md', content: '正文' }], external: GITHUB_EXTERNAL,
+    })) as { filed: string; title: string; workflow: string; external: unknown };
+    expect(out.title).toBe('#12 示例');
+    expect(out.workflow).toBe('p');
+    expect(out.external).toEqual(GITHUB_EXTERNAL);
     const task = (await getTask(db, out.filed))!;
-    expect(task.external_ref).toBe('github:octocat/hello#12');
-    expect(task.status).toBe('intake');
+    expect(task).toMatchObject({ status: 'intake', external_ref: GITHUB_EXTERNAL.ref, external_url: GITHUB_EXTERNAL.url, merge_note: GITHUB_EXTERNAL.merge_note });
     expect(task.snapshots).toBeTruthy(); // 与人提单同一条路：冻结快照在提单那一刻算好了
     const notes = (await listEvents(db, task.id, 'transition_note')).map(e => e.payload as Record<string, unknown>);
-    expect(notes.some(p => p.filed_by === 'agent:clerk' && p.external_ref === 'github:octocat/hello#12')).toBe(true);
+    expect(notes.some(p => p.filed_by === 'agent:clerk' && p.external_ref === GITHUB_EXTERNAL.ref)).toBe(true);
     expect(evidence).toEqual([
       { connectionId: SELF_MCP_ID, tool: 'file_task', outcome: 'success', reason: undefined, durationMs: expect.any(Number) },
     ]);
   });
 
-  it('规则没过：人话回给模型、不抛、不落任务（流程不存在／来源写法不对）', async () => {
+  it('不带来源也行：三列都是空，回包里 external 明确是 null', async () => {
+    const { repo, db } = await project();
+    const run = openSelfToolsRun({ db, repoRoot: repo, audit: () => {} });
+    const out = JSON.parse(await run.call('hardesk_mcp_1', { title: '手工单', acceptance_criteria: 'y', workflow: 'p' })) as { filed: string; external?: unknown };
+    expect(out.external).toBeNull();
+    expect(await getTask(db, out.filed)).toMatchObject({ external_ref: null, external_url: null, merge_note: null });
+  });
+
+  it('规则没过：人话回给模型、不抛、不落任务（流程不存在／来源链接不是 http(s)／来源三样都空）', async () => {
     const { repo, db } = await project();
     const { evidence, audit } = collect();
     const run = openSelfToolsRun({ db, repoRoot: repo, audit });
     const noFlow = await run.call('hardesk_mcp_1', { title: 'x', acceptance_criteria: 'y', workflow: 'nope' });
     expect(noFlow).toContain('没有提单');
     expect(noFlow).toContain('不存在');
-    const badRef = await run.call('hardesk_mcp_1', { title: 'x', acceptance_criteria: 'y', workflow: 'p', external_ref: 'plane:1' });
-    expect(badRef).toContain('github:');
+    const badUrl = await run.call('hardesk_mcp_1', { title: 'x', acceptance_criteria: 'y', workflow: 'p', external: { url: 'javascript:alert(1)' } });
+    expect(badUrl).toContain('http');
+    const empty = await run.call('hardesk_mcp_1', { title: 'x', acceptance_criteria: 'y', workflow: 'p', external: {} });
+    expect(empty).toContain('至少给一样');
     expect(await listTasks(db, false)).toEqual([]);
-    expect(evidence.map(e => [e.tool, e.outcome, e.reason])).toEqual([['file_task', 'failed', 'rejected'], ['file_task', 'failed', 'rejected']]);
+    expect(evidence.map(e => [e.tool, e.outcome, e.reason])).toEqual([
+      ['file_task', 'failed', 'rejected'], ['file_task', 'failed', 'rejected'], ['file_task', 'failed', 'rejected'],
+    ]);
   });
 
   it('入参不合 schema 被拒（invalid_arguments）、没给的工具名被拒（not_granted）——与登记表服务器同一套代码', async () => {
@@ -92,8 +108,9 @@ describe('file_task：Agent 提单', () => {
     const { evidence, audit } = collect();
     const run = openSelfToolsRun({ db, repoRoot: repo, audit });
     await expect(run.call('hardesk_mcp_1', { acceptance_criteria: 'y', workflow: 'p' })).rejects.toThrow('invalid_arguments'); // 缺 title
+    await expect(run.call('hardesk_mcp_1', { title: 'x', acceptance_criteria: 'y', workflow: 'p', external: 'github:x#1' })).rejects.toThrow('invalid_arguments'); // external 须是对象
     await expect(run.call('hardesk_mcp_9', {})).rejects.toThrow('not_granted');
-    expect(evidence.map(e => [e.outcome, e.reason])).toEqual([['denied', 'invalid_arguments'], ['denied', 'not_granted']]);
+    expect(evidence.map(e => [e.outcome, e.reason])).toEqual([['denied', 'invalid_arguments'], ['denied', 'invalid_arguments'], ['denied', 'not_granted']]);
     expect(await listTasks(db, false)).toEqual([]);
   });
 
@@ -104,9 +121,9 @@ describe('file_task：Agent 提单', () => {
 });
 
 describe('list_tasks：查单', () => {
-  it('按来源指针／id 前缀／状态筛；每行带合并提交与最近一次合并闸结果', async () => {
+  it('按来源指针／id 前缀／状态筛；每行带来源、合并提交与最近一次合并闸结果', async () => {
     const { repo, db } = await project();
-    const a = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', externalRef: 'github:octocat/hello#1' });
+    const a = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', external: { ref: 'github:octocat/hello#1', mergeNote: 'Closes octocat/hello#1' } });
     const b = await fileCheckedTask(db, repo, { title: 'b', acceptanceCriteria: 'B', workflow: 'p' });
     await insertEvent(db, a.id, 'merge_finished', { auto: true, ok: false, stage: 'gate', detail: '合并后复验失败：typecheck 红' });
     const run = openSelfToolsRun({ db, repoRoot: repo, audit: () => {} });
@@ -116,10 +133,13 @@ describe('list_tasks：查单', () => {
     expect(await list({ status: 'intake' })).toHaveLength(2);
     expect(await list({ external_ref: 'github:octocat/hello#9' })).toEqual([]);
     expect((await list({ external_ref: 'github:octocat/hello#1' }))[0]).toMatchObject({
-      status: 'intake', title: 'a', workflow: 'p', external_ref: 'github:octocat/hello#1', merge_commit: null,
+      status: 'intake', title: 'a', workflow: 'p', merge_commit: null,
+      external: { ref: 'github:octocat/hello#1', url: null, merge_note: 'Closes octocat/hello#1' },
       last_merge: { ok: false, stage: 'gate', detail: '合并后复验失败：typecheck 红', at: expect.any(String) },
     });
-    expect((await list({ id: b.id }))[0]).not.toHaveProperty('last_merge');
+    const plain = (await list({ id: b.id }))[0];
+    expect(plain.external).toBeNull();
+    expect(plain).not.toHaveProperty('last_merge');
   });
 });
 
@@ -192,27 +212,29 @@ describe('保留 id', () => {
   });
 });
 
-describe('fileCheckedTask：来源指针的规则（人提单与 Agent 提单共用）', () => {
-  it('合法就存（两端的空白去掉）、非法报规则原文且不落任务、不带就是空', async () => {
+describe('fileCheckedTask：来源的规则（人提单与 Agent 提单共用）', () => {
+  it('指针是任意短字符串（Hardesk 不解释）；链接须是不带账号密码的 http(s)；三样至少给一样；过了规则才落任务', async () => {
     const { repo, db } = await project();
-    const ok = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', externalRef: ' github:octocat/hello#12 ' });
-    expect(ok.external_ref).toBe('github:octocat/hello#12');
-    const bad = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', externalRef: 'plane:1' }).catch((err: unknown) => err);
-    expect(bad).toMatchObject({ status: 400, message: expect.stringContaining('github:') });
+    const ok = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', external: { ref: ' whatever-工单-7 ', url: 'https://example.com/tickets/7' } });
+    expect(ok).toMatchObject({ external_ref: 'whatever-工单-7', external_url: 'https://example.com/tickets/7', merge_note: null }); // 指针两端的空白去掉
+    const rule = async (external: Record<string, string>) => {
+      const err = await fileCheckedTask(db, repo, { title: 'a', acceptanceCriteria: 'A', workflow: 'p', external }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ status: 400, message: expect.any(String) });
+      return (err as { message: string }).message;
+    };
+    expect(await rule({ url: 'https://user:pw@example.com/x' })).toContain('http'); // 带账号密码的链接
+    expect(await rule({ url: 'ftp://example.com/x' })).toContain('http');
+    expect(await rule({ mergeNote: 'x'.repeat(501) })).toContain('500');
+    expect(await rule({})).toContain('至少给一样');
     expect(await listTasks(db, false)).toHaveLength(1);
   });
 });
 
-describe('来源指针的纯函数', () => {
-  it('githubIssueOf / githubIssueUrl / externalRefOfShorthand', () => {
-    expect(githubIssueOf('github:octocat/hello-world#12')).toEqual({ owner: 'octocat', repo: 'hello-world', number: 12 });
-    expect(githubIssueOf('plane:1')).toBeNull();
-    expect(githubIssueOf(null)).toBeNull();
-    expect(githubIssueOf('github:octocat/hello-world#12x')).toBeNull();
-    expect(githubIssueUrl({ owner: 'octocat', repo: 'hello-world', number: 12 })).toBe('https://github.com/octocat/hello-world/issues/12');
-    expect(externalRefOfShorthand(' octocat/hello-world#12 ')).toBe('github:octocat/hello-world#12');
-    expect(externalRefOfShorthand('octocat/hello-world')).toBeUndefined(); // 缺 Issue 号
-    expect(externalRefOfShorthand('https://github.com/octocat/hello-world/issues/12')).toBeUndefined(); // 要的是简写，不是网址
+describe('来源的纯函数', () => {
+  it('externalLinkLabel：取路径最后一段；路径为空取主机名', () => {
+    expect(externalLinkLabel('https://github.com/octocat/hello-world/issues/12')).toBe('12');
+    expect(externalLinkLabel('https://jira.example.com/browse/PROJ-123')).toBe('PROJ-123');
+    expect(externalLinkLabel('https://example.com/')).toBe('example.com');
   });
 });
 

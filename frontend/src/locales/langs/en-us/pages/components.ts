@@ -6,7 +6,7 @@ const components: typeof zhComponents = {
     title: 'Task Console',
     task: 'Task',
     titleLabel: 'Title',
-    issueLabel: 'Source issue',
+    sourceLabel: 'Source',
     status: 'Status',
     mergeBtn: 'Sign & merge',
     mergeHint: 'Sign and merge? (git --no-ff merge + re-verification + delete branch and clear dock)',
