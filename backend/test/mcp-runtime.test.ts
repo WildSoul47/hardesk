@@ -26,7 +26,8 @@ async function listenToolServer(name: string): Promise<{ url: string; close: () 
   });
   await new Promise<void>(resolve => endpoint.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(endpoint.address() as { port: number }).port}/mcp`;
-  return { url, close: () => new Promise<void>(resolve => endpoint.close(() => resolve())) };
+  // 关之前先掐掉客户端留下的 keep-alive 空闲连接：否则 close() 要等满服务端的 keepAliveTimeout（约 5 秒）才回
+  return { url, close: () => new Promise<void>(resolve => { endpoint.closeAllConnections?.(); endpoint.close(() => resolve()); }) };
 }
 
 it('lets a selected Agent read only an approved tool and cuts off existing handles after disable', async () => {
@@ -112,11 +113,13 @@ it('lets a selected Agent read only an approved tool and cuts off existing handl
     } finally {
       vi.unstubAllEnvs();
       rmSync(repoRoot, { recursive: true, force: true });
+      model.closeAllConnections?.();
       await new Promise<void>(resolve => model.close(() => resolve()));
     }
     expect(JSON.stringify(events)).not.toMatch(/SAMPLE REPORT|unreviewed_tool|\["bad"\]/);
   } finally {
     if (created) await db.d.delete(db.t.mcp_server).where(eq(db.t.mcp_server.id, id));
+    endpoint.closeAllConnections?.();
     await new Promise<void>(resolve => endpoint.close(() => resolve()));
   }
 }, 20_000);

@@ -188,9 +188,11 @@ describe('openAgentToolsRun：自带工具与登记表服务器并装', () => {
       expect(calls).toBe(1);
       expect(evidence.map(e => [e.connectionId, e.tool, e.outcome])).toEqual([[id, 'read_report', 'success'], [SELF_MCP_ID, 'file_task', 'success']]);
     } finally {
+      // 先掐掉客户端留下的 keep-alive 空闲连接：否则 close() 要等满服务端的 keepAliveTimeout（约 5 秒）才回，这一条单跑就贴着 5 秒上限
+      endpoint.closeAllConnections?.();
       await new Promise<void>(resolve => endpoint.close(() => resolve()));
     }
-  });
+  }, 15_000); // 真 HTTP 往返（发现、开跑、两次调用）：单跑约 1.4 秒，机器满载时缺省的 5 秒不够（与 mcp-runtime 同一个口径）
 });
 
 describe('保留 id', () => {
