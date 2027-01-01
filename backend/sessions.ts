@@ -251,6 +251,18 @@ function parsePlatformPayload(name: PlatformEventName, payload: Record<string, u
   return parsed.data as Record<string, unknown>;
 }
 
+/** Postgres 的 text 不收 NUL（22P05: unsupported Unicode escape sequence）：Agent 工具读到二进制
+ *  文件时输出里就有 \u0000，事件载荷照原样入库会把整条 insert 弹飞（#7）。入库前逐串清洗：NUL 换成
+ *  U+FFFD（替换符，字节还在哪看得见），其余控制字符 Postgres 本来就收，不动。 */
+function stripNul(value: unknown): unknown {
+  if (typeof value === 'string') return value.replaceAll('\u0000', '\uFFFD');
+  if (Array.isArray(value)) return value.map(stripNul);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripNul(v)]));
+  }
+  return value;
+}
+
 /** 平台发一条事件：先落库（processed_at=created_at——平台自己发的事件插入即算已处理，可作续传锚点），
  *  记账（span.model_request_end 累加、session.usage 整体覆盖），最后才通知实时订阅者（行已提交）。 */
 export async function emitSessionEvent(
@@ -260,13 +272,14 @@ export async function emitSessionEvent(
   payload: Record<string, unknown>,
 ): Promise<SessionEventRow> {
   await mustGetSession(db, sessionId);
-  const parsed = parsePlatformPayload(name, payload);
+  const parsed = parsePlatformPayload(name, payload) as Record<string, unknown>;
+  const cleaned = stripNul(parsed) as Record<string, unknown>;
   const now = nextStamp();
   const [row] = await db.d.insert(db.t.session_events).values({
     id: randomUUID(),
     session_id: sessionId,
     name,
-    payload: parsed,
+    payload: cleaned,
     created_at: now,
     processed_at: now,
   }).returning();
