@@ -21,7 +21,7 @@ The Agent-definition work is complete. The specification (`docs/agent-definition
 
 Final gate on that tree: typecheck 0 errors, backend 790/790 (isolated database, 4 workers), frontend build and lint clean, docs site builds in both languages.
 
-On top of that, 2027-01-01, local on `master` and not pushed: Issues as the front door (engine side, repository conventions) and two engine fixes — the sections below. Checked on that tree: typecheck 0 errors; backend 826/827 on the isolated database with 4 workers (85 files) — the one failure was a 5-second timeout in a test from this batch (`self-tools`), which sat at 4.9 s on an idle machine because its local endpoint waited out the keep-alive timeout on close; fixed, it takes 1.4 s. Every file touched afterwards was re-run green on its own (`loop`, `resident-loops`, `sessions`, `node-sessions`, `schedules`, `self-tools`, `mcp-runtime`). Frontend lint 0 errors and build clean.
+On top of that, 2027-01-01, local on `master` and not pushed: Issues as the front door (engine side, repository conventions) and two engine fixes — the sections below. Checked on that tree: typecheck 0 errors; backend 826/827 on the isolated database with 4 workers (85 files) — the one failure was a 5-second timeout in a test from this batch (`self-tools`), which sat at 4.9 s on an idle machine because its local endpoint waited out the keep-alive timeout on close; fixed, it takes 1.4 s. Every file touched after that run was re-run green on its own (`loop`, `resident-loops`, `sessions`, `node-sessions`, `schedules`, `self-tools`, `mcp-runtime`). Frontend lint 0 errors and build clean.
 
 ## Evidence so far
 
@@ -88,6 +88,8 @@ Two fixes, both with tests that fail on the old code:
 
 Tests: `backend/test/pg-safe.test.ts` (the pure cleaners; the real `tool_result` shape on the real database; keys, text columns, plain values round-tripping) and `backend/test/session-run-resilience.test.ts` (a fake executor emitting one event per macrotask; the write of one event fails). The schema parity test still passes: the SQL types did not change.
 
+**The same crash left a session `running` for good.** Nothing closed the session of the run that died, so it showed as running while a second session was already re-running the node. Fixed: when a new engine takes over a project (`claimLoop` succeeds, which only happens once the previous engine's heartbeat is past the grace period), `closeNodeSessionsLeftRunning` (`backend/sessions.ts`) closes every `running` node session — back to `idle` with `end_turn`, the path an interrupted run takes, plus a `session.error` saying the engine exited mid-run. Chat sessions are left alone: they run in the workbench process, so a new engine says nothing about them. A failed claim touches nothing. Test: `backend/test/loop.test.ts`. Not covered: chat sessions left `running` by a workbench process that died.
+
 ## Issues are the front door (2027-01-01, local commits, not pushed)
 
 The owner decided that all work comes in through GitHub Issues of the public repository, starting with this one; operations and sales follow later, each on its own repository. What is in place:
@@ -102,7 +104,7 @@ Known gaps on this path: the MCP registry has no static headers, so the `X-MCP-L
 
 ## Open items
 
-- Fixed on 2027-01-01: a NUL byte in a tool result could not be stored, and the failed write ended the engine process (section "One bad character killed the engine"). The task that hit it was left in `implementing` and picks up where it stopped once its instance runs the fixed code.
+- Fixed on 2027-01-01: a NUL byte in a tool result could not be stored, and the failed write ended the engine process; a session left `running` by a dead engine is now closed when the next engine takes over (section "One bad character killed the engine"). The task that hit it was left in `implementing` and picks up where it stopped once its instance runs the fixed code.
 - Done on 2026-12-25 (task `daf24fa6`, `3b82f40`): the merge gate records the failure reason and its kind on `merge_finished`, and the interface shows it. The cause of the first task's `advance` failure stays unknown — it happened before the fix.
 - Open, from the second task: acceptance by a delegated reviewer costs about ten times the build (see above). Candidates: targeted tests plus the three gate checks at acceptance, with the full suite left to CI; or a cheaper reviewer. Owner's call.
 - Open, from the second task: under load the full suite fails on 5-second timeouts in files unrelated to the change (`http-surface`, `pipeline`, `worktree`, `engine`, `evals`), and every re-run is green. Until that is fixed, a red full-suite run on a busy machine is not a signal.

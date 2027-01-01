@@ -15,7 +15,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getSetting, insertEvent, listTasks, setSetting } from './db.js';
-import type { DbHandle } from './db/pg.js';
+import { closeNodeSessionsLeftRunning } from './sessions.js';
+import { dbError, type DbHandle } from './db/pg.js';
 import { randomUUID } from 'node:crypto';
 import { LOOP_GRACE_MS } from '../shared/constants.js';
 
@@ -62,6 +63,15 @@ export async function claimLoop(db: DbHandle): Promise<(() => Promise<void>) & {
     ]).onConflictDoUpdate({ target: s.key, set: { value: sql`excluded.value` } });
     await tx.delete(s).where(eq(s.key, LOOP_STOPPED_KEY));
   });
+  // 接管成功＝上一个引擎已经不在（认领只在上一个的心跳过了宽限期才成功）：它留下的 running 节点会话在这里收口，
+  // 否则永远显示在运行（2027-01-01 引擎进程被打死后所见）。收口失败不拦启动——认领已经成立，这只是把账对齐。
+  try {
+    await closeNodeSessionsLeftRunning(db, '执行引擎在运行中退出，这一轮没有收口；新的引擎接管时补记为已停止');
+  } catch (err) {
+    // 只报驱动原始错误的码和人话：Drizzle 的包装消息带 SQL 全文与参数值，不进日志（见 pg.ts dbError）
+    const raw = dbError(err) as { code?: unknown; message?: string } | null;
+    console.error(`[loop] 收口遗留的 running 节点会话失败（不影响启动）：${raw?.code ?? ''} ${raw?.message ?? ''}`);
+  }
   const beat = () => db.d.transaction(async (tx) => {
     const time = new Date().toISOString();
     const claimed = await tx.update(s).set({ value: value(time) })

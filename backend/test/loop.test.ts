@@ -21,6 +21,7 @@ import {
   type DetachedChild,
 } from '../loop.js';
 import { shutdownPool } from '../db/pg.js';
+import { createSession, getSession, listSessionEvents, setSessionStatus } from '../sessions.js';
 
 // 真缺省的 spawn 只在「不注入 spawnFn」时走到：换成桩，断言它带的选项（其余用例都注入自己的桩，不受影响）
 const realSpawn = vi.hoisted(() => vi.fn());
@@ -80,6 +81,42 @@ describe('项目执行循环', () => {
       expect(await readLoopStatus(db)).toMatchObject({ loopRunning: true });
     } finally {
       await closeAgain();
+    }
+  });
+
+  it('接管时把上个引擎留下的 running 节点会话收口：回 idle、停止原因 end_turn、记一条 session.error；聊天会话与本来就停着的不碰', async () => {
+    const db = await memDb();
+    // 引擎进程在跑着这一轮时被打死：会话停在 running，没人替它收口（2027-01-01 所见）
+    const stale = await createSession(db, { kind: 'node', taskId: 't1', nodeName: '拆解', snapshot: {} });
+    await setSessionStatus(db, stale.id, 'running');
+    await setSessionStatus(db, stale.id, 'running'); // 同一个状态再设一次：不多发事件
+    const chat = await createSession(db, { kind: 'chat', snapshot: {} }); // 聊天会话跑在工作台进程里，引擎换了不代表它死了
+    await setSessionStatus(db, chat.id, 'running');
+    const idle = await createSession(db, { kind: 'node', taskId: 't1', nodeName: '拆解', snapshot: {} });
+    const close = await claimLoop(db);
+    try {
+      expect(await getSession(db, stale.id)).toMatchObject({ status: 'idle', stop_reason: { type: 'end_turn' } });
+      const events = (await listSessionEvents(db, stale.id, {})).events;
+      expect(events.map(e => e.name)).toEqual(['session.status_running', 'session.error', 'session.status_idle']);
+      expect((events[1]!.payload as { message: string }).message).toContain('执行引擎在运行中退出');
+      expect((events[2]!.payload as { stop_reason: unknown }).stop_reason).toEqual({ type: 'end_turn' });
+      expect((await getSession(db, chat.id))!.status).toBe('running');
+      expect((await listSessionEvents(db, chat.id, {})).events.map(e => e.name)).toEqual(['session.status_running']);
+      expect((await getSession(db, idle.id))!.status).toBe('idle');
+      expect((await listSessionEvents(db, idle.id, {})).events).toEqual([]);
+    } finally {
+      await close();
+    }
+    // 认领没成功（另一个引擎在跑）就不动任何会话
+    const again = await claimLoop(db);
+    try {
+      await expect(claimLoop(db)).rejects.toThrow(/已在运行/);
+      const live = await createSession(db, { kind: 'node', taskId: 't1', nodeName: '拆解', snapshot: {} });
+      await setSessionStatus(db, live.id, 'running');
+      await expect(claimLoop(db)).rejects.toThrow(/已在运行/);
+      expect((await getSession(db, live.id))!.status).toBe('running');
+    } finally {
+      await again();
     }
   });
 });

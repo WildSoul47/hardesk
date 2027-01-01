@@ -191,6 +191,20 @@ export async function setSessionStatus(
   return row;
 }
 
+/** 新的引擎接管一个项目时，把上个引擎留下的 running 节点会话收口（2027-01-01：引擎进程在运行中退出后，
+ *  会话一直显示在运行）。节点会话只归引擎进程，接管成功就说明上一个引擎已经不在了；聊天会话跑在工作台进程里，
+ *  引擎换了不代表它死了，不碰。收口走「被打断」的同一条路：回 idle、停止原因 end_turn，另记一条 session.error
+ *  说明这一轮没有收口。回收集口的会话 id。 */
+export async function closeNodeSessionsLeftRunning(db: DbHandle, message: string): Promise<string[]> {
+  const se = db.t.sessions;
+  const rows = await db.d.select({ id: se.id }).from(se).where(and(eq(se.status, 'running'), eq(se.kind, 'node')));
+  for (const row of rows) {
+    await emitSessionEvent(db, row.id, 'session.error', { message });
+    await setSessionStatus(db, row.id, 'idle', { type: 'end_turn' });
+  }
+  return rows.map(row => row.id);
+}
+
 /** 会话里最后一条事件的 id（按 created_at,id 稳定序）；还没有事件＝null。实时流连接时拿它当游标起点 */
 export async function lastSessionEventId(db: DbHandle, id: string): Promise<string | null> {
   await mustGetSession(db, id);
